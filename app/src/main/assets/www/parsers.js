@@ -4352,14 +4352,27 @@ class AudioAutoMapper {
     let trillPartnerLane = 2;
     let trillToggle = false;
 
+    const getEvPitch = (ev) => {
+      if (ev && Number.isFinite(ev.pitch)) return ev.pitch;
+      if (ev && Number.isFinite(ev.pitchNorm)) return ev.pitchNorm;
+      if (ev && Number.isFinite(ev.leadPitchNorm)) return ev.leadPitchNorm;
+      return 0.5;
+    };
+    const getEvSustainMs = (ev) => {
+      if (ev && Number.isFinite(ev.sustainMs)) return ev.sustainMs;
+      if (ev && Number.isFinite(ev.sustainDurationMs)) return ev.sustainDurationMs;
+      return 0;
+    };
+
     const resolveNaturalPitchLane = (ev) => {
+      const p = getEvPitch(ev);
       if (numLanes === 3) {
-        if (ev.role === 0 && ev.pitch < 0.45) return 0; // Bajo / mano izquierda del piano
-        if (ev.pitch <= 0.35) return 0;
-        if (ev.pitch >= 0.65) return 2;
+        if (ev.role === 0 && p < 0.45) return 0; // Bajo / mano izquierda del piano
+        if (p <= 0.35) return 0;
+        if (p >= 0.65) return 2;
         return 1;
       }
-      return Math.max(0, Math.min(3, Math.floor(ev.pitch * 4)));
+      return Math.max(0, Math.min(3, Math.floor(p * 4)));
     };
 
     const phraseGroups = new Map();
@@ -4375,7 +4388,8 @@ class AudioAutoMapper {
       const ioiSig = [];
       for (let k = 1; k < Math.min(pEvents.length, 9); k++) {
         const dtQuant = Math.round((pEvents[k].snappedTimeMs - pEvents[k - 1].snappedTimeMs) / Math.max(40, stepMs));
-        const pDir = (pEvents[k].pitch - pEvents[k - 1].pitch) > 0.045 ? 'U' : ((pEvents[k].pitch - pEvents[k - 1].pitch) < -0.045 ? 'D' : 'S');
+        const pDelta = getEvPitch(pEvents[k]) - getEvPitch(pEvents[k - 1]);
+        const pDir = pDelta > 0.045 ? 'U' : (pDelta < -0.045 ? 'D' : 'S');
         ioiSig.push(`${Math.min(8, Math.max(1, dtQuant))}${pDir}`);
       }
       const sigKey = ioiSig.join('_');
@@ -4384,6 +4398,8 @@ class AudioAutoMapper {
 
       for (let i = 0; i < pEvents.length; i++) {
         const ev = pEvents[i];
+        const evPitch = getEvPitch(ev);
+        const evSustainMs = getEvSustainMs(ev);
         const t = ev.snappedTimeMs || ev.timeMs;
 
         // Mientras el jugador mantiene un Hold real (grito, silbido o nota sostenida), absorber los golpes secundarios de fondo
@@ -4399,7 +4415,7 @@ class AudioAutoMapper {
         const nextT = nextEv ? (nextEv.snappedTimeMs || nextEv.timeMs) : (t + 1000);
         const gapToNext = nextT - t;
         const gapFromPrev = i > 0 ? (t - (pEvents[i - 1].snappedTimeMs || pEvents[i - 1].timeMs)) : 600;
-        const actualPitchDiff = i > 0 ? (ev.pitch - prevPitch) : 0;
+        const actualPitchDiff = i > 0 ? (evPitch - prevPitch) : 0;
 
         let targetLane = resolveNaturalPitchLane(ev);
 
@@ -4435,7 +4451,7 @@ class AudioAutoMapper {
         }
 
         if ((t - laneLastTapMs[targetLane]) < tierConfig.minSameLaneGapMs) {
-          const preferredAlt = ev.pitch >= 0.5
+          const preferredAlt = evPitch >= 0.5
             ? (targetLane < maxLane ? targetLane + 1 : targetLane - 1)
             : (targetLane > 0 ? targetLane - 1 : targetLane + 1);
           if ((t - laneLastTapMs[preferredAlt]) >= tierConfig.minSameLaneGapMs * 0.75) {
@@ -4456,15 +4472,15 @@ class AudioAutoMapper {
         let isHoldNote = false;
         let holdDurationMs = 0;
 
-        if (ev.isTrueSustainedNote && ev.sustainMs >= 350) {
-          let maxAllowedEndMs = t + ev.sustainMs;
+        if (ev.isTrueSustainedNote && evSustainMs >= 350) {
+          let maxAllowedEndMs = t + evSustainMs;
           // Solo recortar antes si entra OTRO sostenido real distinto antes de que termine este
           for (let j = i + 1; j < pEvents.length; j++) {
             const candNext = pEvents[j];
             if (!candNext.isTrueSustainedNote) continue;
             const candT = candNext.snappedTimeMs || candNext.timeMs;
             const dt = candT - t;
-            if (dt >= ev.sustainMs) break;
+            if (dt >= evSustainMs) break;
             if (dt >= 300) {
               maxAllowedEndMs = Math.min(maxAllowedEndMs, candT - 65);
               break;
@@ -4509,7 +4525,7 @@ class AudioAutoMapper {
         choreographedNotes.push(primaryNote);
         laneLastTapMs[targetLane] = isHoldNote ? (t + holdDurationMs) : t;
         prevLane = targetLane;
-        prevPitch = ev.pitch;
+        prevPitch = evPitch;
         recordedPhraseLanes.push(targetLane);
 
         if (isHoldNote) {
@@ -4709,11 +4725,28 @@ class AudioAutoMapper {
 
     const hash = `${title.toLowerCase()}__${artist.toLowerCase()}`.split('').reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 0);
     const absHash = Math.abs(hash);
-    const bpm = 110 + (absHash % 28);
+    const bpm = 104 + (absHash % 32);
     const beatMs = 60000 / bpm;
     const firstBeatOffsetMs = 450;
     const chorusStartSec = Math.round(Math.max(26, Math.min(58, safeDurSec * 0.27)));
     const totalMs = safeDurSec * 1000;
+
+    // Patrones rítmicos musicales variados (en fracciones de beat) + arcos melódicos sobre los 3 carriles
+    const verseRhythms = [
+      [0.5, 0.5, 1.0, 0.5, 0.75, 0.75, 1.0, 1.5],
+      [0.75, 0.5, 0.75, 1.0, 0.5, 0.5, 1.0, 1.25],
+      [0.5, 1.0, 0.5, 0.5, 0.5, 1.0, 1.5, 0.5]
+    ];
+    const chorusRhythms = [
+      [0.5, 0.5, 0.5, 0.5, 0.75, 0.75, 0.5, 1.0],
+      [0.5, 0.25, 0.75, 0.5, 0.5, 0.5, 0.5, 1.0]
+    ];
+    const melodicContours = [
+      [0.18, 0.48, 0.82, 0.52, 0.20, 0.78, 0.86, 0.48],
+      [0.84, 0.50, 0.16, 0.52, 0.82, 0.54, 0.22, 0.18],
+      [0.20, 0.22, 0.52, 0.84, 0.82, 0.50, 0.18, 0.80],
+      [0.50, 0.84, 0.18, 0.52, 0.86, 0.20, 0.50, 0.82]
+    ];
 
     const rawEvents = [];
     const phrases = [];
@@ -4728,43 +4761,54 @@ class AudioAutoMapper {
       const inIntroOrOutro = secNow < 7 || secNow > safeDurSec - 8;
       const sectionType = inIntroOrOutro ? 'quiet' : (inChorus ? 'chorus' : 'verse');
 
-      const motifStep = stepIdx % 16;
-      const contourWave = Math.sin((motifStep / 16) * Math.PI * 2 + (absHash % 7) * 0.4) * 0.45 + 0.5;
-      const pitchNorm = Math.max(0.05, Math.min(0.95, contourWave));
+      const phraseIdx = Math.floor(stepIdx / 8);
+      const stepInPhrase = stepIdx % 8;
+      const contourArr = melodicContours[(phraseIdx + absHash) % melodicContours.length];
+      const basePitch = contourArr[stepInPhrase];
+      const pitchJitter = (((stepIdx * 37 + absHash) % 11) - 5) * 0.018;
+      const pitchVal = Math.max(0.06, Math.min(0.94, basePitch + pitchJitter));
 
       let nearLrcStart = false;
       for (let i = 0; i < lrcTimes.length; i++) {
-        if (Math.abs(curMs - lrcTimes[i]) <= beatMs * 0.4) {
+        if (Math.abs(curMs - lrcTimes[i]) <= beatMs * 0.45) {
           nearLrcStart = true;
           break;
         }
       }
 
-      const isDownbeat = (stepIdx % 4 === 0);
-      const isHalfBeat = (stepIdx % 2 === 0);
-      const isHoldCandidate = !inIntroOrOutro && ((stepIdx % 16 === 12) || (nearLrcStart && isDownbeat && (stepIdx % 8 === 0)));
-      const holdDurMs = isHoldCandidate ? Math.round(beatMs * (inChorus ? 1.5 : 1.75)) : 0;
+      const isDownbeat = (stepInPhrase === 0 || stepInPhrase === 4);
+      const isPhraseEnd = (stepInPhrase === 7);
+      const isHalfBeat = (stepInPhrase % 2 === 0);
+      const isHoldCandidate = !inIntroOrOutro && ((isPhraseEnd && (phraseIdx % 2 === 1)) || (nearLrcStart && isDownbeat && (phraseIdx % 3 === 0)));
+      const holdDurMs = isHoldCandidate ? Math.round(beatMs * (inChorus ? 1.35 : 1.65)) : 0;
 
       const salience = isDownbeat
-        ? (inChorus ? 1.45 : 1.18)
-        : (isHalfBeat ? (inChorus ? 1.02 : 0.84) : (inChorus ? 0.62 : 0.42));
+        ? (inChorus ? 1.48 : 1.20)
+        : (isHalfBeat ? (inChorus ? 1.05 : 0.86) : (inChorus ? 0.68 : 0.48));
 
       rawEvents.push({
         timeMs: Math.round(curMs),
         snappedTimeMs: Math.round(curMs),
         salience: nearLrcStart ? salience + 0.25 : salience,
-        pitchNorm,
-        leadPitchNorm: pitchNorm,
-        role: isDownbeat ? 0 : (isHalfBeat ? 2 : 3),
+        pitch: pitchVal,
+        pitchNorm: pitchVal,
+        leadPitchNorm: pitchVal,
+        phraseIndex: phraseIdx,
+        isAccent: isDownbeat || isPhraseEnd,
+        role: pitchVal <= 0.34 ? 0 : (pitchVal >= 0.66 ? 2 : 1),
         subdivType: isDownbeat ? 1 : (isHalfBeat ? 2 : 4),
         sectionType,
         isTrueSustainedNote: isHoldCandidate,
+        sustainMs: holdDurMs,
         sustainDurationMs: holdDurMs
       });
 
+      const rSet = inChorus ? chorusRhythms : verseRhythms;
+      const rPat = rSet[(phraseIdx + absHash) % rSet.length];
+      const beatStep = rPat[stepInPhrase] || 0.75;
       const advanceMs = isHoldCandidate
-        ? Math.max(beatMs, holdDurMs + beatMs * 0.25)
-        : (inChorus ? beatMs * 0.5 : (stepIdx % 4 === 2 ? beatMs * 0.5 : beatMs * 0.75));
+        ? Math.max(beatMs * 1.1, holdDurMs + beatMs * 0.35)
+        : Math.max(150, beatMs * (inIntroOrOutro ? Math.max(0.75, beatStep * 1.25) : beatStep));
       curMs += advanceMs;
       stepIdx++;
     }

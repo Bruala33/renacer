@@ -231,7 +231,7 @@ self.onmessage = async (event) => {
         const o = {
           task: 'transcribe',
           return_timestamps: tsMode,
-          max_new_tokens: Math.min(140, Math.max(64, Math.round(winDur * 5.6))),
+          max_new_tokens: Math.min(116, Math.max(56, Math.round(winDur * 4.8))),
           no_repeat_ngram_size: 5,
           repetition_penalty: 1.12
         };
