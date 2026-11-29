@@ -92,8 +92,10 @@
       impostorPassMs: 1450,
       impostorPerfectMs: 560,
       impostorCents: 225,
-      tunerPassMhz: 1.05,
-      tunerPerfectMhz: 0.35,
+      tunerPassMhz: 0.45,
+      tunerPerfectMhz: 0.15,
+      tunerDecoys: 2,
+      tunerDriftMhz: 0.0,
       yearPass: 4,
       yearPerfect: 1,
       lives: 5,
@@ -115,8 +117,10 @@
       impostorPassMs: 1100,
       impostorPerfectMs: 420,
       impostorCents: 180,
-      tunerPassMhz: 0.72,
-      tunerPerfectMhz: 0.24,
+      tunerPassMhz: 0.30,
+      tunerPerfectMhz: 0.10,
+      tunerDecoys: 3,
+      tunerDriftMhz: 0.28,
       yearPass: 3,
       yearPerfect: 0,
       lives: 4,
@@ -138,8 +142,10 @@
       impostorPassMs: 800,
       impostorPerfectMs: 300,
       impostorCents: 135,
-      tunerPassMhz: 0.45,
-      tunerPerfectMhz: 0.15,
+      tunerPassMhz: 0.20,
+      tunerPerfectMhz: 0.08,
+      tunerDecoys: 3,
+      tunerDriftMhz: 0.42,
       yearPass: 2,
       yearPerfect: 0,
       lives: 3,
@@ -480,7 +486,7 @@
     { id: 'mashup',     name: 'Doble Vinilo',      short: 'Doble DJ',  kind: 'choice', isNew: false, desc: 'Encuentra la canción oculta bajo otro beat' },
     { id: 'underwater', name: 'Submarino',         short: 'Submarino', kind: 'choice', isNew: false, desc: 'Sonar resonante bajo el agua' },
     { id: 'stutter',    name: 'Vinilo Rayado',     short: 'Rayado',    kind: 'choice', isNew: false, desc: 'Bucle atascado de aguja con toques' },
-    { id: 'tuner',      name: 'Dial FM 88-108',    short: 'Dial FM',   kind: 'skill',  isNew: false, desc: 'Sintoniza la emisora oculta en estática' },
+    { id: 'tuner',      name: 'Dial FM 88-108',    short: 'Dial FM',   kind: 'skill',  isNew: false, desc: 'Esquiva emisoras pirata y clava la señal Hi-Fi real' },
     { id: 'melody',     name: 'Chiptune 8-Bit',    short: 'Chiptune',  kind: 'choice', isNew: false, desc: 'Melodía extraída y tocada en sinte NES' },
     { id: 'speedrun',   name: 'Rueda Loca',        short: 'Rueda',     kind: 'choice', isNew: false, desc: 'Motor oscilante en montaña rusa' },
     { id: 'eqhunter',   name: 'Consola EQ',        short: 'Consola',   kind: 'choice', isNew: false, desc: 'Alterna Graves, Medios y Agudos en vivo' },
@@ -998,17 +1004,105 @@
     return bpm;
   }
 
+  function safeParamSet(param, val, time) {
+    if (!param || !Number.isFinite(val) || !Number.isFinite(time)) return;
+    try { param.setValueAtTime(val, time); } catch (_) {}
+  }
+
+  function safeParamTarget(param, val, time, tc = 0.03) {
+    if (!param || !Number.isFinite(val) || !Number.isFinite(time) || !Number.isFinite(tc)) return;
+    try { param.setTargetAtTime(val, time, Math.max(0.002, tc)); } catch (_) {}
+  }
+
+  // Trim long decoded songs (3-5 min = 50-80MB PCM!) down to a 28s stereo slice around chorusStartSec
+  // so Android WebView never hits OOM even across endless Survival / Blitz sessions.
+  function trimAudioBufferSlice(ctx, srcBuffer, startSec, spanSec = 28) {
+    if (!ctx || !srcBuffer || !srcBuffer.duration || srcBuffer.duration <= spanSec + 6) {
+      return { buffer: srcBuffer, offsetShift: 0 };
+    }
+    try {
+      const sr = srcBuffer.sampleRate || 44100;
+      const safeStart = clamp(Number(startSec) || 0, 0, Math.max(0, srcBuffer.duration - spanSec));
+      const sliceStartSec = Math.max(0, safeStart - 0.6);
+      const startSample = clamp(Math.floor(sliceStartSec * sr), 0, Math.max(0, srcBuffer.length - 1));
+      const desiredLen = Math.floor(spanSec * sr);
+      const sliceLen = clamp(Math.min(srcBuffer.length - startSample, desiredLen), 1, srcBuffer.length - startSample);
+      const numCh = clamp(srcBuffer.numberOfChannels || 1, 1, 2);
+      const trimmed = ctx.createBuffer(numCh, sliceLen, sr);
+      for (let c = 0; c < numCh; c++) {
+        const srcCh = srcBuffer.getChannelData(c);
+        const dstCh = trimmed.getChannelData(c);
+        dstCh.set(srcCh.subarray(startSample, startSample + sliceLen));
+      }
+      return { buffer: trimmed, offsetShift: startSample / sr };
+    } catch (_) {
+      return { buffer: srcBuffer, offsetShift: 0 };
+    }
+  }
+
+  // Partition 88.6-107.4 MHz into 4 non-overlapping radio bands so true station & pirate traps
+  // always have crisp separation and work deterministically in Daily Mode too.
+  function generateTunerBandLayout(rngFn, decoyCount = 3) {
+    const rnd = typeof rngFn === 'function' ? rngFn : Math.random;
+    const bands = [
+      [88.8, 92.2],
+      [93.6, 96.8],
+      [98.2, 101.6],
+      [103.0, 106.8]
+    ];
+    // Fisher-Yates shuffle bands with rngFn
+    for (let i = bands.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      const tmp = bands[i];
+      bands[i] = bands[j];
+      bands[j] = tmp;
+    }
+    const pickInBand = ([lo, hi]) => Math.round((lo + rnd() * (hi - lo)) * 20) / 20;
+    const targetMhz = pickInBand(bands[0]);
+    const types = ['detuned', 'hollow', 'rival'];
+    const nDecoys = clamp(Math.round(decoyCount), 2, 3);
+    const decoys = [];
+    for (let i = 0; i < nDecoys; i++) {
+      const f = pickInBand(bands[i + 1]);
+      const kind = types[i] || 'detuned';
+      const detuneSign = rnd() < 0.5 ? 1 : -1;
+      const detuneCents = detuneSign * Math.round(105 + rnd() * 45);
+      decoys.push({
+        mhz: f,
+        kind,
+        detuneCents,
+        strength: 0.84 + rnd() * 0.14
+      });
+    }
+    // Start needle in dead static well away from targetMhz (and ideally not sitting directly on a decoy)
+    let startMhz = 98.0;
+    for (let tries = 0; tries < 18; tries++) {
+      const cand = Math.round((88.3 + rnd() * 19.4) * 20) / 20;
+      const farTarget = Math.abs(cand - targetMhz) >= 3.2;
+      const farDecoys = decoys.every(d => Math.abs(cand - d.mhz) >= 1.15);
+      if (farTarget && farDecoys) {
+        startMhz = cand;
+        break;
+      }
+      if (farTarget) startMhz = cand;
+    }
+    const driftPhase = rnd() * Math.PI * 2;
+    return { targetMhz, startMhz, decoys, driftPhase };
+  }
+
   function createReversedSliceBuffer(ctx, srcBuffer, startSec, spanSec = 18) {
-    const sr = srcBuffer.sampleRate;
-    const startSample = Math.floor(clamp(startSec, 0, Math.max(0, srcBuffer.duration - 6)) * sr);
-    const sliceLen = Math.min(srcBuffer.length - startSample, Math.floor(spanSec * sr));
-    const numCh = srcBuffer.numberOfChannels;
-    const rev = ctx.createBuffer(numCh, Math.max(1, sliceLen), sr);
+    const sr = srcBuffer.sampleRate || 44100;
+    const maxStart = Math.max(0, srcBuffer.duration - Math.min(6, srcBuffer.duration * 0.5));
+    const startSample = clamp(Math.floor(clamp(Number(startSec) || 0, 0, maxStart) * sr), 0, Math.max(0, srcBuffer.length - 1));
+    const avail = Math.max(1, srcBuffer.length - startSample);
+    const sliceLen = clamp(Math.min(avail, Math.floor(spanSec * sr)), 1, avail);
+    const numCh = clamp(srcBuffer.numberOfChannels || 1, 1, 2);
+    const rev = ctx.createBuffer(numCh, sliceLen, sr);
     for (let c = 0; c < numCh; c++) {
       const src = srcBuffer.getChannelData(c);
       const dst = rev.getChannelData(c);
       for (let i = 0; i < sliceLen; i++) {
-        dst[i] = src[startSample + (sliceLen - 1 - i)];
+        dst[i] = src[startSample + (sliceLen - 1 - i)] || 0;
       }
     }
     return rev;
@@ -1421,15 +1515,30 @@
     _stutterBounce: 0,
     _stutterCurGain: null,
 
-    // New Trial 17: Dial FM 88-108
+    // Crash-proofing & Concurrency Guards
+    _roundToken: 0,
+    _startingMatch: false,
+
+    // Trial 17: Dial FM 88-108 (Pirate Decoys + Discriminator Pitch Pull + Ionospheric Drift)
+    _tunerBaseTargetMhz: 98.4,
     _tunerTargetMhz: 98.4,
     _tunerCurMhz: 91.2,
     _tunerSignalClarity: 0,
+    _tunerCombinedRf: 0,
+    _tunerDriftAmp: 0,
+    _tunerDriftPhase: 0,
+    _tunerDriftFreq: 0.22,
+    _tunerDecoys: [],
+    _tunerTrueSrc: null,
+    _tunerTrueHp: null,
+    _tunerTrueLp: null,
     _tunerMusicGain: null,
     _tunerStaticGain: null,
     _tunerBpFilter: null,
     _tunerWhistleOsc: null,
     _tunerWhistleGain: null,
+    _tunerDecoyGains: [],
+    _tunerLastTickSfxMs: 0,
 
     // New Trial 18: Chiptune 8-Bit Melody Extractor
     _melodyContour: null,
@@ -2778,13 +2887,30 @@
       this._closePrizeCeremony();
       this._stopDailyCountdown();
       this._running = false;
+      this._startingMatch = false;
       this._isDailyMatch = false;
       this._matchToken += 1;
+      this._roundToken += 1;
       if (this._lobbyWarmTimer) { clearTimeout(this._lobbyWarmTimer); this._lobbyWarmTimer = 0; }
       if (this._blitzAutoNextTimer) { clearTimeout(this._blitzAutoNextTimer); this._blitzAutoNextTimer = 0; }
       this._flushReadyWaiters();
       this._stopRoundAudio();
       this._stopRenderLoop();
+      // Aggressively release decoded PCM buffers when leaving Arcade so Android WebView RAM stays lean
+      this._readyQueue = [];
+      if (this._dailyAudioMap && typeof this._dailyAudioMap.clear === 'function') this._dailyAudioMap.clear();
+      this._curAudioData = null;
+      this._stereoAudioDataB = null;
+      this._microSnapshotWave = null;
+      this._melodyContour = null;
+      while (this._decodedCache && this._decodedCache.size > 3) {
+        const oldestKey = this._decodedCache.keys().next().value;
+        this._decodedCache.delete(oldestKey);
+      }
+      while (this._rawAudioCache && this._rawAudioCache.size > 4) {
+        const oldestKey = this._rawAudioCache.keys().next().value;
+        this._rawAudioCache.delete(oldestKey);
+      }
       this._isOpen = false;
       const modal = document.getElementById('earArcadeModal');
       if (modal) modal.classList.remove('open');
@@ -2838,9 +2964,12 @@
     // WEB AUDIO CONTEXT & SFX
     // -----------------------------------------------------------------------
     _ensureAudioContext() {
-      if (!this._audioCtx) {
+      if (!this._audioCtx || this._audioCtx.state === 'closed') {
         const AC = window.AudioContext || window.webkitAudioContext;
         this._audioCtx = new AC();
+        this._hallIrBuffer = null;
+        this._vinylCrackleBuffer = null;
+        this._fmStaticBuffer = null;
       }
       if (this._audioCtx.state === 'suspended') {
         this._audioCtx.resume().catch(() => {});
@@ -2860,19 +2989,28 @@
     _playSfx(type) {
       try {
         const ctx = this._ensureAudioContext();
+        if (!ctx || ctx.state === 'closed') return;
         const now = ctx.currentTime;
         const playTone = (freq, startOff, dur, vol = 0.14, wave = 'triangle') => {
+          const safeDur = Math.max(0.015, Number(dur) || 0.05);
+          const safeVol = clamp(Number(vol) || 0.1, 0.001, 0.4);
+          const safeFreq = clamp(Number(freq) || 440, 40, 12000);
+          const t0 = now + Math.max(0, Number(startOff) || 0);
           const o = ctx.createOscillator();
           const g = ctx.createGain();
           o.type = wave;
-          o.frequency.setValueAtTime(freq, now + startOff);
-          g.gain.setValueAtTime(0.0001, now + startOff);
-          g.gain.linearRampToValueAtTime(vol, now + startOff + 0.008);
-          g.gain.exponentialRampToValueAtTime(0.0001, now + startOff + dur);
+          o.frequency.setValueAtTime(safeFreq, t0);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(safeVol, t0 + Math.min(0.008, safeDur * 0.35));
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + safeDur);
           o.connect(g);
           g.connect(ctx.destination);
-          o.start(now + startOff);
-          o.stop(now + startOff + dur + 0.02);
+          o.onended = () => {
+            try { o.disconnect(); } catch (_) {}
+            try { g.disconnect(); } catch (_) {}
+          };
+          o.start(t0);
+          o.stop(t0 + safeDur + 0.02);
         };
 
         if (type === 'click') {
@@ -3041,14 +3179,11 @@
         } else if (trialId === 'chipmunk') {
           seedParams.isGiant = rng() < 0.5;
         } else if (trialId === 'tuner') {
-          const tMhz = Math.round((89.6 + rng() * 16.8) * 10) / 10;
-          let sMhz = Math.round((88.2 + rng() * 19.6) * 10) / 10;
-          if (Math.abs(sMhz - tMhz) < 4.5) {
-            sMhz = tMhz > 98 ? Math.max(88.2, tMhz - 6.8) : Math.min(107.8, tMhz + 6.8);
-            sMhz = Math.round(sMhz * 10) / 10;
-          }
-          seedParams.targetMhz = tMhz;
-          seedParams.startMhz = sMhz;
+          const layout = generateTunerBandLayout(rng, 3);
+          seedParams.targetMhz = layout.targetMhz;
+          seedParams.startMhz = layout.startMhz;
+          seedParams.decoys = layout.decoys;
+          seedParams.driftPhase = layout.driftPhase;
         } else if (trialId === 'year') {
           const targetYear = clamp(Number(track.releaseYear) || 2005, 1970, 2026);
           const minY = Math.min(1970, targetYear - 2);
@@ -3583,6 +3718,7 @@
     },
 
     async startDailyMatch() {
+      if (this._startingMatch) return;
       const todayKey = getEarDailyDayKey();
       const st = loadDailyLocalState();
       if (st.playedByDay[todayKey]) {
@@ -3590,6 +3726,7 @@
         this._openDailyRankingView(todayKey);
         return;
       }
+      this._startingMatch = true;
 
       try {
         const mainEngine = window.DiscoverHomeApp && window.DiscoverHomeApp.getAudioEngine();
@@ -3650,7 +3787,13 @@
       this._showView('play');
       this._updateHudUI();
       this._startRenderLoop();
-      this._beginRound(0);
+      this._startingMatch = false;
+      this._beginRound(0).catch(() => {
+        if (this._running) {
+          toast('No se pudo iniciar la ronda diaria');
+          this.close();
+        }
+      });
     },
 
     async _finishDailyMatch() {
@@ -4460,7 +4603,8 @@
       if (!key || !arrBuf || arrBuf.byteLength < 25000) return;
       if (this._rawAudioCache.has(key)) this._rawAudioCache.delete(key);
       this._rawAudioCache.set(key, arrBuf);
-      while (this._rawAudioCache.size > 28) {
+      // Cap raw audio bytes aggressively (10 entries max) to keep mobile WebView memory low
+      while (this._rawAudioCache.size > 10) {
         const oldestKey = this._rawAudioCache.keys().next().value;
         this._rawAudioCache.delete(oldestKey);
       }
@@ -4470,9 +4614,17 @@
       if (!key || !packed) return;
       if (this._decodedCache.has(key)) this._decodedCache.delete(key);
       this._decodedCache.set(key, packed);
-      while (this._decodedCache.size > 24) {
-        const oldestKey = this._decodedCache.keys().next().value;
-        this._decodedCache.delete(oldestKey);
+      // Cap decoded PCM AudioBuffers to 8 trimmed 28s slices (~35-60MB max instead of 1.5GB OOM!)
+      const activeA = this._curAudioData ? this._curAudioData.buffer : null;
+      const activeB = this._stereoAudioDataB ? this._stereoAudioDataB.buffer : null;
+      if (this._decodedCache.size > 8) {
+        for (const candKey of Array.from(this._decodedCache.keys())) {
+          if (this._decodedCache.size <= 8) break;
+          if (candKey === key) continue;
+          const entry = this._decodedCache.get(candKey);
+          if (entry && (entry.buffer === activeA || entry.buffer === activeB)) continue;
+          this._decodedCache.delete(candKey);
+        }
       }
     },
 
@@ -4718,6 +4870,7 @@
     },
 
     async _resolveTrackAudio(track, { preferFast = false } = {}) {
+      if (!track) throw new Error('missing_track');
       const ctx = this._ensureAudioContext();
       const key = String(track.id || trackSig(track));
       if (this._decodedCache.has(key)) return this._decodedCache.get(key);
@@ -4725,10 +4878,24 @@
 
       const job = (async () => {
         const rawArr = await this._fetchTrackRawAudio(track, { preferFast });
+        if (!rawArr || rawArr.byteLength < 20000) throw new Error('empty_raw_audio');
+        const activeCtx = this._ensureAudioContext();
         // Always slice(0) so decodeAudioData does not detach our cached ArrayBuffer
-        const buffer = await ctx.decodeAudioData(rawArr.slice(0));
-        const analysis = analyzeTrackAudio(buffer, track.bpm);
-        const packed = { buffer, analysis };
+        const rawBuffer = await activeCtx.decodeAudioData(rawArr.slice(0));
+        if (!rawBuffer || !rawBuffer.duration || rawBuffer.duration < 2) {
+          throw new Error('short_audio_buffer');
+        }
+        const analysis = analyzeTrackAudio(rawBuffer, track.bpm);
+        // Trim full 3-5 min songs down to a compact 28s chorus slice to prevent mobile WebView OOM!
+        const trimmed = trimAudioBufferSlice(activeCtx, rawBuffer, analysis.chorusStartSec, 28);
+        if (trimmed.offsetShift > 0) {
+          analysis.chorusStartSec = clamp(
+            (analysis.chorusStartSec || 0) - trimmed.offsetShift,
+            0,
+            Math.max(0, trimmed.buffer.duration - 6)
+          );
+        }
+        const packed = { buffer: trimmed.buffer, analysis };
         this._cacheDecodedAudio(key, packed);
         return packed;
       })();
@@ -4768,8 +4935,8 @@
 
     _pumpPacketPreloader(token) {
       if (token !== this._matchToken || !this._running || !this._isOpen) return;
-      const TARGET_READY = 6;
-      const maxConc = (this._readyQueue.length === 0) ? 5 : 3;
+      const TARGET_READY = 4;
+      const maxConc = (this._readyQueue.length === 0) ? 3 : 2;
 
       while (
         this._packetInFlight < maxConc &&
@@ -4919,6 +5086,8 @@
     },
 
     async startMatch() {
+      if (this._startingMatch) return;
+      this._startingMatch = true;
       try {
         const mainEngine = window.DiscoverHomeApp && window.DiscoverHomeApp.getAudioEngine();
         if (mainEngine && typeof mainEngine.pause === 'function') mainEngine.pause();
@@ -5066,6 +5235,7 @@
           toast('No hay canciones disponibles en esta selección');
           this._showView('lobby');
           this._running = false;
+          this._startingMatch = false;
           return;
         }
         this._pumpPacketPreloader(token);
@@ -5075,7 +5245,13 @@
         }
       }
 
-      this._beginRound(0);
+      this._startingMatch = false;
+      this._beginRound(0).catch(() => {
+        if (this._running) {
+          toast('Error al iniciar audio de la ronda');
+          this.close();
+        }
+      });
     },
 
     _getTrialForRound(roundIdx) {
@@ -5203,8 +5379,10 @@
         }
         if ((!resolved || !resolved.audioData) && dailyTrack) {
           this._setStageLoader(true, `Sintonizando pista diaria ${roundIdx + 1}/5...`);
-          const audioData = await this._resolveTrackAudio(dailyTrack, { preferFast: false });
-          if (audioData) resolved = { track: dailyTrack, audioData };
+          try {
+            const audioData = await this._resolveTrackAudio(dailyTrack, { preferFast: false });
+            if (audioData) resolved = { track: dailyTrack, audioData };
+          } catch (_) {}
         }
         if (resolved && resolved.track && resolved.audioData) {
           readyItem = resolved;
@@ -5315,11 +5493,24 @@
 
       this._setStageLoader(false);
       this._roundPhase = 'playing';
+      this._roundToken += 1;
       this._roundStartPerf = performance.now();
       this._blitzLastFramePerf = this._roundStartPerf;
       this._roundElapsedSec = 0;
 
-      this._startTrialDSP(trial.id, track, audioData);
+      try {
+        this._startTrialDSP(trial.id, track, audioData);
+      } catch (_) {
+        this._stopRoundAudio();
+        if (!this._isDailyMatch && this._running && this._isOpen && this._readyQueue.length > 0) {
+          // Recover seamlessly with the next preloaded song instead of crashing!
+          this._beginRound(roundIdx).catch(() => {});
+        } else {
+          toast('No se pudo reproducir el audio de esta ronda');
+          this._showView('lobby');
+          this._running = false;
+        }
+      }
     },
 
     _setStageLoader(show, text) {
@@ -5387,6 +5578,7 @@
     // 20 REAL-AUDIO WEB AUDIO DSP TRIALS
     // -----------------------------------------------------------------------
     _stopRoundAudio() {
+      this._roundToken += 1;
       try { if (this._roundSource) this._roundSource.stop(); } catch (_) {}
       try { if (this._reverseForwardSrc) this._reverseForwardSrc.stop(); } catch (_) {}
       this._roundNodes.forEach(n => {
@@ -5420,11 +5612,16 @@
       this._mashupTargetPan = null;
       this._underwaterLp = null;
       this._stutterCurGain = null;
+      this._tunerTrueSrc = null;
+      this._tunerTrueHp = null;
+      this._tunerTrueLp = null;
       this._tunerMusicGain = null;
       this._tunerStaticGain = null;
       this._tunerBpFilter = null;
       this._tunerWhistleOsc = null;
       this._tunerWhistleGain = null;
+      this._tunerDecoyGains = [];
+      this._tunerDecoys = [];
       this._melodyLeadOsc = null;
       this._melodyBassOsc = null;
       this._melodyLeadGain = null;
@@ -5636,8 +5833,11 @@
 
     _startTrialDSP(trialId, track, audioData) {
       const ctx = this._ensureAudioContext();
-      const { buffer, analysis } = audioData;
-      const startSec = analysis.chorusStartSec || 0;
+      const { buffer, analysis } = audioData || {};
+      if (!buffer || !buffer.duration || buffer.duration < 0.6) {
+        throw new Error('invalid_audio_buffer');
+      }
+      const startSec = clamp(Number(analysis?.chorusStartSec) || 0, 0, Math.max(0, buffer.duration - 2.0));
       const now = ctx.currentTime;
 
       // =====================================================================
@@ -5994,7 +6194,8 @@
 
         const mixBus = ctx.createGain();
         wet.connect(mixBus); dry.connect(mixBus); mixBus.connect(dspOutBus);
-        limiter.connect(scopeSplit); scopeSplit.connect(anR, 1);
+        limiter.connect(scopeSplit);
+        try { scopeSplit.connect(anR, 1); } catch (_) { try { scopeSplit.connect(anR, 0); } catch (_) {} }
         src.start(now, startSec);
 
         this._roundSource = src; this._roundWetGain = wet; this._roundDryGain = dry;
@@ -6442,101 +6643,279 @@
         return;
       }
 
-      // 17. DIAL FM 88-108 (Interactive Analog FM Radio Static & Heterodyne Tuner)
+      // 17. DIAL FM 88-108 (Pirate Decoy Stations + FM Discriminator Pitch Pull + Ionospheric Drift)
       if (trialId === 'tuner') {
+        const diff = this._getDiff();
         const sp = this._isDailyMatch ? (this._dailyPlan?.rounds?.[this._roundIndex]?.seedParams || null) : null;
-        const targetMhz = (sp && Number.isFinite(sp.targetMhz))
-          ? sp.targetMhz
-          : Math.round((89.6 + Math.random() * 16.8) * 10) / 10;
-        let startMhz = (sp && Number.isFinite(sp.startMhz))
-          ? sp.startMhz
-          : Math.round((88.2 + Math.random() * 19.6) * 10) / 10;
-        if (Math.abs(startMhz - targetMhz) < 4.5) {
-          startMhz = targetMhz > 98 ? Math.max(88.2, targetMhz - 6.8) : Math.min(107.8, targetMhz + 6.8);
-          startMhz = Math.round(startMhz * 10) / 10;
-        }
-        this._tunerTargetMhz = targetMhz;
-        this._tunerCurMhz = startMhz;
+        const decoyCount = this._isDailyMatch ? 3 : (diff.tunerDecoys || 3);
+        const layout = (sp && Number.isFinite(sp.targetMhz) && Array.isArray(sp.decoys))
+          ? {
+              targetMhz: sp.targetMhz,
+              startMhz: Number.isFinite(sp.startMhz) ? sp.startMhz : 98.0,
+              decoys: sp.decoys.map(d => ({ ...d })),
+              driftPhase: Number.isFinite(sp.driftPhase) ? sp.driftPhase : 0
+            }
+          : generateTunerBandLayout(Math.random, decoyCount);
+
+        const driftAmp = this._isDailyMatch ? 0.26 : (Number(diff.tunerDriftMhz) || 0);
+        this._tunerBaseTargetMhz = layout.targetMhz;
+        this._tunerDriftAmp = driftAmp;
+        this._tunerDriftPhase = layout.driftPhase || 0;
+        this._tunerDriftFreq = driftAmp >= 0.35 ? 0.29 : 0.21;
+        this._tunerTargetMhz = clamp(
+          Math.round((layout.targetMhz + Math.sin(this._tunerDriftPhase) * driftAmp) * 20) / 20,
+          88.4,
+          107.6
+        );
+        this._tunerCurMhz = layout.startMhz;
         this._tunerSignalClarity = 0;
+        this._tunerCombinedRf = 0;
+        this._tunerDecoys = layout.decoys;
+        this._tunerDecoyGains = [];
+        this._tunerLastTickSfxMs = 0;
 
+        // TRUE HI-FI STATION BRANCH (narrow-to-wide Hi-Fi bloom + FM discriminator pitch pull!)
+        const loopEnd = Math.min(buffer.duration, startSec + 18);
         const src = ctx.createBufferSource();
-        src.buffer = buffer; src.loop = true; src.loopStart = startSec; src.loopEnd = Math.min(buffer.duration, startSec + 18);
+        src.buffer = buffer;
+        src.loop = true;
+        src.loopStart = startSec;
+        src.loopEnd = Math.max(startSec + 1.5, loopEnd);
 
-        const bp = ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(1400, now);
-        bp.Q.setValueAtTime(0.55, now);
+        const trueHp = ctx.createBiquadFilter();
+        trueHp.type = 'highpass';
+        trueHp.frequency.setValueAtTime(520, now);
+        trueHp.Q.setValueAtTime(0.7, now);
+
+        const trueLp = ctx.createBiquadFilter();
+        trueLp.type = 'lowpass';
+        trueLp.frequency.setValueAtTime(1600, now);
+        trueLp.Q.setValueAtTime(0.8, now);
 
         const musicGain = ctx.createGain();
-        musicGain.gain.setValueAtTime(0.05, now);
+        musicGain.gain.setValueAtTime(0.0001, now);
 
         src.connect(preNorm);
-        preNorm.connect(bp);
-        bp.connect(musicGain);
+        preNorm.connect(trueHp);
+        trueHp.connect(trueLp);
+        trueLp.connect(musicGain);
         musicGain.connect(dspOutBus);
         src.start(now, startSec);
+
+        this._roundSource = src;
+        this._tunerTrueSrc = src;
+        this._tunerTrueHp = trueHp;
+        this._tunerTrueLp = trueLp;
+        this._tunerMusicGain = musicGain;
+        this._tunerBpFilter = null;
+        this._roundNodes.push(src, trueHp, trueLp, musicGain);
+
+        // PIRATE / PHANTOM DECOY STATIONS (Zero extra network traffic — 100% local DSP!)
+        const curSig = trackSig(track);
+        let cachedRival = null;
+        for (const item of this._readyQueue) {
+          if (item && item.track && item.audioData && item.audioData.buffer && trackSig(item.track) !== curSig) {
+            cachedRival = item;
+            break;
+          }
+        }
+        if (!cachedRival) {
+          for (const [k, packed] of this._decodedCache.entries()) {
+            if (packed && packed.buffer && packed.buffer !== buffer) {
+              cachedRival = { track: null, audioData: packed };
+              break;
+            }
+          }
+        }
+
+        layout.decoys.forEach((decoy) => {
+          const dGain = ctx.createGain();
+          dGain.gain.setValueAtTime(0.0001, now);
+
+          if (decoy.kind === 'detuned') {
+            // Pirate Trap 1: Same song, clear static, strong S-meter, BUT permanently out of tune!
+            const dSrc = ctx.createBufferSource();
+            dSrc.buffer = buffer;
+            dSrc.loop = true;
+            dSrc.loopStart = startSec;
+            dSrc.loopEnd = Math.max(startSec + 1.5, loopEnd);
+            const cents = decoy.detuneCents || 118;
+            if (dSrc.detune) {
+              dSrc.detune.setValueAtTime(cents, now);
+            } else {
+              dSrc.playbackRate.setValueAtTime(Math.pow(2, cents / 1200), now);
+            }
+            const dNorm = ctx.createGain();
+            dNorm.gain.setValueAtTime(analysis.normGain || 1.0, now);
+            const dLp = ctx.createBiquadFilter();
+            dLp.type = 'lowpass';
+            dLp.frequency.setValueAtTime(4200, now);
+            dLp.Q.setValueAtTime(1.1, now);
+            const dPeak = ctx.createBiquadFilter();
+            dPeak.type = 'peaking';
+            dPeak.frequency.setValueAtTime(1750, now);
+            dPeak.Q.setValueAtTime(1.6, now);
+            dPeak.gain.setValueAtTime(4.5, now);
+
+            dSrc.connect(dNorm);
+            dNorm.connect(dLp);
+            dLp.connect(dPeak);
+            dPeak.connect(dGain);
+            dGain.connect(dspOutBus);
+            dSrc.start(now, startSec);
+            this._roundNodes.push(dSrc, dNorm, dLp, dPeak, dGain);
+          } else if (decoy.kind === 'hollow') {
+            // Pirate Trap 2: Same song, clear static, strong S-meter, BUT hollow comb-filtered boxy AM relay!
+            const amBp = ctx.createBiquadFilter();
+            amBp.type = 'bandpass';
+            amBp.frequency.setValueAtTime(1180, now);
+            amBp.Q.setValueAtTime(2.5, now);
+            const amTube = ctx.createWaveShaper();
+            amTube.curve = createTubeSoftClipCurve(3.4);
+            const combDelay = ctx.createDelay(0.05);
+            combDelay.delayTime.setValueAtTime(0.019, now);
+            const combInv = ctx.createGain();
+            combInv.gain.setValueAtTime(-0.68, now);
+            const amSum = ctx.createGain();
+            amSum.gain.setValueAtTime(1.35, now);
+
+            preNorm.connect(amBp);
+            amBp.connect(amTube);
+            amTube.connect(amSum);
+            amTube.connect(combDelay);
+            combDelay.connect(combInv);
+            combInv.connect(amSum);
+            amSum.connect(dGain);
+            dGain.connect(dspOutBus);
+            this._roundNodes.push(amBp, amTube, combDelay, combInv, amSum, dGain);
+          } else {
+            // Pirate Trap 3: Rival FM broadcast (cached song if in RAM, else 100% procedural FM synth lounge!)
+            const rSrc = ctx.createBufferSource();
+            let rNormVal = 0.92;
+            let rStart = 0;
+            if (cachedRival && cachedRival.audioData && cachedRival.audioData.buffer) {
+              const rBuf = cachedRival.audioData.buffer;
+              rSrc.buffer = rBuf;
+              rStart = clamp(cachedRival.audioData.analysis?.chorusStartSec || 0, 0, Math.max(0, rBuf.duration - 2.0));
+              rNormVal = cachedRival.audioData.analysis?.normGain || 0.95;
+              rSrc.loop = true;
+              rSrc.loopStart = rStart;
+              rSrc.loopEnd = Math.max(rStart + 1.5, Math.min(rBuf.duration, rStart + 18));
+            } else {
+              rSrc.buffer = this._createStudioClashLoopBuffer(ctx, normalizeHumanBpm((analysis.bpm || 112) + 14));
+              rSrc.loop = true;
+              rNormVal = 0.95;
+            }
+            const rNorm = ctx.createGain();
+            rNorm.gain.setValueAtTime(rNormVal, now);
+            const rHp = ctx.createBiquadFilter();
+            rHp.type = 'highpass';
+            rHp.frequency.setValueAtTime(240, now);
+            const rLp = ctx.createBiquadFilter();
+            rLp.type = 'lowpass';
+            rLp.frequency.setValueAtTime(5600, now);
+
+            rSrc.connect(rNorm);
+            rNorm.connect(rHp);
+            rHp.connect(rLp);
+            rLp.connect(dGain);
+            dGain.connect(dspOutBus);
+            rSrc.start(now, rStart);
+            this._roundNodes.push(rSrc, rNorm, rHp, rLp, dGain);
+          }
+
+          this._tunerDecoyGains.push({ decoy, gain: dGain });
+        });
 
         // Procedural FM inter-station static (routed post-AGC into limiter so static never pumps AGC!)
         const noiseSrc = ctx.createBufferSource();
         noiseSrc.buffer = this._fmStaticBuffer;
         noiseSrc.loop = true;
         const nHp = ctx.createBiquadFilter(); nHp.type = 'highpass'; nHp.frequency.value = 340;
-        const nLp = ctx.createBiquadFilter(); nLp.type = 'lowpass'; nLp.frequency.value = 6400;
-        const staticGain = ctx.createGain(); staticGain.gain.setValueAtTime(0.24, now);
+        const nLp = ctx.createBiquadFilter(); nLp.type = 'lowpass'; nLp.frequency.value = 6600;
+        const staticGain = ctx.createGain(); staticGain.gain.setValueAtTime(0.26, now);
         noiseSrc.connect(nHp); nHp.connect(nLp); nLp.connect(staticGain); staticGain.connect(limiter);
         noiseSrc.start(now);
 
-        // Subtle analog heterodyne carrier whistle as you approach the secret frequency
+        // Analog heterodyne carrier whistle (sings near ANY station — true OR pirate!)
         const whistleOsc = ctx.createOscillator();
         const whistleGain = ctx.createGain();
         whistleOsc.type = 'sine';
-        whistleOsc.frequency.setValueAtTime(1200, now);
+        whistleOsc.frequency.setValueAtTime(1100, now);
         whistleGain.gain.setValueAtTime(0.0001, now);
         whistleOsc.connect(whistleGain);
         whistleGain.connect(limiter);
         whistleOsc.start(now);
 
-        this._roundSource = src;
-        this._tunerMusicGain = musicGain;
         this._tunerStaticGain = staticGain;
-        this._tunerBpFilter = bp;
         this._tunerWhistleOsc = whistleOsc;
         this._tunerWhistleGain = whistleGain;
-        this._roundNodes.push(src, bp, musicGain, noiseSrc, nHp, nLp, staticGain, whistleOsc, whistleGain);
+        this._roundNodes.push(noiseSrc, nHp, nLp, staticGain, whistleOsc, whistleGain);
 
-        this._setPrompt('Dial FM 88-108', `${track.title} · Sintoniza hasta eliminar la estatica`);
-        document.getElementById('eaTelemetryLabel').textContent = `FM ${startMhz.toFixed(1)} MHZ`;
+        const driftHint = driftAmp > 0 ? ' · Señal con deriva' : '';
+        this._setPrompt(
+          'Dial FM 88-108',
+          `${track.title} · Esquiva ${layout.decoys.length} piratas y clava el tono Hi-Fi real${driftHint}`
+        );
+        const telEl = document.getElementById('eaTelemetryLabel');
+        if (telEl) telEl.textContent = `FM ${layout.startMhz.toFixed(2)} MHZ`;
+
+        const tickVals = [88, 92, 96, 100, 104, 108];
+        const ticksHtml = tickVals.map(v => {
+          const pct = ((v - 88) / 20) * 100;
+          const cls = pct <= 2 ? 'is-start' : (pct >= 98 ? 'is-end' : '');
+          return `<span class="ea-year-tick ${cls}" style="left:${pct.toFixed(2)}%">${v}</span>`;
+        }).join('');
 
         const zone = document.getElementById('eaInteractionZone');
-        zone.innerHTML = `
-          <div class="ea-pitch-panel">
-            <div class="ea-pitch-scale-labels">
-              <span>88.0 MHZ</span>
-              <span id="eaTunerReadout">BUSCANDO EMISORA</span>
-              <span>108.0 MHZ</span>
-            </div>
-            <div class="ea-pitch-fader-row">
-              <button type="button" id="eaTunerMinus" class="ea-step-btn" title="-0.2 MHz">-</button>
-              <div class="ea-pitch-slider-wrap">
-                <input type="range" id="eaTunerSlider" class="ea-pitch-slider" min="88.0" max="108.0" step="0.1" value="${startMhz.toFixed(1)}">
+        if (zone) {
+          zone.innerHTML = `
+            <div class="ea-pitch-panel ea-year-panel ea-tuner-panel">
+              <div class="ea-pitch-scale-labels ea-year-header">
+                <span>88.0 MHZ</span>
+                <span id="eaTunerReadout" class="ea-year-readout">${layout.startMhz.toFixed(2)} MHZ${driftAmp > 0 ? ' · DERIVA' : ''}</span>
+                <span>108.0 MHZ</span>
               </div>
-              <button type="button" id="eaTunerPlus" class="ea-step-btn" title="+0.2 MHz">+</button>
+              <div class="ea-year-rail-wrap">
+                <input type="range" id="eaTunerSlider" class="ea-pitch-slider ea-year-slider ea-tuner-slider" min="88.00" max="108.00" step="0.05" value="${layout.startMhz.toFixed(2)}" aria-label="Dial de frecuencia FM">
+                <div class="ea-year-ticks" aria-hidden="true">${ticksHtml}</div>
+              </div>
+              <div class="ea-year-controls-row">
+                <button type="button" id="eaTunerMinusBig" class="ea-step-btn ea-step-wide" title="-0.50 MHz">-0.5</button>
+                <button type="button" id="eaTunerMinus" class="ea-step-btn" title="-0.05 MHz">-0.05</button>
+                <button type="button" id="eaTunerLockBtn" class="ea-lock-btn ea-year-lock-btn">Fijar Emisora FM</button>
+                <button type="button" id="eaTunerPlus" class="ea-step-btn" title="+0.05 MHz">+0.05</button>
+                <button type="button" id="eaTunerPlusBig" class="ea-step-btn ea-step-wide" title="+0.50 MHz">+0.5</button>
+              </div>
             </div>
-            <button type="button" id="eaTunerLockBtn" class="ea-lock-btn">Fijar Emisora FM</button>
-          </div>
-        `;
+          `;
+        }
 
         const slider = document.getElementById('eaTunerSlider');
-        const applyDial = val => {
-          const mhz = Math.round(clamp(Number(val) || 98, 88.0, 108.0) * 10) / 10;
-          slider.value = mhz.toFixed(1);
-          this._applyTunerMhz(mhz);
+        const applyDial = (val, fromDrag = false) => {
+          const mhz = Math.round(clamp(Number(val) || 98, 88.0, 108.0) * 20) / 20;
+          if (fromDrag && Math.abs(mhz - this._tunerCurMhz) >= 0.14) {
+            const nowMs = performance.now();
+            if (nowMs - this._tunerLastTickSfxMs > 65) {
+              this._tunerLastTickSfxMs = nowMs;
+              this._playSfx('tick');
+            }
+          }
+          if (slider) slider.value = mhz.toFixed(2);
+          this._applyTunerMhz(mhz, false);
         };
-        slider.addEventListener('input', () => { if (this._roundPhase === 'playing') applyDial(slider.value); });
-        document.getElementById('eaTunerMinus').addEventListener('click', () => { if (this._roundPhase === 'playing') { this._playSfx('click'); applyDial(Number(slider.value) - 0.2); } });
-        document.getElementById('eaTunerPlus').addEventListener('click', () => { if (this._roundPhase === 'playing') { this._playSfx('click'); applyDial(Number(slider.value) + 0.2); } });
-        document.getElementById('eaTunerLockBtn').addEventListener('click', () => { if (this._roundPhase === 'playing') this._submitTunerLock(); });
-        this._applyTunerMhz(startMhz);
+        if (slider) slider.addEventListener('input', () => { if (this._roundPhase === 'playing') applyDial(slider.value, true); });
+        const bMB = document.getElementById('eaTunerMinusBig');
+        const bM = document.getElementById('eaTunerMinus');
+        const bP = document.getElementById('eaTunerPlus');
+        const bPB = document.getElementById('eaTunerPlusBig');
+        const bLock = document.getElementById('eaTunerLockBtn');
+        if (bMB) bMB.addEventListener('click', () => { if (this._roundPhase === 'playing') { this._playSfx('click'); applyDial(this._tunerCurMhz - 0.50); } });
+        if (bM) bM.addEventListener('click', () => { if (this._roundPhase === 'playing') { this._playSfx('click'); applyDial(this._tunerCurMhz - 0.05); } });
+        if (bP) bP.addEventListener('click', () => { if (this._roundPhase === 'playing') { this._playSfx('click'); applyDial(this._tunerCurMhz + 0.05); } });
+        if (bPB) bPB.addEventListener('click', () => { if (this._roundPhase === 'playing') { this._playSfx('click'); applyDial(this._tunerCurMhz + 0.50); } });
+        if (bLock) bLock.addEventListener('click', () => { if (this._roundPhase === 'playing') this._submitTunerLock(); });
+        this._applyTunerMhz(layout.startMhz, false);
         return;
       }
 
@@ -7057,76 +7436,159 @@
       this._emitParticles(this._canvasW * (colMap[band] || 0.5), this._canvasH * 0.5, '#4ade80', 10);
     },
 
-    _applyTunerMhz(mhz) {
+    _applyTunerMhz(mhz, silentUi = false) {
       this._tunerCurMhz = mhz;
-      const delta = Math.abs(mhz - this._tunerTargetMhz);
-      const clarity = clamp(Math.pow(Math.exp(-Math.pow(delta / 1.95, 2)), 1.25), 0, 1);
-      this._tunerSignalClarity = clarity;
+      const target = this._tunerTargetMhz || 98.0;
+      const signedOff = mhz - target;
+      const deltaTrue = Math.abs(signedOff);
 
-      if (this._audioCtx) {
+      // 1. Wide carrier capture (suppresses static early so "zero static" is NOT enough!)
+      const trueRf = clamp(Math.exp(-Math.pow(deltaTrue / 1.12, 2)), 0, 1);
+      // 2. Razor-sharp Hi-Fi resonance core (full bass/treble & concert pitch ONLY at dead center!)
+      const trueCore = clamp(Math.exp(-Math.pow(deltaTrue / 0.34, 2)), 0, 1);
+      this._tunerSignalClarity = trueCore;
+
+      // 3. Evaluate all Pirate Decoy carriers (each clears static & spikes S-Meter just like a real station!)
+      let maxRf = trueRf;
+      let nearestDelta = deltaTrue;
+      const decoyRfs = [];
+      const decoys = Array.isArray(this._tunerDecoyGains) ? this._tunerDecoyGains : [];
+      for (let i = 0; i < decoys.length; i++) {
+        const entry = decoys[i];
+        const dMhz = entry && entry.decoy ? entry.decoy.mhz : 88.0;
+        const dStr = entry && entry.decoy ? (entry.decoy.strength || 0.9) : 0.9;
+        const dDelta = Math.abs(mhz - dMhz);
+        if (dDelta < nearestDelta) nearestDelta = dDelta;
+        const dRf = clamp(Math.exp(-Math.pow(dDelta / 0.92, 2)) * dStr, 0, 1);
+        decoyRfs.push(dRf);
+        if (dRf > maxRf) maxRf = dRf;
+      }
+      this._tunerCombinedRf = clamp(maxRf, 0, 1);
+
+      if (this._audioCtx && this._audioCtx.state !== 'closed') {
         const now = this._audioCtx.currentTime;
+
+        // True station gain & bandwidth bloom (choked AM outside core, crystal Hi-Fi right on target!)
         if (this._tunerMusicGain) {
-          this._tunerMusicGain.gain.setTargetAtTime(0.04 + clarity * 1.02, now, 0.025);
+          const trueGainVal = Math.max(0.0001, trueRf * (0.48 + trueCore * 0.58));
+          safeParamTarget(this._tunerMusicGain.gain, trueGainVal, now, 0.025);
         }
-        if (this._tunerBpFilter) {
-          // Narrow AM-like smear when off-station, crisp wideband FM when locked
-          this._tunerBpFilter.Q.setTargetAtTime(0.28 + (1 - clarity) * 2.4, now, 0.03);
-          this._tunerBpFilter.frequency.setTargetAtTime(1400 + clarity * 1200, now, 0.03);
+        if (this._tunerTrueHp) {
+          const hpFreq = 520 - Math.pow(trueCore, 0.75) * 496; // 520Hz -> 24Hz
+          safeParamTarget(this._tunerTrueHp.frequency, clamp(hpFreq, 24, 900), now, 0.03);
         }
+        if (this._tunerTrueLp) {
+          const lpFreq = 1650 * Math.pow(18500 / 1650, Math.pow(trueCore, 1.35)); // 1.65kHz -> 18.5kHz
+          safeParamTarget(this._tunerTrueLp.frequency, clamp(lpFreq, 1200, 19000), now, 0.03);
+        }
+
+        // FM Discriminator Pitch Pull: off-center bends pitch slightly so musical ear locks concert pitch!
+        if (this._tunerTrueSrc) {
+          let cents = 0;
+          if (deltaTrue > 0.05 && deltaTrue < 1.85) {
+            const effOff = Math.sign(signedOff) * Math.max(0, deltaTrue - 0.05);
+            cents = clamp(effOff * 78, -98, 98);
+          }
+          if (this._tunerTrueSrc.detune) {
+            safeParamTarget(this._tunerTrueSrc.detune, cents, now, 0.028);
+          } else if (this._tunerTrueSrc.playbackRate) {
+            safeParamTarget(this._tunerTrueSrc.playbackRate, Math.pow(2, cents / 1200), now, 0.028);
+          }
+        }
+
+        // Pirate decoy audio gains
+        for (let i = 0; i < decoys.length; i++) {
+          const entry = decoys[i];
+          if (entry && entry.gain) {
+            const dRf = decoyRfs[i] || 0;
+            safeParamTarget(entry.gain.gain, Math.max(0.0001, dRf * 0.96), now, 0.025);
+          }
+        }
+
+        // Static drops on ANY strong carrier (true OR pirate!) — defeating the "silence static" exploit!
         if (this._tunerStaticGain) {
-          this._tunerStaticGain.gain.setTargetAtTime(0.27 * (1 - clarity * 0.96), now, 0.025);
+          const staticVal = clamp(0.28 * (1 - Math.pow(maxRf, 0.85) * 0.94), 0.008, 0.30);
+          safeParamTarget(this._tunerStaticGain.gain, staticVal, now, 0.025);
         }
+
+        // Heterodyne carrier whistle sings near ANY station (drops to zero-beat at each peak!)
         if (this._tunerWhistleOsc && this._tunerWhistleGain) {
-          const wZone = (delta > 0.14 && delta < 2.3) ? Math.sin(clamp((delta - 0.14) / 2.16, 0, 1) * Math.PI) : 0;
-          this._tunerWhistleOsc.frequency.setTargetAtTime(310 + delta * 460, now, 0.02);
-          this._tunerWhistleGain.gain.setTargetAtTime(wZone * 0.045, now, 0.025);
+          const wZone = (nearestDelta > 0.08 && nearestDelta < 1.55)
+            ? Math.sin(clamp((nearestDelta - 0.08) / 1.47, 0, 1) * Math.PI)
+            : 0;
+          safeParamTarget(this._tunerWhistleOsc.frequency, 240 + nearestDelta * 540, now, 0.02);
+          safeParamTarget(this._tunerWhistleGain.gain, Math.max(0.0001, wZone * 0.042), now, 0.025);
         }
       }
 
-      const tel = document.getElementById('eaTelemetryLabel');
-      if (tel) tel.textContent = `FM ${mhz.toFixed(1)} MHZ`;
-      const rd = document.getElementById('eaTunerReadout');
-      if (rd) rd.textContent = `${mhz.toFixed(1)} MHZ`;
+      if (!silentUi) {
+        const tel = document.getElementById('eaTelemetryLabel');
+        if (tel) tel.textContent = `FM ${mhz.toFixed(2)} MHZ`;
+        const rd = document.getElementById('eaTunerReadout');
+        if (rd) rd.textContent = `${mhz.toFixed(2)} MHZ${this._tunerDriftAmp > 0 ? ' · DERIVA' : ''}`;
+      }
     },
 
     _submitTunerLock() {
       const diff = this._getDiff();
-      const errMhz = Math.round(Math.abs(this._tunerCurMhz - this._tunerTargetMhz) * 10) / 10;
-      const accuracy = clamp(Math.round((1 - errMhz / 2.5) * 100), 0, 100);
+      const target = this._tunerTargetMhz || 98.0;
+      const errMhz = Math.round(Math.abs(this._tunerCurMhz - target) * 100) / 100;
+      const accuracy = clamp(Math.round((1 - errMhz / 1.6) * 100), 0, 100);
       if (this._bestPitchAccuracy === null || accuracy > this._bestPitchAccuracy) this._bestPitchAccuracy = accuracy;
 
-      const slider = document.getElementById('eaTunerSlider');
-      const btn = document.getElementById('eaTunerLockBtn');
-      if (slider) slider.disabled = true;
-      if (btn) btn.disabled = true;
+      ['eaTunerSlider', 'eaTunerLockBtn', 'eaTunerMinusBig', 'eaTunerMinus', 'eaTunerPlus', 'eaTunerPlusBig'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = true;
+      });
 
       const ok = errMhz <= diff.tunerPassMhz;
       const perfect = errMhz <= diff.tunerPerfectMhz;
       let pts = 0, verdict = '', sfx = 'wrong';
+
+      // Check if player got fooled by a Pirate Decoy station!
+      let trappedDecoy = null;
+      if (!ok && Array.isArray(this._tunerDecoys)) {
+        for (const d of this._tunerDecoys) {
+          if (Math.abs(this._tunerCurMhz - d.mhz) <= 0.85) {
+            trappedDecoy = d;
+            break;
+          }
+        }
+      }
+
       if (perfect) {
-        pts = Math.round(1120 * diff.scoreMult);
-        verdict = `FM STEREO CLAVADA (${this._tunerTargetMhz.toFixed(1)} MHz) · +${pts}`;
+        pts = Math.round(1180 * diff.scoreMult);
+        verdict = `HI-FI ESTÉREO CLAVADA (${target.toFixed(2)} MHz) · +${pts}`;
         sfx = 'perfect';
       } else if (ok) {
-        pts = Math.max(260, Math.round((840 - errMhz * 360) * diff.scoreMult));
-        verdict = `SINTONIZADA (${this._tunerCurMhz.toFixed(1)} / ${this._tunerTargetMhz.toFixed(1)}) · +${pts}`;
+        pts = Math.max(280, Math.round((880 - errMhz * 1050) * diff.scoreMult));
+        verdict = `SINTONIZADA (${this._tunerCurMhz.toFixed(2)} / ${target.toFixed(2)}) · +${pts}`;
         sfx = 'correct';
+      } else if (trappedDecoy) {
+        const reasonMap = {
+          detuned: 'PIRATA DESAFINADA',
+          hollow: 'REPETIDOR AM HUECO',
+          rival: 'EMISORA PIRATA RIVAL'
+        };
+        const rTxt = reasonMap[trappedDecoy.kind] || 'EMISORA PIRATA';
+        verdict = `TRAMPA: ${rTxt} (REAL ${target.toFixed(2)} MHz)`;
       } else {
-        verdict = `ESTATICA (EMISORA EN ${this._tunerTargetMhz.toFixed(1)} MHz)`;
+        verdict = `FUERA DE PORTADORA (REAL ${target.toFixed(2)} MHz)`;
       }
 
       this._lastRoundPrecision = {
-        value: Math.round(errMhz * 10) / 10,
-        label: `±${errMhz.toFixed(1)} MHz`,
+        value: errMhz,
+        label: `±${errMhz.toFixed(2)} MHz`,
         lowerIsBetter: true
       };
-      this._resolveRound(ok, pts, verdict, sfx, `${errMhz.toFixed(1)} MHz`);
+      this._resolveRound(ok, pts, verdict, sfx, `${errMhz.toFixed(2)} MHz`);
     },
 
     _triggerSpeedrunBrake() {
       if (this._roundPhase !== 'playing' || this._speedrunBrakeUsed || !this._audioCtx) return;
       this._speedrunBrakeUsed = true;
       this._speedrunBrakeUntil = performance.now() + 2150;
+      const rTok = this._roundToken;
       this._playSfx('click');
       this._emitParticles(this._canvasW * 0.5, this._canvasH * 0.52, '#f59e0b', 18);
 
@@ -7138,7 +7600,7 @@
       if (tel) tel.textContent = 'FRENO ACTIVO · 1.00X';
 
       setTimeout(() => {
-        if (this._roundPhase !== 'playing') return;
+        if (rTok !== this._roundToken || this._roundPhase !== 'playing') return;
         if (lbl) lbl.textContent = 'Freno agotado';
       }, 2150);
     },
@@ -7244,20 +7706,22 @@
       if (this._roundPhase !== 'playing' || this._mashupSoloUsed || !this._mashupDecoyGain || !this._audioCtx) return;
       this._mashupSoloUsed = true;
       this._mashupSoloActiveUntil = performance.now() + 1550;
+      const rTok = this._roundToken;
       this._playSfx('click');
 
       const now = this._audioCtx.currentTime;
-      this._mashupDecoyGain.gain.setTargetAtTime(0.05, now, 0.03);
-      if (this._mashupTargetGain) this._mashupTargetGain.gain.setTargetAtTime(1.05, now, 0.03);
+      safeParamTarget(this._mashupDecoyGain.gain, 0.05, now, 0.03);
+      if (this._mashupTargetGain) safeParamTarget(this._mashupTargetGain.gain, 1.05, now, 0.03);
 
       const btn = document.getElementById('eaMashupSoloBtn');
       const lbl = document.getElementById('eaMashupSoloBtnLbl');
       if (btn) btn.disabled = true;
       if (lbl) lbl.textContent = 'Aislando canal...';
-      document.getElementById('eaTelemetryLabel').textContent = 'SOLO CANAL A · 1.5S';
+      const tel = document.getElementById('eaTelemetryLabel');
+      if (tel) tel.textContent = 'SOLO CANAL A · 1.5S';
 
       setTimeout(() => {
-        if (this._roundPhase !== 'playing') return;
+        if (rTok !== this._roundToken || this._roundPhase !== 'playing') return;
         if (lbl) lbl.textContent = 'Aislamiento usado';
       }, 1550);
     },
@@ -7272,13 +7736,13 @@
       const btn = document.getElementById('eaImpostorBtn');
       if (btn) btn.disabled = true;
 
-      let ok = false, pts = 0, verdict = '', sfx = 'wrong', metric = '';
+      let ok = false, pts = 0, verdict = '', sfx = 'wrong', metric = '', reactMs = -1;
       if (signedMs < -65) {
         ok = false;
         verdict = `FALSO POSITIVO (${signedMs}ms antes)`;
         metric = 'Pronto';
       } else {
-        const reactMs = Math.max(12, signedMs);
+        reactMs = Math.max(12, signedMs);
         if (this._bestSilenceErrMs === null || reactMs < this._bestSilenceErrMs) {
           this._bestSilenceErrMs = reactMs;
         }
@@ -7468,13 +7932,15 @@
       this._reverseForwardSrc = fwd;
       this._roundNodes.push(fwd, g);
 
-      document.getElementById('eaTelemetryLabel').textContent = 'FWD >> 1.5S';
+      const telEl = document.getElementById('eaTelemetryLabel');
+      if (telEl) telEl.textContent = 'FWD >> 1.5S';
+      const rTok = this._roundToken;
       setTimeout(() => {
-        if (this._roundPhase !== 'playing') return;
+        if (rTok !== this._roundToken || this._roundPhase !== 'playing') return;
         this._reverseFlipActive = false;
-        if (this._roundWetGain) this._roundWetGain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.04);
+        if (this._roundWetGain && this._audioCtx) safeParamTarget(this._roundWetGain.gain, 1.0, this._audioCtx.currentTime, 0.04);
         if (lbl) lbl.textContent = 'Giro utilizado';
-        document.getElementById('eaTelemetryLabel').textContent = '<< REV TAPE';
+        if (telEl) telEl.textContent = '<< REV TAPE';
       }, 1550);
     },
 
@@ -7795,10 +8261,20 @@
       } else if ((tid === 'chipmunk' || tid === 'speedrun') && this._roundSource) {
         this._roundSource.playbackRate.setTargetAtTime(1.0, now, 0.08);
       } else if (tid === 'tuner') {
-        if (this._tunerMusicGain) this._tunerMusicGain.gain.setTargetAtTime(1.05, now, 0.06);
-        if (this._tunerBpFilter) { this._tunerBpFilter.Q.setTargetAtTime(0.2, now, 0.06); this._tunerBpFilter.frequency.setTargetAtTime(2600, now, 0.06); }
-        if (this._tunerStaticGain) this._tunerStaticGain.gain.setTargetAtTime(0.0, now, 0.05);
-        if (this._tunerWhistleGain) this._tunerWhistleGain.gain.setTargetAtTime(0.0, now, 0.04);
+        if (this._tunerMusicGain) safeParamTarget(this._tunerMusicGain.gain, 1.05, now, 0.06);
+        if (this._tunerTrueHp) safeParamTarget(this._tunerTrueHp.frequency, 24, now, 0.06);
+        if (this._tunerTrueLp) safeParamTarget(this._tunerTrueLp.frequency, 18500, now, 0.06);
+        if (this._tunerTrueSrc) {
+          if (this._tunerTrueSrc.detune) safeParamTarget(this._tunerTrueSrc.detune, 0, now, 0.05);
+          else if (this._tunerTrueSrc.playbackRate) safeParamTarget(this._tunerTrueSrc.playbackRate, 1.0, now, 0.05);
+        }
+        if (Array.isArray(this._tunerDecoyGains)) {
+          this._tunerDecoyGains.forEach(entry => {
+            if (entry && entry.gain) safeParamTarget(entry.gain.gain, 0.0001, now, 0.04);
+          });
+        }
+        if (this._tunerStaticGain) safeParamTarget(this._tunerStaticGain.gain, 0.0, now, 0.05);
+        if (this._tunerWhistleGain) safeParamTarget(this._tunerWhistleGain.gain, 0.0, now, 0.04);
       } else if (tid === 'melody') {
         if (this._melodySynthBus) this._melodySynthBus.gain.setTargetAtTime(0.0, now, 0.07);
         if (this._roundDryGain) this._roundDryGain.gain.setTargetAtTime(1.0, now, 0.08);
@@ -7828,21 +8304,26 @@
         if (this._mashupTargetPan) this._mashupTargetPan.pan.setTargetAtTime(0.0, now, 0.08);
       } else if (tid === 'reverse' || tid === 'micro' || tid === 'stutter') {
         try { if (this._roundSource) this._roundSource.stop(); } catch (_) {}
-        const src = this._audioCtx.createBufferSource();
-        src.buffer = this._curAudioData.buffer;
-        const revNorm = this._audioCtx.createGain();
-        revNorm.gain.setValueAtTime(this._curAudioData.analysis?.normGain || 1.0, now);
-        src.connect(revNorm);
-        if (this._dspOutBus) revNorm.connect(this._dspOutBus);
-        else if (this._roundAnalyser) revNorm.connect(this._roundAnalyser);
-        src.start(now, this._curAudioData.analysis.chorusStartSec || 0, 12);
-        this._roundSource = src;
-        this._roundNodes.push(src, revNorm);
+        try {
+          const buf = this._curAudioData.buffer;
+          const safeOff = clamp(this._curAudioData.analysis?.chorusStartSec || 0, 0, Math.max(0, buf.duration - 1.5));
+          const src = this._audioCtx.createBufferSource();
+          src.buffer = buf;
+          const revNorm = this._audioCtx.createGain();
+          revNorm.gain.setValueAtTime(this._curAudioData.analysis?.normGain || 1.0, now);
+          src.connect(revNorm);
+          if (this._dspOutBus) revNorm.connect(this._dspOutBus);
+          else if (this._roundAnalyser) revNorm.connect(this._roundAnalyser);
+          src.start(now, safeOff, Math.min(12, Math.max(1, buf.duration - safeOff)));
+          this._roundSource = src;
+          this._roundNodes.push(src, revNorm);
+        } catch (_) {}
       }
     },
 
     _advanceNextRound() {
-      if (!this._running) return;
+      if (!this._running || this._roundPhase !== 'resolved') return;
+      this._roundPhase = 'loading';
       if (this._blitzAutoNextTimer) { clearTimeout(this._blitzAutoNextTimer); this._blitzAutoNextTimer = 0; }
       const gameOver = this._isDailyMatch
         ? (this._roundIndex + 1 >= this._totalRounds)
@@ -7850,7 +8331,12 @@
           || (this._formatMode === 'survival' && this._lives <= 0)
           || (this._formatMode === 'blitz' && this._blitzRemainingSec <= 0.1));
       if (gameOver) this._finishMatch();
-      else this._beginRound(this._roundIndex + 1);
+      else this._beginRound(this._roundIndex + 1).catch(() => {
+        if (this._running) {
+          toast('Error al cargar siguiente ronda');
+          this.close();
+        }
+      });
     },
 
     _finishMatch() {
@@ -7991,9 +8477,9 @@
       this._stopRenderLoop();
       const tick = nowPerf => {
         if (!this._isOpen) return;
-        this._updateLiveDSP(nowPerf);
-        this._updateLoudnessAGC(nowPerf);
-        this._drawCRTStage(nowPerf);
+        try { this._updateLiveDSP(nowPerf); } catch (_) {}
+        try { this._updateLoudnessAGC(nowPerf); } catch (_) {}
+        try { this._drawCRTStage(nowPerf); } catch (_) {}
         this._rafId = requestAnimationFrame(tick);
       };
       this._rafId = requestAnimationFrame(tick);
@@ -8016,7 +8502,7 @@
         if (tid === 'silence' && !this._silenceTapped && ctx.currentTime >= this._silenceMuteStartCtx) return;
         if (tid === 'chopper' && !this._chopperIsOpen) return;
         if (tid === 'micro' && nowPerf > this._microFlashActiveUntil) return;
-        if (tid === 'tuner' && this._tunerSignalClarity < 0.35) return;
+        if (tid === 'tuner' && this._tunerCombinedRf < 0.30) return;
       }
 
       let sumSq = 0;
@@ -8323,6 +8809,13 @@
         if (tel) tel.textContent = brakeActive ? 'FRENO ACTIVO · 1.00X' : `MOTOR ${rate.toFixed(2)}X`;
       }
 
+      // Dial FM 88-108 live ionospheric thermal drift (Normal / Hard / Daily)
+      if (tid === 'tuner' && this._tunerDriftAmp > 0) {
+        const drift = Math.sin(elapsed * Math.PI * 2 * this._tunerDriftFreq + this._tunerDriftPhase) * this._tunerDriftAmp;
+        this._tunerTargetMhz = clamp(this._tunerBaseTargetMhz + drift, 88.4, 107.6);
+        this._applyTunerMhz(this._tunerCurMhz, true);
+      }
+
       if (elapsed >= this._roundDurationSec) {
         this._handleRoundTimeout();
       }
@@ -8373,6 +8866,10 @@
     _drawCRTStage(nowPerf) {
       const ctx = this._ctx;
       if (!ctx) return;
+      if (this._canvasW < 20 || this._canvasH < 20) {
+        this._resizeCanvas();
+        if (this._canvasW < 20 || this._canvasH < 20) return;
+      }
       const w = this._canvasW;
       const h = this._canvasH;
 
@@ -9317,95 +9814,145 @@
       ctx.fillText(unlocked ? 'SURCO LIBRE' : `BUCLE ${loopDur.toFixed(2)}S`, w - 18, h - 12);
     },
 
-    // 17. DIAL FM 88-108 — Vintage Illuminated FM Tuner Scale + S-Meter + Stereo Beacon
+    // 17. DIAL FM 88-108 — Anti-Spoiler Analog RF Spectrum Analyzer + Pirate Trap Reveal
     _drawCRTTuner(ctx, w, h, energy, tSec) {
       const padX = 20;
-      const scaleW = w - padX * 2;
+      const scaleW = Math.max(40, w - padX * 2);
       const dialY = h * 0.56;
-      const clarity = this._roundPhase === 'resolved' ? 1.0 : this._tunerSignalClarity;
+      const resolved = this._roundPhase === 'resolved';
+      const rf = resolved ? 1.0 : clamp(this._tunerCombinedRf || 0, 0, 1);
       const curMhz = this._tunerCurMhz || 98.0;
+      const decoys = Array.isArray(this._tunerDecoys) ? this._tunerDecoys : [];
 
-      // Illuminated amber radio glass bezel
-      drawRoundedRectPath(ctx, padX, dialY - 26, scaleW, 52, 8);
-      ctx.fillStyle = 'rgba(18, 15, 10, 0.92)';
+      // Illuminated vintage amber radio glass bezel (NEVER spoils green before resolve!)
+      drawRoundedRectPath(ctx, padX, dialY - 27, scaleW, 54, 8);
+      ctx.fillStyle = 'rgba(16, 13, 9, 0.94)';
       ctx.fill();
-      ctx.strokeStyle = clarity > 0.78 ? 'rgba(74, 222, 128, 0.55)' : 'rgba(229, 193, 108, 0.35)';
+      ctx.strokeStyle = resolved
+        ? 'rgba(74, 222, 128, 0.65)'
+        : (rf > 0.65 ? 'rgba(245, 158, 11, 0.58)' : 'rgba(229, 193, 108, 0.28)');
       ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Subtle noisy analog RF carrier horizon trace (all stations — true & pirate — look equally strong!)
+      const innerX = padX + 10;
+      const innerW = Math.max(20, scaleW - 20);
+      const baseLineY = dialY + 11;
+      ctx.beginPath();
+      const samples = 64;
+      for (let i = 0; i <= samples; i++) {
+        const fNorm = i / samples;
+        const fMhz = 88 + fNorm * 20;
+        let peak = Math.abs(Math.sin(tSec * 19 + i * 2.7)) * 0.14;
+        // True station RF lobe (indistinguishable visually from pirate lobes!)
+        const dT = Math.abs(fMhz - (this._tunerTargetMhz || 98));
+        peak = Math.max(peak, Math.exp(-Math.pow(dT / 0.55, 2)) * (0.72 + energy * 0.24));
+        for (let d = 0; d < decoys.length; d++) {
+          const dD = Math.abs(fMhz - decoys[d].mhz);
+          const wobble = 0.72 + Math.sin(tSec * 9 + d * 2.1) * 0.12;
+          peak = Math.max(peak, Math.exp(-Math.pow(dD / 0.55, 2)) * (decoys[d].strength || 0.88) * wobble);
+        }
+        const px = innerX + fNorm * innerW;
+        const py = baseLineY - clamp(peak, 0, 1) * 28;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.strokeStyle = 'rgba(229, 193, 108, 0.34)';
+      ctx.lineWidth = 1.25;
       ctx.stroke();
 
       // FM frequency graduation ticks (88 to 108 MHz)
       for (let m = 88; m <= 108; m++) {
         const frac = (m - 88) / 20;
-        const tx = padX + 10 + frac * (scaleW - 20);
+        const tx = innerX + frac * innerW;
         const major = m % 4 === 0;
-        ctx.strokeStyle = major ? 'rgba(246, 223, 160, 0.72)' : 'rgba(246, 223, 160, 0.24)';
+        ctx.strokeStyle = major ? 'rgba(246, 223, 160, 0.72)' : 'rgba(246, 223, 160, 0.22)';
         ctx.lineWidth = major ? 1.5 : 1;
         ctx.beginPath();
         ctx.moveTo(tx, dialY - (major ? 10 : 5));
         ctx.lineTo(tx, dialY + (major ? 8 : 4));
         ctx.stroke();
         if (major) {
-          ctx.fillStyle = 'rgba(243, 237, 224, 0.75)';
+          ctx.fillStyle = 'rgba(243, 237, 224, 0.72)';
           ctx.font = '800 9px ui-monospace, Menlo, monospace';
           ctx.textAlign = 'center';
-          ctx.fillText(String(m), tx, dialY + 20);
+          ctx.fillText(String(m), tx, dialY + 21);
         }
       }
 
-      // On resolve, show true green broadcast tower frequency marker
-      if (this._roundPhase === 'resolved') {
-        const tf = clamp((this._tunerTargetMhz - 88) / 20, 0, 1);
-        const tx = padX + 10 + tf * (scaleW - 20);
+      // On resolve, reveal BOTH the true green broadcast tower AND every crimson pirate trap!
+      if (resolved) {
+        decoys.forEach(d => {
+          const df = clamp((d.mhz - 88) / 20, 0, 1);
+          const dx = innerX + df * innerW;
+          ctx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.moveTo(dx, dialY - 22); ctx.lineTo(dx, dialY + 14); ctx.stroke();
+          ctx.fillStyle = '#f87171';
+          ctx.font = '900 7.5px ui-monospace, Menlo, monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('PIR', dx, dialY - 14);
+        });
+
+        const tf = clamp(((this._tunerTargetMhz || 98) - 88) / 20, 0, 1);
+        const tx = innerX + tf * innerW;
         ctx.strokeStyle = '#4ade80';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.moveTo(tx, dialY - 24); ctx.lineTo(tx, dialY + 24); ctx.stroke();
+        ctx.lineWidth = 2.8;
+        ctx.beginPath(); ctx.moveTo(tx, dialY - 25); ctx.lineTo(tx, dialY + 25); ctx.stroke();
       }
 
-      // Glowing red/amber physical tuning needle
+      // Physical amber tuning needle (never turns green mid-round so player MUST trust their ears!)
       const nf = clamp((curMhz - 88) / 20, 0, 1);
-      const nx = padX + 10 + nf * (scaleW - 20);
-      ctx.strokeStyle = clarity > 0.78 ? '#4ade80' : '#f97316';
+      const nx = innerX + nf * innerW;
+      ctx.strokeStyle = resolved ? '#e5c16c' : '#f97316';
       ctx.lineWidth = 2.8;
-      ctx.beginPath(); ctx.moveTo(nx, dialY - 25); ctx.lineTo(nx, dialY + 25); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(nx, dialY - 26); ctx.lineTo(nx, dialY + 26); ctx.stroke();
 
-      // Static snow overlay inside dial when off-station
-      const snowCount = Math.round((1 - clarity) * 28);
-      ctx.fillStyle = 'rgba(243, 237, 224, 0.35)';
+      // Static snow overlay inside dial proportional to remaining static (1 - combined RF)
+      const snowCount = Math.round((1 - rf) * 30);
+      ctx.fillStyle = 'rgba(243, 237, 224, 0.34)';
       for (let i = 0; i < snowCount; i++) {
         const sx = padX + 6 + ((Math.sin(tSec * 41 + i * 9.3) * 0.5 + 0.5) * (scaleW - 12));
-        const sy = dialY - 22 + ((Math.cos(tSec * 37 + i * 5.7) * 0.5 + 0.5) * 44);
+        const sy = dialY - 23 + ((Math.cos(tSec * 37 + i * 5.7) * 0.5 + 0.5) * 46);
         ctx.fillRect(sx, sy, 2, 1.5);
       }
 
-      // S-METER signal bar + FM STEREO lamp above dial
-      const smW = 92;
+      // Analog RF S-METER (driven by combined RF — peaks on pirate stations too!)
       const smX = padX + 4;
       const smY = dialY - 40;
-      ctx.fillStyle = 'rgba(229, 193, 108, 0.65)';
+      ctx.fillStyle = 'rgba(229, 193, 108, 0.72)';
       ctx.font = '800 8.5px ui-monospace, Menlo, monospace';
       ctx.textAlign = 'left';
-      ctx.fillText('SIGNAL', smX, smY);
+      ctx.fillText('RF METER', smX, smY);
       const segs = 10;
-      const lit = Math.round(clarity * segs);
+      const jitter = resolved ? 0 : Math.sin(tSec * 27) * 0.04;
+      const lit = clamp(Math.round((rf + jitter) * segs), 0, segs);
       for (let i = 0; i < segs; i++) {
-        ctx.fillStyle = i < lit ? (i >= 7 ? '#4ade80' : '#f59e0b') : 'rgba(244, 234, 213, 0.1)';
-        ctx.fillRect(smX + 40 + i * 6, smY - 7, 4.5, 7);
+        ctx.fillStyle = i < lit ? (i >= 8 ? '#f97316' : '#f59e0b') : 'rgba(244, 234, 213, 0.1)';
+        ctx.fillRect(smX + 52 + i * 5.8, smY - 7, 4.2, 7);
       }
 
-      const stereoLock = clarity > 0.76;
-      ctx.fillStyle = stereoLock ? '#4ade80' : 'rgba(244, 234, 213, 0.22)';
+      // Right beacon: neutral amber CARRIER indicator (never spoils real vs. pirate!)
+      const hasCarrier = rf > 0.62;
+      ctx.fillStyle = resolved
+        ? '#4ade80'
+        : (hasCarrier ? '#f59e0b' : 'rgba(244, 234, 213, 0.26)');
       ctx.textAlign = 'right';
-      ctx.fillText(stereoLock ? 'FM STEREO LOCK' : 'BUSCANDO SENAL', w - padX - 4, smY);
+      const rightLabel = resolved
+        ? 'REAL VS PIRATAS'
+        : (hasCarrier
+          ? (this._tunerDriftAmp > 0 ? 'PORTADORA · DERIVA' : 'PORTADORA DETECTADA')
+          : 'ESCANEO DE BANDA');
+      ctx.fillText(rightLabel, w - padX - 4, smY);
 
       ctx.fillStyle = '#f3ede0';
-      ctx.font = '900 13px ui-monospace, Menlo, monospace';
+      ctx.font = '900 12.5px ui-monospace, Menlo, monospace';
       ctx.textAlign = 'center';
       ctx.fillText(
-        this._roundPhase === 'resolved'
-          ? `TU DIAL ${curMhz.toFixed(1)} · EMISORA ${this._tunerTargetMhz.toFixed(1)} MHZ`
-          : `${curMhz.toFixed(1)} MHZ`,
+        resolved
+          ? `TU DIAL ${curMhz.toFixed(2)} · REAL ${(this._tunerTargetMhz || 98).toFixed(2)} MHZ`
+          : `${curMhz.toFixed(2)} MHZ · FILTRA POR OIDO`,
         w * 0.5,
-        h - 10
+        h - 9
       );
     },
 

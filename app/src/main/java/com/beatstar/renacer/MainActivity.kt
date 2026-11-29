@@ -561,12 +561,12 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(webView)
         val cachePrefs = getSharedPreferences("renacer_webview_cache", Context.MODE_PRIVATE)
-        val currentAssetEpoch = "v112.0"
+        val currentAssetEpoch = "v113.0"
         if (cachePrefs.getString("asset_epoch", "") != currentAssetEpoch) {
             webView.clearCache(true)
             cachePrefs.edit().putString("asset_epoch", currentAssetEpoch).apply()
         }
-        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=112.0")
+        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=113.0")
         hideSystemUI()
     }
 

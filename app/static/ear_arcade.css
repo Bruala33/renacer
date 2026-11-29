@@ -1799,6 +1799,23 @@
   text-overflow: ellipsis;
 }
 
+.ea-tuner-panel .ea-year-controls-row .ea-step-btn {
+  width: 38px;
+  font-size: 9.5px;
+  letter-spacing: -0.04em;
+  padding: 0 2px;
+}
+
+.ea-tuner-panel .ea-year-controls-row .ea-step-btn.ea-step-wide {
+  width: 34px;
+  font-size: 9.5px;
+}
+
+.ea-tuner-slider {
+  background: linear-gradient(90deg, #100b06 0%, #24180b 50%, #100b06 100%);
+  border-color: rgba(245, 158, 11, 0.34);
+}
+
 .ea-pitch-slider-wrap {
   flex: 1;
   position: relative;
