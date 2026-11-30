@@ -274,10 +274,60 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {}
     }
 
+    private fun purgeStaleWebViewAssetsIfNeeded(currentAssetEpoch: String): Boolean {
+        val cachePrefs = getSharedPreferences("renacer_webview_cache", Context.MODE_PRIVATE)
+        val prevEpoch = cachePrefs.getString("asset_epoch", "") ?: ""
+        val epochChanged = prevEpoch != currentAssetEpoch
+
+        // Remove any legacy remote-synced live_www folder from old APK builds
+        try {
+            val legacyLiveDir = File(filesDir, "live_www")
+            if (legacyLiveDir.exists()) {
+                legacyLiveDir.deleteRecursively()
+            }
+        } catch (_: Exception) {}
+
+        if (epochChanged) {
+            try {
+                // Purge Chromium Service Worker & CacheStorage (preserving Local Storage & IndexedDB)
+                val webViewRoots = linkedSetOf<File>()
+                try { webViewRoots.add(getDir("webview", Context.MODE_PRIVATE)) } catch (_: Exception) {}
+                dataDir?.let { webViewRoots.add(File(it, "app_webview")) }
+                filesDir?.parentFile?.let { webViewRoots.add(File(it, "app_webview")) }
+
+                val staleSubPaths = listOf(
+                    "Default/Service Worker",
+                    "Default/CacheStorage",
+                    "Default/Code Cache",
+                    "Default/Cache",
+                    "Service Worker",
+                    "CacheStorage"
+                )
+                for (root in webViewRoots) {
+                    for (sub in staleSubPaths) {
+                        val target = File(root, sub)
+                        if (target.exists()) {
+                            try { target.deleteRecursively() } catch (_: Exception) {}
+                        }
+                    }
+                }
+                cacheDir?.let { baseCache ->
+                    val httpCache = File(baseCache, "WebView/Default/HTTP Cache")
+                    if (httpCache.exists()) {
+                        try { httpCache.deleteRecursively() } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return epochChanged
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         cleanupWebViewVariationsSeed(this)
         super.onCreate(savedInstanceState)
+        val currentAssetEpoch = "v117.0"
+        val epochChanged = purgeStaleWebViewAssetsIfNeeded(currentAssetEpoch)
         ensureWebViewCacheDirectories()
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -318,7 +368,11 @@ class MainActivity : AppCompatActivity() {
         // Ensure Web Workers and Service Workers can load local APK assets reliably on all WebView versions
         if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
             try {
-                ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(object : ServiceWorkerClientCompat() {
+                val swController = ServiceWorkerControllerCompat.getInstance()
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_CACHE_MODE)) {
+                    swController.serviceWorkerWebSettings.cacheMode = WebSettings.LOAD_NO_CACHE
+                }
+                swController.setServiceWorkerClient(object : ServiceWorkerClientCompat() {
                     override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
                         val uri = request.url ?: return null
                         val host = uri.host?.lowercase(Locale.ROOT) ?: ""
@@ -516,13 +570,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         setContentView(webView)
-        val cachePrefs = getSharedPreferences("renacer_webview_cache", Context.MODE_PRIVATE)
-        val currentAssetEpoch = "v113.0"
-        if (cachePrefs.getString("asset_epoch", "") != currentAssetEpoch) {
+        if (epochChanged) {
             webView.clearCache(true)
-            cachePrefs.edit().putString("asset_epoch", currentAssetEpoch).apply()
+            getSharedPreferences("renacer_webview_cache", Context.MODE_PRIVATE)
+                .edit()
+                .putString("asset_epoch", currentAssetEpoch)
+                .apply()
         }
-        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=113.0")
+        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=117.0")
         hideSystemUI()
     }
 
@@ -798,7 +853,7 @@ class MainActivity : AppCompatActivity() {
                     pInfo.versionCode
                 }
             } catch (e: Exception) {
-                94
+                95
             }
         }
 

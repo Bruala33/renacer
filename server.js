@@ -1420,10 +1420,10 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
 
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 89,
-    version_name: '8.9.0',
-    release_notes: 'Piano Community: Karaoke perfeccionado palabra por palabra y sílaba por sílaba a 60 fps, sincronización automática con duración real y app más ligera.',
-    download_url: '/download/apk?v=89.0',
+    version_code: 95,
+    version_name: '9.5.0',
+    release_notes: 'Piano Community: Oído Arcade diario, Karaoke neuronal local, máquina gachapon mejorada y caché sincronizada.',
+    download_url: '/download/apk?v=95.0',
   });
 });
 

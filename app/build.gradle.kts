@@ -10,8 +10,8 @@ android {
     applicationId = "com.beatstar.renacer"
     minSdk = 24
     targetSdk = 35
-    versionCode = 94
-    versionName = "9.3.0"
+    versionCode = 95
+    versionName = "9.5.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -58,7 +58,7 @@ android {
   }
 
   androidResources {
-    noCompress += listOf("mp3", "ogg", "wav", "m4a", "wasm", "onnx")
+    noCompress += listOf("mp3", "ogg", "wav", "m4a")
   }
 
   dependenciesInfo {
