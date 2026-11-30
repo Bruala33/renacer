@@ -5773,26 +5773,27 @@ app.all('/api/v1/lyrics/transcribe', async (req, res) => {
       rawBuf.copy(alignedBuf, 0, 0, sampleCount * 4);
       const float32 = new Float32Array(alignedBuf.buffer, alignedBuf.byteOffset, sampleCount);
       const winDurSec = sampleCount / 16000;
+      const requestedTs = req.body?.returnTimestamps === 'word' ? 'word' : true;
       const makeOpts = (tsMode) => {
         const o = {
           task: 'transcribe',
           return_timestamps: tsMode,
-          max_new_tokens: Math.min(148, Math.max(64, Math.round(winDurSec * 5.8))),
-          no_repeat_ngram_size: 5,
-          repetition_penalty: 1.12
+          max_new_tokens: Math.min(168, Math.max(56, Math.round(winDurSec * 5.6))),
+          no_repeat_ngram_size: 4,
+          repetition_penalty: 1.14
         };
         if (rawLang && rawLang !== 'auto' && rawLang !== 'detect') o.language = rawLang;
-        if (winDurSec > 28.5) {
-          o.chunk_length_s = 25;
-          o.stride_length_s = 3;
+        if (winDurSec > 29.5) {
+          o.chunk_length_s = 28;
+          o.stride_length_s = 2;
         }
         return o;
       };
 
-      let tsModeUsed = 'word';
+      let tsModeUsed = requestedTs === 'word' ? 'word' : 'segment';
       let out = null;
       try {
-        out = await transcriber(float32, makeOpts('word'));
+        out = await transcriber(float32, makeOpts(requestedTs));
       } catch (_) {
         tsModeUsed = 'segment';
         out = await transcriber(float32, makeOpts(true));
@@ -5887,9 +5888,9 @@ app.all('/api/v1/lyrics/transcribe', async (req, res) => {
       const float32 = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
       const totalDurSec = float32.length / 16000;
       const allWords = [];
-      const winSec = 22;
+      const winSec = 28;
       const winSamples = winSec * 16000;
-      const maxSlices = Math.min(16, Math.ceil(float32.length / winSamples));
+      const maxSlices = Math.min(14, Math.ceil(float32.length / winSamples));
       for (let s = 0; s < maxSlices; s++) {
         const startIdx = s * winSamples;
         const endIdx = Math.min(float32.length, startIdx + winSamples);
@@ -5902,21 +5903,15 @@ app.all('/api/v1/lyrics/transcribe', async (req, res) => {
         const winDur = (endIdx - startIdx) / 16000;
         const baseOpts = {
           task: 'transcribe',
-          return_timestamps: 'word',
-          max_new_tokens: 144,
-          no_repeat_ngram_size: 5,
-          repetition_penalty: 1.12
+          return_timestamps: true,
+          max_new_tokens: Math.min(168, Math.max(56, Math.round(winDur * 5.6))),
+          no_repeat_ngram_size: 4,
+          repetition_penalty: 1.14
         };
         if (rawLang && rawLang !== 'auto' && rawLang !== 'detect') {
           baseOpts.language = rawLang;
         }
-        let out = await transcriber(slice, baseOpts);
-        if (hasServerDtwCollapse(out, winDur)) {
-          try {
-            const segOut = await transcriber(slice, { ...baseOpts, return_timestamps: true });
-            if (segOut && Array.isArray(segOut.chunks) && segOut.chunks.length > 0) out = segOut;
-          } catch (_) {}
-        }
+        const out = await transcriber(slice, baseOpts);
         const wChunk = sanitizeServerWhisperWords(out?.chunks, startIdx / 16000, winDur);
         for (const w of wChunk) allWords.push(w);
       }

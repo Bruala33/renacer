@@ -221,22 +221,47 @@ self.onmessage = async (event) => {
       const audioArr = pcm16k instanceof Float32Array ? pcm16k : new Float32Array(pcm16k);
       const winDur = audioArr.length / 16000;
 
-      // Modo palabra por defecto ('word'): usa las cabezas de atención cruzada DTW de Whisper
-      // para obtener timestamps reales palabra por palabra directamente de la voz del cantante.
-      // Si en una ventana densa el DTW colapsa, hasDtwTimestampCollapse reintenta automáticamente
-      // en modo segmento nativo (true) para que el refinador de formantes a 100 Hz proyecte cada palabra.
-      const requestedTsMode = data.returnTimestamps !== undefined ? data.returnTimestamps : 'word';
+      // Descartar ventanas prácticamente silenciosas en 0 ms antes de invocar ONNX
+      let sumSq = 0;
+      let rmsCnt = 0;
+      for (let i = 0; i < audioArr.length; i += 8) {
+        const v = audioArr[i];
+        sumSq += v * v;
+        rmsCnt++;
+      }
+      if (Math.sqrt(sumSq / Math.max(1, rmsCnt)) < 0.004) {
+        self.postMessage({
+          type: 'window_result',
+          id: reqId,
+          reqId,
+          trackKey,
+          winIdx,
+          totalWins,
+          startSec,
+          endSec,
+          tsMode: 'segment',
+          text: '',
+          words: [],
+          rawChunks: []
+        });
+        return;
+      }
+
+      // Modo segmento nativo por defecto (true): 3x–5x más rápido que DTW cross-attention ('word')
+      // y sin reintentos por colapso DTW; el refinador de formantes Mid/Side a 100 Hz (10 ms)
+      // proyecta cada palabra y sílaba sobre el ataque vocal real del cantante.
+      const requestedTsMode = data.returnTimestamps !== undefined ? data.returnTimestamps : true;
       const buildOpts = (tsMode) => {
         const o = {
           task: 'transcribe',
           return_timestamps: tsMode,
-          max_new_tokens: Math.min(148, Math.max(64, Math.round(winDur * 5.8))),
-          no_repeat_ngram_size: 5,
-          repetition_penalty: 1.12
+          max_new_tokens: Math.min(168, Math.max(56, Math.round(winDur * 5.6))),
+          no_repeat_ngram_size: 4,
+          repetition_penalty: 1.14
         };
-        if (winDur > 28.5) {
-          o.chunk_length_s = 26;
-          o.stride_length_s = 3;
+        if (winDur > 29.5) {
+          o.chunk_length_s = 28;
+          o.stride_length_s = 2;
         }
         if (languageHint) {
           o.language = languageHint;

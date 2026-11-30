@@ -1764,6 +1764,7 @@
         localStorage.removeItem('piano_karaoke_user_offsets_v1');
         localStorage.removeItem('beatstar_whisper_aligned_v2');
         localStorage.removeItem('beatstar_sync_aligned_v4');
+        localStorage.removeItem('beatstar_karaoke_voice_v5');
       } catch (_) {}
     }
 
@@ -5468,7 +5469,7 @@
 
     _readPersistedVoiceStore() {
       try {
-        const raw = localStorage.getItem('beatstar_karaoke_voice_v5');
+        const raw = localStorage.getItem('beatstar_karaoke_voice_v6');
         if (!raw) return {};
         const parsed = JSON.parse(raw);
         return (parsed && typeof parsed === 'object') ? parsed : {};
@@ -5566,7 +5567,7 @@
             .slice(0, keys.length - 50)
             .forEach((k) => { delete store[k]; });
         }
-        localStorage.setItem('beatstar_karaoke_voice_v5', JSON.stringify(store));
+        localStorage.setItem('beatstar_karaoke_voice_v6', JSON.stringify(store));
         return true;
       } catch (_) {
         return false;
@@ -6168,6 +6169,13 @@
         this._setFollowBtnVisible(false);
         if (this.voiceSyncEngine && typeof this.voiceSyncEngine.cancelForOtherTrack === 'function') {
           this.voiceSyncEngine.cancelForOtherTrack(key);
+        }
+        if (
+          this.voiceSyncEngine &&
+          typeof this.voiceSyncEngine.prewarmWorker === 'function' &&
+          !this._findPersistedVoiceAlignedLyrics(track, totalDurationSec)
+        ) {
+          this.voiceSyncEngine.prewarmWorker();
         }
       }
       this.autoLeadingSilenceSec = 0;
@@ -6791,17 +6799,17 @@
           for (let wi = 0; wi < wordRefs.length; wi++) {
             const r = wordRefs[wi];
             if (lookaheadCur < r.startSec) {
-              if (r.state !== 0 || r.lastPct !== 0) {
+              if (r.state !== 0 || r.lastPct !== -1) {
                 r.el.classList.remove('is-singing', 'is-sung');
-                r.el.style.setProperty('--kp', '0%');
+                r.el.style.removeProperty('--kp');
                 r.state = 0;
-                r.lastPct = 0;
+                r.lastPct = -1;
               }
             } else if (lookaheadCur >= r.endSec) {
               if (r.state !== 2) {
                 r.el.classList.remove('is-singing');
                 r.el.classList.add('is-sung');
-                r.el.style.setProperty('--kp', '100%');
+                r.el.style.removeProperty('--kp');
                 r.state = 2;
                 r.lastPct = 100;
               }
@@ -6811,9 +6819,10 @@
               if (r.state !== 1) {
                 r.el.classList.remove('is-sung');
                 r.el.classList.add('is-singing');
+                r.el.style.setProperty('--kp', `${pct.toFixed(1)}%`);
                 r.state = 1;
-              }
-              if (Math.abs(pct - r.lastPct) >= 0.5) {
+                r.lastPct = pct;
+              } else if (Math.abs(pct - r.lastPct) >= 0.5) {
                 r.el.style.setProperty('--kp', `${pct.toFixed(1)}%`);
                 r.lastPct = pct;
               }
@@ -6891,7 +6900,8 @@
       this._whisperWorkerFailed = false;
       this._whisperStatusListener = null;
       const hwCores = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
-      this._whisperWorkerPoolSize = hwCores >= 4 ? 2 : 1;
+      const isMobileUa = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(String(navigator.userAgent || ''));
+      this._whisperWorkerPoolSize = (!isMobileUa && hwCores >= 8) ? 3 : (hwCores >= 4 ? 2 : 1);
 
       this._whisperJobToken = 0;
       this._activeWhisperTrackKey = '';
@@ -6903,6 +6913,16 @@
 
     attachAudioEngine(engine) {
       this.audioEngine = engine || null;
+    }
+
+    prewarmWorker() {
+      if (this._whisperWorkerFailed || typeof Worker !== 'function') return;
+      const warmCount = Math.max(1, Math.min(2, this._whisperWorkerPoolSize || 1));
+      for (let i = 0; i < warmCount; i++) {
+        if (!this._whisperWorkers[i]) {
+          this._getOrCreateWhisperWorkerAt(i, null);
+        }
+      }
     }
 
     isActiveFor(key) {
@@ -7334,8 +7354,8 @@
         vowelFlux[f] = rise + consRelease + localMax;
       }
 
-      // Fase 2: STFT 1024-pt @ 11.025 kHz a 20 Hz -> Máscara estéreo de centro + flujo de 8 bandas formánticas
-      const SAL_HZ = 20;
+      // Fase 2: STFT 1024-pt @ 11.025 kHz a 16 Hz (interpolado a 100 Hz) -> Máscara estéreo de centro + flujo de 8 bandas formánticas
+      const SAL_HZ = 16;
       const { N: fftN, hann } = this._getFft1024Tables();
       const decim = Math.max(1, Math.round(sr / 11025));
       const sr11 = sr / decim;
@@ -7706,7 +7726,7 @@
         return this._whisperWorkers[safeSlot];
       }
       try {
-        const worker = new Worker('./whisper_worker.js?v=107.0', { type: 'module' });
+        const worker = new Worker('./whisper_worker.js?v=108.0', { type: 'module' });
         if (!this._whisperWorkerCallbacks) this._whisperWorkerCallbacks = new Map();
         if (!Number.isFinite(this._whisperWorkerSeq)) this._whisperWorkerSeq = 0;
 
@@ -7737,7 +7757,7 @@
                 this._whisperWorkerCallbacks.clear();
               }
             } else {
-              this._whisperWorkerPoolSize = 1;
+              this._whisperWorkerPoolSize = Math.max(1, safeSlot);
               this._whisperWorkers[safeSlot] = null;
               this._whisperWorkerBusy[safeSlot] = false;
               try { worker.terminate(); } catch (_) {}
@@ -7755,7 +7775,7 @@
               this._whisperWorkerCallbacks.clear();
             }
           } else {
-            this._whisperWorkerPoolSize = 1;
+            this._whisperWorkerPoolSize = Math.max(1, safeSlot);
           }
           try { worker.terminate(); } catch (_) {}
           this._whisperWorkers[safeSlot] = null;
@@ -7769,12 +7789,12 @@
         return worker;
       } catch (_) {
         if (safeSlot === 0) this._whisperWorkerFailed = true;
-        else this._whisperWorkerPoolSize = 1;
+        else this._whisperWorkerPoolSize = Math.max(1, safeSlot);
         return null;
       }
     }
 
-    _transcribeWindowViaWorker(pcm16kSlice, windowStartSec, language = 'auto', onStatus = null, preferredSlot = -1, returnTimestamps = 'word') {
+    _transcribeWindowViaWorker(pcm16kSlice, windowStartSec, language = 'auto', onStatus = null, preferredSlot = -1, returnTimestamps = true) {
       return new Promise((resolve) => {
         const poolSize = Math.max(1, this._whisperWorkerPoolSize || 1);
         let chosenSlot = 0;
@@ -7804,6 +7824,7 @@
         this._whisperWorkerBusy[chosenSlot] = true;
         const reqId = `kv_${++this._whisperWorkerSeq}_${Date.now()}`;
         const copyPcm = new Float32Array(pcm16kSlice);
+        const windowEndSec = +(windowStartSec + copyPcm.length / 16000).toFixed(3);
         const releaseSlot = () => {
           if (Array.isArray(this._whisperWorkerBusy)) this._whisperWorkerBusy[chosenSlot] = false;
         };
@@ -7837,6 +7858,7 @@
               pcm16k: copyPcm,
               startSec: windowStartSec,
               windowStartSec,
+              endSec: windowEndSec,
               language,
               languageHint: language,
               returnTimestamps
@@ -7882,7 +7904,14 @@
         if (!resp || !resp.ok) return null;
         const data = await resp.json();
         if (data && Array.isArray(data.words) && data.words.length > 0) {
-          return { words: data.words, text: data.text || '', tsMode: data.tsMode || 'word', startSec: windowStartSec };
+          return {
+            words: data.words,
+            rawChunks: Array.isArray(data.rawChunks) ? data.rawChunks : [],
+            text: data.text || '',
+            tsMode: data.tsMode || 'segment',
+            startSec: windowStartSec,
+            endSec: +(windowStartSec + pcm16kSlice.length / 16000).toFixed(3)
+          };
         }
       } catch (_) {}
       return null;
@@ -7916,15 +7945,16 @@
     }
 
     /**
-     * Planificador de ventanas vocales en 2 fases con cobertura COMPLETA de toda la canción:
-     * - Ventanas de 22.0s con paso 18.0s (4.0s de solape para no cortar ningún verso en bordes).
-     * - Fase 1: ventana del playhead actual (`prioIdx`) + ancla lejana (~72%) para bloqueo inmediato en Oleada 1.
-     * - Fase 2: TODAS las ventanas vocales restantes por delante del playhead y luego el inicio,
-     *   garantizando transcripción y sincronización palabra/sílaba sobre la canción entera.
+     * Planificador rápido de ventanas vocales de 28.0s (paso 26.0s, solape limpio de 2.0s):
+     * Aprovecha al 100% la ventana nativa de 30s del encoder Whisper (35–40% menos pasadas).
+     * - Con letra de referencia (`forAlignment`): prioriza playhead + 3 anclas repartidas (~72%, ~36%, ~88%)
+     *   para converger en ~3–4s en canciones uniformes, o barrer todas las ventanas si hay cortes/deriva.
+     * - Transcripción pura (sin letra externa): orden estrictamente secuencial desde el playhead
+     *   para mostrar el primer minuto en ~2s y completar la canción entera en 6–7 ventanas.
      */
     _findActiveVocalWindowsForWhisper(vocalProfile, totalDurSec, prioritySec = 0, options = {}) {
-      const winLenSec = 22.0;
-      const stepSec = 18.0;
+      const winLenSec = 28.0;
+      const stepSec = 26.0;
       const maxDur = Math.min(Math.max(12, totalDurSec), 480);
       const rawWindows = [];
 
@@ -7963,7 +7993,7 @@
         const looseCandidates = [];
 
         let curSec = scanStart;
-        while (curSec < scanEnd - 1.2 && looseCandidates.length < 32) {
+        while (curSec < scanEnd - 1.2 && looseCandidates.length < 24) {
           const endSec = Math.min(scanEnd, curSec + winLenSec);
           const f0 = Math.max(0, Math.floor(curSec * fps));
           const f1 = Math.min(nFrames - 1, Math.ceil(endSec * fps));
@@ -7986,7 +8016,7 @@
       }
 
       if (rawWindows.length === 0) {
-        for (let t = scanStart; t < scanEnd - 1.0 && rawWindows.length < 28; t += stepSec) {
+        for (let t = scanStart; t < scanEnd - 1.0 && rawWindows.length < 22; t += stepSec) {
           const endT = Math.min(scanEnd, t + winLenSec);
           rawWindows.push({ startSec: +t.toFixed(2), endSec: +endT.toFixed(2), voicedFrames: 100 });
           if (endT >= scanEnd - 0.5) break;
@@ -8012,14 +8042,23 @@
         }
       };
 
-      // Fase 1: ventana actual del playhead + ancla lejana para bloquear offset/tempo en la 1ª oleada
-      addIdx(prioIdx);
-      const anchorFrac = prioIdx > nWin * 0.55 ? 0.22 : 0.72;
-      addIdx(Math.round((nWin - 1) * anchorFrac));
-
-      // Fase 2: cubrir secuencialmente TODAS las ventanas restantes por delante del playhead y luego el principio
-      for (let i = prioIdx + 1; i < nWin; i++) addIdx(i);
-      for (let i = 0; i < prioIdx; i++) addIdx(i);
+      if (options && options.forAlignment) {
+        // Oleada 1: playhead actual + ancla lejana para bloqueo instantáneo
+        addIdx(prioIdx);
+        const anchorFrac = prioIdx > nWin * 0.55 ? 0.22 : 0.72;
+        addIdx(Math.round((nWin - 1) * anchorFrac));
+        // Oleada 2: verificación central y final para confirmar uniformidad en 3–4 cubetas repartidas
+        const midFrac = prioIdx > nWin * 0.55 ? 0.62 : 0.36;
+        addIdx(Math.round((nWin - 1) * midFrac));
+        addIdx(Math.round((nWin - 1) * 0.88));
+        // Resto de ventanas si hay deriva no lineal o cortes
+        for (let i = prioIdx + 1; i < nWin; i++) addIdx(i);
+        for (let i = 0; i < prioIdx; i++) addIdx(i);
+      } else {
+        // Transcripción pura: estrictamente secuencial desde el playhead para mostrar versos en ~2s
+        for (let i = prioIdx; i < nWin; i++) addIdx(i);
+        for (let i = 0; i < prioIdx; i++) addIdx(i);
+      }
       return ordered;
     }
 
@@ -8904,6 +8943,9 @@
         hasGlobalLock: false,
         isPiecewise: false,
         spreadSec: 0,
+        bucketSpreadSec: 0,
+        maxLinearResidSec: 0,
+        bucketSpanSec: 0,
         bucketCount: 0
       };
       if (!Array.isArray(refLines) || refLines.length === 0) return emptyResult;
@@ -9325,6 +9367,10 @@
 
       const chainOffsets = selectedChain.map(p => p.delta);
       const bucketSpreadSec = Math.max(...chainOffsets) - Math.min(...chainOffsets);
+      const bucketSpanSec = selectedChain.length >= 2
+        ? Math.max(0, selectedChain[selectedChain.length - 1].rSec - selectedChain[0].rSec)
+        : 0;
+      let maxLinearResidSec = bucketSpreadSec;
       let finalSlope = 1.0;
       let finalIntercept = selectedChain[0].delta;
       let hasPiecewiseBreak = false;
@@ -9332,6 +9378,7 @@
       if (selectedChain.length === 1) {
         finalSlope = 1.0;
         finalIntercept = selectedChain[0].delta;
+        maxLinearResidSec = 0;
       } else if (bucketSpreadSec <= 0.85) {
         const totalCW = selectedChain.reduce((s, p) => s + p.rawWeight, 0) || 1;
         const sortedC = selectedChain.slice().sort((a, b) => a.delta - b.delta);
@@ -9339,6 +9386,11 @@
         for (const p of sortedC) {
           acc += p.rawWeight;
           if (acc >= totalCW * 0.5) { finalIntercept = p.delta; break; }
+        }
+        maxLinearResidSec = 0;
+        for (const p of selectedChain) {
+          const rErr = Math.abs(p.delta - finalIntercept);
+          if (rErr > maxLinearResidSec) maxLinearResidSec = rErr;
         }
       } else {
         let linearAccepted = false;
@@ -9367,6 +9419,7 @@
                 if (maxResid <= 0.80) {
                   finalSlope = Math.abs(estSlope - 1.0) < 0.004 ? 1.0 : estSlope;
                   finalIntercept = estIc;
+                  maxLinearResidSec = maxResid;
                   linearAccepted = true;
                 }
               }
@@ -9648,7 +9701,90 @@
         prevAnchoredIdx = li;
       }
 
-      // Filtro de picos aislados (3 puntos interior + extremos)
+      // Guardia anti-deriva de estrofas:
+      // 1) Guardia global uniforme: si >= 2 cubetas ya confirmaron tempo/offset uniforme (<= 0.85s),
+      //    descartar anclas débiles (<= 2 palabras de contenido) desviadas > 1.65s respecto a priorTime.
+      if (selectedChain.length >= 2 && !hasPiecewiseBreak && bucketSpreadSec <= 0.85) {
+        for (let li = 0; li < rawLines.length; li++) {
+          const a = lineAnchors[li];
+          if (!a || a.contentHitCount > 2) continue;
+          const pStart = priorTime(rawLines[li].rawStart);
+          if (Math.abs(a.startSec - pStart) > 1.65) {
+            lineAnchors[li] = null;
+          }
+        }
+      }
+
+      // 2) Consenso por estrofa (agrupando versos separados por pausas >= 2.2s):
+      //    evita que 1 ó 2 coincidencias ruidosas de Whisper arrastren toda una estrofa sin anclar.
+      const stanzas = [];
+      for (let li = 0; li < rawLines.length; li++) {
+        if (li === 0 || (rawLines[li].rawStart - rawLines[li - 1].rawEnd) >= 2.2) {
+          stanzas.push([li]);
+        } else {
+          stanzas[stanzas.length - 1].push(li);
+        }
+      }
+      const computeWeightedMedianOffset = (indices) => {
+        const items = [];
+        let totalW = 0;
+        for (const li of indices) {
+          const a = lineAnchors[li];
+          if (!a) continue;
+          const w = Math.max(1, a.contentHitCount * 2 + (a.hits[0]?.wi === 0 ? 1 : 0));
+          items.push({ off: a.offsetSec, w });
+          totalW += w;
+        }
+        if (items.length === 0) return null;
+        items.sort((x, y) => x.off - y.off);
+        let acc = 0;
+        for (const it of items) {
+          acc += it.w;
+          if (acc >= totalW * 0.5) return it.off;
+        }
+        return items[items.length - 1].off;
+      };
+      for (const stLines of stanzas) {
+        const stAnch = stLines.filter((li) => Boolean(lineAnchors[li]));
+        if (stAnch.length < 2) continue;
+        const stMedOff = computeWeightedMedianOffset(stAnch);
+        if (stMedOff === null) continue;
+        for (const li of stAnch) {
+          const a = lineAnchors[li];
+          if (a && a.contentHitCount <= 2 && Math.abs(a.offsetSec - stMedOff) > 1.35) {
+            lineAnchors[li] = null;
+          }
+        }
+      }
+      // 2b) Si una estrofa queda con una sola ancla muy débil que contradice > 1.85s a las estrofas vecinas concordantes, descartarla
+      const strongStanzaMedians = stanzas.map((stLines) => {
+        const stAnch = stLines.filter((li) => Boolean(lineAnchors[li]));
+        const totalContent = stAnch.reduce((s, li) => s + (lineAnchors[li]?.contentHitCount || 0), 0);
+        if (stAnch.length >= 2 || totalContent >= 3) return computeWeightedMedianOffset(stAnch);
+        return null;
+      });
+      for (let si = 0; si < stanzas.length; si++) {
+        const stAnch = stanzas[si].filter((li) => Boolean(lineAnchors[li]));
+        if (stAnch.length !== 1) continue;
+        const onlyLi = stAnch[0];
+        const a = lineAnchors[onlyLi];
+        if (!a || a.contentHitCount > 1 || a.hits.length > 2) continue;
+        let prevMed = null;
+        let nextMed = null;
+        for (let p = si - 1; p >= 0; p--) {
+          if (strongStanzaMedians[p] !== null) { prevMed = strongStanzaMedians[p]; break; }
+        }
+        for (let n = si + 1; n < stanzas.length; n++) {
+          if (strongStanzaMedians[n] !== null) { nextMed = strongStanzaMedians[n]; break; }
+        }
+        if (prevMed !== null && nextMed !== null && Math.abs(prevMed - nextMed) <= 1.25) {
+          if (Math.abs(a.offsetSec - 0.5 * (prevMed + nextMed)) > 1.85) {
+            lineAnchors[onlyLi] = null;
+          }
+        }
+      }
+
+      // 3) Filtro reforzado de picos aislados (3 puntos interior hasta contentHitCount <= 2 + extremos)
       let anchoredIndices = [];
       for (let li = 0; li < rawLines.length; li++) {
         if (lineAnchors[li]) anchoredIndices.push(li);
@@ -9660,11 +9796,11 @@
           const curAi = anchoredIndices[k];
           const nextAi = anchoredIndices[k + 1];
           const curA = lineAnchors[curAi];
-          if (curA.hits.length > 1) continue;
-          if (rawLines[nextAi].rawStart - rawLines[prevAi].rawStart > 20.0) continue;
+          if (curA.contentHitCount > 2) continue;
+          if (rawLines[nextAi].rawStart - rawLines[prevAi].rawStart > 24.0) continue;
           const prevOff = lineAnchors[prevAi].offsetSec;
           const nextOff = lineAnchors[nextAi].offsetSec;
-          if (Math.abs(prevOff - nextOff) <= 1.25 && Math.abs(curA.offsetSec - 0.5 * (prevOff + nextOff)) > 2.2) {
+          if (Math.abs(prevOff - nextOff) <= 1.25 && Math.abs(curA.offsetSec - 0.5 * (prevOff + nextOff)) > 1.75) {
             toDrop.push(curAi);
           }
         }
@@ -9716,7 +9852,16 @@
           );
 
       if (!passesStrictWordLock) {
-        return { ...emptyResult, anchoredLines: anchoredLineCount, matchedWords: matchedWordByRIdx.size, matchedContentWords, bucketCount };
+        return {
+          ...emptyResult,
+          anchoredLines: anchoredLineCount,
+          matchedWords: matchedWordByRIdx.size,
+          matchedContentWords,
+          bucketSpreadSec: +bucketSpreadSec.toFixed(2),
+          maxLinearResidSec: +maxLinearResidSec.toFixed(2),
+          bucketSpanSec: +bucketSpanSec.toFixed(1),
+          bucketCount
+        };
       }
 
       // Curva por tramos consciente de pausas entre estrofas para líneas sin ancla directa
@@ -9823,7 +9968,7 @@
         for (let li = 0; li < draftLines.length; li++) {
           const dl = draftLines[li];
           const rl = rawLines[li];
-          const hasDirectFirstWord = Boolean(dl.anchor && dl.anchor.hits && dl.anchor.hits.length > 0 && dl.anchor.hits[0].wi === 0);
+          const hasDirectFirstWord = Boolean(dl.anchor && dl.anchor.hits && dl.anchor.hits.length > 0 && dl.anchor.hits[0].wi === 0 && !dl.anchor.hits[0].fromSegmentMode);
           if (hasDirectFirstWord) continue;
           const rawGapBefore = li === 0 ? 9.9 : (rl.rawStart - rawLines[li - 1].rawEnd);
           if (rawGapBefore < 0.45) continue;
@@ -10038,6 +10183,9 @@
         hasGlobalLock: true,
         isPiecewise,
         spreadSec,
+        bucketSpreadSec: +bucketSpreadSec.toFixed(2),
+        maxLinearResidSec: +maxLinearResidSec.toFixed(2),
+        bucketSpanSec: +bucketSpanSec.toFixed(1),
         bucketCount
       };
     }
@@ -10143,10 +10291,42 @@
           perLine.get(mp.pw.lineIdx).push(mp);
         }
 
-        let lastAnchorEnd = 0;
+        const plainStopSet = new Set([
+          'de', 'la', 'el', 'en', 'y', 'a', 'que', 'es', 'un', 'una', 'por', 'con', 'no', 'si', 'se', 'lo', 'le', 'me', 'te', 'mi', 'tu', 'su', 'al', 'del', 'las', 'los', 'ya', 'ni', 'o',
+          'the', 'to', 'and', 'of', 'in', 'is', 'it', 'you', 'i', 'a', 'on', 'for', 'my', 'me', 'we', 'be', 'do', 'so', 'no', 'oh', 'ah', 'yeah', 'eh'
+        ]);
+
+        // Candidatos de ancla por línea con filtrado de racimo interno (evita que 2 palabras de estribillos distintos estiren una línea)
+        const candAnchors = [];
         for (let li = 0; li < cleanPlain.length; li++) {
-          const list = perLine.get(li);
+          let list = perLine.get(li);
           if (!list || list.length === 0) continue;
+          const maxLineSpanSec = Math.max(7.5, lineWeights[li] * 0.85);
+          if (list.length >= 2 && (list[list.length - 1].ww.startSec - list[0].ww.startSec) > maxLineSpanSec) {
+            let bestCluster = [list[0]];
+            let bestClusterScore = -1;
+            for (let a = 0; a < list.length; a++) {
+              const cluster = [];
+              let cScore = 0;
+              for (let b = a; b < list.length; b++) {
+                if (list[b].ww.startSec - list[a].ww.startSec > 5.8) break;
+                cluster.push(list[b]);
+                cScore += (!plainStopSet.has(list[b].pw.norm) && list[b].pw.norm.length >= 3) ? 2.2 : 0.7;
+              }
+              if (cScore > bestClusterScore) {
+                bestClusterScore = cScore;
+                bestCluster = cluster;
+              }
+            }
+            list = bestCluster;
+          }
+
+          let contentHits = 0;
+          for (const mp of list) {
+            if (mp.pw.norm.length >= 3 && !plainStopSet.has(mp.pw.norm)) contentHits++;
+          }
+          if (contentHits === 0 && list.length < 2) continue;
+
           const first = list[0];
           const last = list[list.length - 1];
           const estLineDur = Math.max(1.1, Math.min(4.8, lineWeights[li] * 0.25));
@@ -10157,11 +10337,67 @@
             startSec = Math.max(0, first.ww.startSec - first.pw.fracInLine * boundedDur);
             endSec = startSec + boundedDur;
           }
-          if (startSec < lastAnchorEnd - 0.15) continue;
-          startSec = Math.max(lastAnchorEnd, startSec);
           endSec = Math.max(startSec + 0.65, Math.min(actualDurSec - 0.2, endSec));
-          lineAnchors.set(li, { startSec, endSec });
-          lastAnchorEnd = endSec + 0.04;
+          const baseScore = contentHits * 2.5 + list.length * 0.9 + (list.length >= 2 ? 1.6 : 0);
+          candAnchors.push({ li, startSec, endSec, contentHits, hitCount: list.length, baseScore });
+        }
+
+        // Cadena DP monotónica con validación de tasa vocal: impide que un falso acierto de estribillo
+        // repetido (+40s) secuestre el cursor y desplace una estrofa entera.
+        if (candAnchors.length >= 2) {
+          const M = candAnchors.length;
+          const dpScore = new Float64Array(M);
+          const dpPrev = new Int32Array(M).fill(-1);
+
+          for (let i = 0; i < M; i++) {
+            const cur = candAnchors[i];
+            let bestS = cur.baseScore;
+            let bestP = -1;
+            for (let p = 0; p < i; p++) {
+              const prev = candAnchors[p];
+              const dLines = cur.li - prev.li;
+              if (dLines <= 0) continue;
+              const dtStart = cur.startSec - prev.startSec;
+              if (dtStart < dLines * 0.30 || cur.startSec < prev.endSec - 0.25) continue;
+              const strongSupport = (cur.contentHits >= 2 || prev.contentHits >= 2);
+              const maxSpanSec = strongSupport ? Math.max(22.0, dLines * 6.0 + 38.0) : (dLines * 6.2 + 9.0);
+              if (dtStart > maxSpanSec) continue;
+
+              const secPerLine = dtStart / dLines;
+              let paceBonus = 0;
+              if (secPerLine >= 0.85 && secPerLine <= 4.8) paceBonus = 1.6;
+              else if (secPerLine >= 0.45 && secPerLine <= 7.5) paceBonus = 0.5;
+              else paceBonus = -0.18 * Math.min(24.0, Math.abs(secPerLine - 3.0));
+
+              const candS = dpScore[p] + cur.baseScore + paceBonus;
+              if (candS > bestS) {
+                bestS = candS;
+                bestP = p;
+              }
+            }
+            dpScore[i] = bestS;
+            dpPrev[i] = bestP;
+          }
+
+          let bestEnd = 0;
+          for (let i = 1; i < M; i++) {
+            if (dpScore[i] > dpScore[bestEnd]) bestEnd = i;
+          }
+          const chain = [];
+          let curIdx = bestEnd;
+          while (curIdx >= 0) {
+            chain.push(candAnchors[curIdx]);
+            curIdx = dpPrev[curIdx];
+          }
+          chain.reverse();
+
+          let prevEndBound = 0;
+          for (const a of chain) {
+            const s = Math.max(prevEndBound, a.startSec);
+            const e = Math.max(s + 0.65, Math.min(actualDurSec - 0.2, a.endSec));
+            lineAnchors.set(a.li, { startSec: s, endSec: e });
+            prevEndBound = e + 0.04;
+          }
         }
       }
 
@@ -10185,6 +10421,63 @@
           for (let i = startIdx; i < endIdx; i++) sumW += lineWeights[i];
           const safeEnd = Math.max(rangeStartSec + count * 0.24, rangeEndSec);
           const avail = safeEnd - rangeStartSec;
+
+          // Distribución consciente de pausas instrumentales usando CDF de actividad vocal a 100 Hz:
+          // las líneas sin ancla directa saltan silencios/puentes instrumentales y caen sobre voz activa.
+          if (vocalProfile && vocalProfile.vocEnergyDb && avail >= count * 0.95) {
+            const fHz = vocalProfile.frameHz || 100;
+            const vDb = vocalProfile.vocEnergyDb;
+            const vProb = vocalProfile.vocalProb;
+            const thVoc = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
+            const fLo = Math.max(0, Math.floor(rangeStartSec * fHz));
+            const fHi = Math.min(vDb.length - 1, Math.ceil(safeEnd * fHz));
+            const spanF = fHi - fLo + 1;
+            if (spanF >= count * 8) {
+              const cum = new Float64Array(spanF + 1);
+              let voicedF = 0;
+              for (let m = 0; m < spanF; m++) {
+                const fAbs = fLo + m;
+                const isVoc = vDb[fAbs] >= thVoc - 2.0 && (!vProb || vProb[fAbs] >= 0.36 || vDb[fAbs] >= thVoc + 2.5);
+                if (isVoc) voicedF++;
+                cum[m + 1] = cum[m] + (isVoc ? 1.0 : 0.015);
+              }
+              const totalCum = cum[spanF];
+              const voicedSec = voicedF / fHz;
+              if (voicedSec >= count * 0.42 && totalCum > 1.0) {
+                const timeAtFrac = (frac) => {
+                  const target = Math.max(0, Math.min(totalCum, frac * totalCum));
+                  let lo = 0, hi = spanF;
+                  while (lo < hi) {
+                    const mid = (lo + hi) >> 1;
+                    if (cum[mid] < target) lo = mid + 1;
+                    else hi = mid;
+                  }
+                  return (fLo + lo) / fHz;
+                };
+                let accW = 0;
+                for (let i = startIdx; i < endIdx; i++) {
+                  const sFrac = accW / Math.max(1, sumW);
+                  accW += lineWeights[i];
+                  const eFrac = accW / Math.max(1, sumW);
+                  const s = Math.max(rangeStartSec, timeAtFrac(sFrac));
+                  const nextS = i + 1 < endIdx ? timeAtFrac(eFrac) : safeEnd;
+                  const maxEnd = Math.min(actualDurSec - 0.15, Math.min(nextS - 0.04, s + Math.max(1.4, Math.min(4.8, lineWeights[i] * 0.34))));
+                  const e = Math.max(s + 0.22, maxEnd);
+                  anchoredLines[i] = {
+                    ...cleanPlain[i],
+                    _origTimeSec: +s.toFixed(2),
+                    timeSec: +s.toFixed(2),
+                    endTimeSec: +e.toFixed(2),
+                    _isPlainOnly: false,
+                    _isUnalignedPlainLyrics: false,
+                    _whisperAlignedPlain: true
+                  };
+                }
+                return;
+              }
+            }
+          }
+
           const minStep = Math.min(0.55, avail / count);
           const extra = Math.max(0, avail - count * minStep);
           let cur = rangeStartSec;
@@ -10431,8 +10724,12 @@
           const vadAtRaw = this._sampleVadAtFrame(vocalProfile, fRaw, fHz);
           const alreadyVoicedAtRaw = (vadAtRaw >= 0) ? (vadAtRaw >= 0.42 && vDb[fRaw] >= th - 2.0) : (vDb[fRaw] >= th + 2.5);
 
-          const searchMinSec = Math.max(0, prevLineEndSec, rawStartSec - (alreadyVoicedAtRaw ? 0.08 : 0.14));
-          const searchMaxSec = Math.min(actualDurSec, nextAnchoredSec - 0.25, rawStartSec + (alreadyVoicedAtRaw ? 0.07 : 0.26));
+          const gapBeforeLine = Math.max(0, rawStartSec - prevLineEndSec);
+          const isPostPauseUnvoiced = !alreadyVoicedAtRaw && gapBeforeLine >= 0.45;
+          const backMaxSec = alreadyVoicedAtRaw ? 0.08 : (isPostPauseUnvoiced ? 0.28 : 0.14);
+          const fwdMaxSec = alreadyVoicedAtRaw ? 0.07 : (isPostPauseUnvoiced ? 0.46 : 0.26);
+          const searchMinSec = Math.max(0, prevLineEndSec, rawStartSec - backMaxSec);
+          const searchMaxSec = Math.min(actualDurSec, nextAnchoredSec - 0.25, rawStartSec + fwdMaxSec);
           const fSearch0 = Math.max(0, Math.floor(searchMinSec * fHz));
           const fSearch1 = Math.min(vDb.length - 1, Math.ceil(Math.max(searchMinSec + 0.04, searchMaxSec) * fHz));
 
@@ -10448,12 +10745,13 @@
             const distFromRaw = Math.abs((f / fHz) - rawStartSec);
             const score = alreadyVoicedAtRaw
               ? (flux * 1.35 - distFromRaw * 14.0)
-              : (flux * 1.15 + Math.max(0, eDb - vDb[Math.max(0, f - 4)]) * 0.45 + ((fSearch1 - f) / Math.max(1, fSearch1 - fSearch0)) * 1.8 - distFromRaw * 5.0);
+              : (flux * 1.15 + Math.max(0, eDb - vDb[Math.max(0, f - 4)]) * 0.45 + ((fSearch1 - f) / Math.max(1, fSearch1 - fSearch0)) * 1.8 - distFromRaw * 4.2);
             if (score > bestOnsetScore) { bestOnsetScore = score; bestOnsetF = f; }
           }
           if (bestOnsetF !== -1) {
             const candidateStart = bestOnsetF / fHz;
-            if (Math.abs(candidateStart - rawStartSec) <= (alreadyVoicedAtRaw ? 0.085 : 0.27)) {
+            const deltaStart = candidateStart - rawStartSec;
+            if (deltaStart >= -(backMaxSec + 0.01) && deltaStart <= (fwdMaxSec + 0.01)) {
               vocalStartSec = Math.max(prevLineEndSec, candidateStart - 0.01);
             }
           }
@@ -10962,8 +11260,9 @@
               refEndSec
             });
 
-            const poolWidth = Math.max(1, Math.min(2, this._whisperWorkerPoolSize || 1));
+            const poolWidth = Math.max(1, Math.min(3, this._whisperWorkerPoolSize || 1));
             const collectedWords = [];
+            const coveredRanges = [];
             let completedWins = 0;
 
             const extractNormSlice = (aSec, bSec) => {
@@ -10995,10 +11294,19 @@
               }
             };
 
-            const mergeWindowWords = (res) => {
+            const calcRangeMargin = (r, tSec) => Math.min(tSec - r.startSec, r.endSec - tSec);
+
+            const mergeWindowWords = (res, winHint = null) => {
               if (!res) return false;
-              const winStartRef = Number.isFinite(Number(res.startSec)) ? Number(res.startSec) : -1;
-              const winEndRef = Number.isFinite(Number(res.endSec)) ? Number(res.endSec) : -1;
+              const winStartRef = (Number.isFinite(Number(res.startSec)) && Number(res.startSec) >= 0)
+                ? Number(res.startSec)
+                : (winHint && Number.isFinite(Number(winHint.startSec)) ? Number(winHint.startSec) : -1);
+              const winEndRef = (Number.isFinite(Number(res.endSec)) && Number(res.endSec) > winStartRef + 1.0)
+                ? Number(res.endSec)
+                : (winHint && Number.isFinite(Number(winHint.endSec)) && Number(winHint.endSec) > winStartRef + 1.0 ? Number(winHint.endSec) : -1);
+              const hasValidRange = Boolean(winStartRef >= 0 && winEndRef > winStartRef + 2.0);
+              const curRange = hasValidRange ? { startSec: winStartRef, endSec: winEndRef } : null;
+
               const isWordDtwResult = Boolean(res.tsMode === 'word' && !res.dtwCollapsed);
               const rawResWords = (
                 !isWordDtwResult &&
@@ -11012,21 +11320,45 @@
               const useWords = rawResWords.length > 0 ? rawResWords : (Array.isArray(res.words) ? res.words : []);
               if (useWords.length === 0) return false;
 
-              if (isWordDtwResult && winStartRef >= 0 && winEndRef > winStartRef + 2.0) {
+              // Corte limpio en el punto medio del solape entre ventanas adyacentes:
+              // cada timestamp se conserva únicamente desde la ventana donde queda más al interior,
+              // evitando palabras duplicadas o partidas en los bordes de ventana.
+              if (curRange) {
                 for (let ci = collectedWords.length - 1; ci >= 0; ci--) {
                   const ew = collectedWords[ci];
-                  if (ew.fromSegmentMode && ew.startSec >= winStartRef - 0.35 && ew.startSec <= winEndRef + 0.35) {
-                    collectedWords.splice(ci, 1);
+                  if (ew.startSec >= curRange.startSec && ew.startSec <= curRange.endSec) {
+                    const newMargin = calcRangeMargin(curRange, ew.startSec);
+                    const oldMargin = Number.isFinite(ew.winMarginSec) ? ew.winMarginSec : 99;
+                    if (oldMargin < newMargin - 0.12 || (isWordDtwResult && ew.fromSegmentMode)) {
+                      collectedWords.splice(ci, 1);
+                    }
                   }
                 }
               }
 
+              let addedCount = 0;
               for (const w of useWords) {
                 const txt = String(w?.text || '').trim();
                 if (!txt) continue;
                 const sSec = Number(w.startSec);
                 const eSec = Number(w.endSec);
                 if (!Number.isFinite(sSec)) continue;
+
+                const inMargin = curRange ? calcRangeMargin(curRange, sSec) : 99;
+                if (curRange && coveredRanges.length > 0) {
+                  let supersededByPreviousInterior = false;
+                  for (let ri = 0; ri < coveredRanges.length; ri++) {
+                    const prevR = coveredRanges[ri];
+                    if (sSec >= prevR.startSec && sSec <= prevR.endSec) {
+                      if (calcRangeMargin(prevR, sSec) > inMargin + 0.12) {
+                        supersededByPreviousInterior = true;
+                        break;
+                      }
+                    }
+                  }
+                  if (supersededByPreviousInterior) continue;
+                }
+
                 const dup = collectedWords.find(
                   (ew) => Math.abs(ew.startSec - sSec) < 0.34 && ew.text.toLowerCase() === txt.toLowerCase()
                 );
@@ -11036,38 +11368,47 @@
                     startSec: sSec,
                     endSec: Number.isFinite(eSec) ? Math.max(sSec + 0.08, eSec) : +(sSec + 0.30).toFixed(3),
                     isWinStartEdge: Boolean(w.isWinStartEdge),
-                    fromSegmentMode: !isWordDtwResult
+                    fromSegmentMode: !isWordDtwResult,
+                    winMarginSec: inMargin
                   });
+                  addedCount++;
                 } else {
                   if (dup.isWinStartEdge && !w.isWinStartEdge) dup.isWinStartEdge = false;
-                  if (dup.fromSegmentMode && isWordDtwResult) {
+                  if (inMargin > (Number.isFinite(dup.winMarginSec) ? dup.winMarginSec : -1) + 0.10 || (dup.fromSegmentMode && isWordDtwResult)) {
                     dup.startSec = sSec;
                     dup.endSec = Number.isFinite(eSec) ? Math.max(sSec + 0.08, eSec) : +(sSec + 0.30).toFixed(3);
-                    dup.fromSegmentMode = false;
+                    dup.fromSegmentMode = !isWordDtwResult;
+                    dup.winMarginSec = inMargin;
                   }
                 }
               }
+              if (curRange) coveredRanges.push(curRange);
               collectedWords.sort((a, b) => a.startSec - b.startSec);
-              return true;
+              return addedCount > 0;
             };
 
             const evaluateAlignment = (isFinalPass) => {
-              if (!isStillRelevant() || collectedWords.length === 0) return;
+              if (!isStillRelevant() || collectedWords.length === 0) return null;
               if (hasReferenceLyrics && isPlainUnaligned) {
                 const alignedPlain = this._alignPlainLyricsWithWhisperAndIslands(key, rawRefLines, collectedWords, effVocalProfile, actualDurSec);
                 if (alignedPlain.length >= 2) {
                   commitLiveLines(alignedPlain, isFinalPass, { matchedWords: collectedWords.length, anchoredLines: alignedPlain.length });
+                  return { hasGlobalLock: true, lines: alignedPlain, matchedWords: collectedWords.length, anchoredLines: alignedPlain.length };
                 }
+                return null;
               } else if (hasReferenceLyrics) {
                 const alignRes = this._alignReferenceLyricsToWhisperRealAudio(key, rawRefLines, collectedWords, effVocalProfile, actualDurSec);
                 if (alignRes && alignRes.hasGlobalLock && Array.isArray(alignRes.lines) && alignRes.lines.length >= 2) {
                   commitLiveLines(alignRes.lines, isFinalPass, alignRes);
                 }
+                return alignRes;
               } else {
                 const liveLines = this._buildLinesFromWhisperWordsAndDsp(collectedWords, effVocalProfile, actualDurSec, []);
                 if (liveLines.length >= 1) {
                   commitLiveLines(liveLines, isFinalPass, { matchedWords: collectedWords.length, anchoredLines: liveLines.length });
+                  return { hasGlobalLock: true, lines: liveLines, matchedWords: collectedWords.length, anchoredLines: liveLines.length };
                 }
+                return null;
               }
             };
 
@@ -11077,7 +11418,8 @@
 
               let res = null;
               if (!this._whisperWorkerFailed) {
-                res = await this._transcribeWindowViaWorker(slicePcm, win.startSec, languageHint, statusCb, slotIdx, 'word');
+                // Modo segmento nativo rápido (true): 3x–5x más veloz sin DTW + refinado a 10 ms con STFT 100 Hz
+                res = await this._transcribeWindowViaWorker(slicePcm, win.startSec, languageHint, statusCb, slotIdx, true);
               }
               if (!isStillRelevant()) return null;
 
@@ -11087,15 +11429,15 @@
                 if (!isStillRelevant()) return null;
               }
 
-              // Reintento desplazado +3.5s si una ventana con voz activa devolvió 0 palabras
+              // Reintento desplazado +3.5s solo cuando una ventana muy vocal devolvió 0 palabras y aún es crítica
               const wordCnt = Array.isArray(res?.words) ? res.words.length : 0;
-              if (wordCnt === 0 && (win.voicedFrames || 0) >= 180 && (win.startSec + 14.0) < actualDurSec) {
+              if (wordCnt === 0 && (win.voicedFrames || 0) >= 240 && (!hasReferenceLyrics || (!lockedOnce && completedWins === 0)) && (win.startSec + 14.0) < actualDurSec) {
                 const altStart = +(win.startSec + 3.5).toFixed(2);
                 const altEnd = Math.min(actualDurSec, altStart + (win.endSec - win.startSec));
                 const altPcm = extractNormSlice(altStart, altEnd);
                 if (altPcm) {
                   const retryRes = !this._whisperWorkerFailed
-                    ? await this._transcribeWindowViaWorker(altPcm, altStart, languageHint, statusCb, slotIdx, 'word')
+                    ? await this._transcribeWindowViaWorker(altPcm, altStart, languageHint, statusCb, slotIdx, true)
                     : await this._transcribeWindowViaServerPcm(altPcm, altStart, languageHint, track);
                   if (!isStillRelevant()) return null;
                   if (retryRes && Array.isArray(retryRes.words) && retryRes.words.length > 0) res = retryRes;
@@ -11105,7 +11447,8 @@
               return res;
             };
 
-            // Ejecutar TODAS las ventanas vocales en oleadas paralelas (poolWidth = hasta 2 Workers simultáneos)
+            // Ejecutar ventanas vocales de 28s en oleadas paralelas (hasta 3 Workers en escritorio / 2 en móvil)
+            // con convergencia adaptativa rápida (~3–4s) cuando una canción con letra sincronizada es 100% uniforme.
             for (let wi = 0; wi < windows.length; wi += poolWidth) {
               if (!isStillRelevant()) break;
               const batch = windows.slice(wi, Math.min(windows.length, wi + poolWidth));
@@ -11120,13 +11463,38 @@
               if (!isStillRelevant()) break;
 
               let addedAny = false;
-              for (const r of results) {
+              for (let rIdx = 0; rIdx < results.length; rIdx++) {
                 completedWins++;
-                if (mergeWindowWords(r)) addedAny = true;
+                if (mergeWindowWords(results[rIdx], batch[rIdx])) addedAny = true;
               }
               const isFinalWave = (wi + batch.length >= windows.length);
+              let waveAlignRes = null;
               if (addedAny || isFinalWave) {
-                evaluateAlignment(isFinalWave);
+                waveAlignRes = evaluateAlignment(isFinalWave);
+              }
+
+              // Convergencia adaptativa rápida para pistas con letra LRC sincronizada y offset uniforme:
+              // si >= 3 cubetas repartidas a lo largo de la canción confirman exactamente el mismo offset/tempo
+              // (dispersión <= 0.72s y residuo lineal <= 0.72s), cerramos ya con precisión silábica 10 ms.
+              // Si hay cortes, intros distintas o derivas no lineales, barremos automáticamente todas las ventanas.
+              if (
+                isRefSyncMode &&
+                !isFinalWave &&
+                waveAlignRes &&
+                waveAlignRes.hasGlobalLock &&
+                Array.isArray(waveAlignRes.lines) &&
+                waveAlignRes.lines.length >= 2 &&
+                completedWins >= Math.min(windows.length, 3) &&
+                (waveAlignRes.bucketCount || 0) >= 3 &&
+                (waveAlignRes.bucketSpanSec || 0) >= Math.min(55, actualDurSec * 0.35) &&
+                !waveAlignRes.isPiecewise &&
+                (waveAlignRes.bucketSpreadSec ?? 99) <= 0.72 &&
+                (waveAlignRes.maxLinearResidSec ?? 99) <= 0.72 &&
+                (waveAlignRes.matchedContentWords || 0) >= 10 &&
+                (waveAlignRes.anchoredLines || 0) >= 4
+              ) {
+                commitLiveLines(waveAlignRes.lines, true, waveAlignRes);
+                break;
               }
             }
 
