@@ -18,7 +18,6 @@
   const STORAGE_KEY_DNA = 'piano_user_music_dna_v1';
   const STORAGE_KEY_GRAPH_CACHE = 'piano_music_graph_cache_v1';
   const STORAGE_KEY_PLAYER_STATE = 'piano_continuous_player_state_v1';
-  const STORAGE_KEY_LYRIC_OFFSETS = 'piano_karaoke_user_offsets_v1';
   const THREE_MONTHS_COOLDOWN_MS = 90 * 24 * 60 * 60 * 1000;
 
   const _NORM_TITLE_CACHE = new Map();
@@ -1721,6 +1720,7 @@
   class KaraokeLyricsService {
     constructor() {
       this.cache = new Map();
+      this.metaCache = new Map();
       this.candidatesCache = new Map();
       this.translationCache = new Map();
       this.knownAudioDurations = new Map();
@@ -1730,403 +1730,50 @@
       this.topVocalOnsetsMap = new Map();
       this.inflight = new Map();
       this.trackCalibrationState = new Map();
-      this.whisperAlignedMeta = new Map();
-      this._manualOffsetAfterAiKeys = new Set();
-      this._aiSyncStatusMap = new Map();
-      this._serverFallbackTimers = new Map();
-      this._whisperLaunchGuard = new Map();
       this.dspEnvelopeCache = typeof WeakMap !== 'undefined' ? new WeakMap() : new Map();
       this.previewEnvCache = new Map();
       this.currentLyrics = [];
+      this.currentMeta = null;
       this.currentTrack = null;
       this.currentTrackKey = '';
       this.activeLineIndex = -1;
       this.timeOffsetSec = 0;
       this.autoLeadingSilenceSec = 0;
-      this.userOffsetsMap = this._loadUserOffsets();
-      this._userMultiAnchorsMap = new Map();
-      this._preAnchorLyricsMap = new Map();
       this._isUserManualScrolling = false;
+      this._userDetachedScroll = false;
       this._userManualScrollUntil = 0;
       this._userScrollingUntil = 0;
       this._programmaticScrolling = false;
       this._programmaticScrollTimer = null;
       this._lastRenderedTrackKey = '';
       this._lastSyncAudioSec = 0;
-      this.showTranslation = localStorage.getItem('piano_karaoke_translate') === 'true';
-      // Purgar caché obsoleto v2 de versiones anteriores para evitar bloqueos falsos "Sincro IA · +2.1s"
-      try { localStorage.removeItem('beatstar_whisper_aligned_v2'); } catch (_) {}
-    }
-
-    _loadUserOffsets() {
+      this._activeInterludeIdx = -1;
+      this._rafId = null;
+      this._clockAnchor = { rawSec: 0, perfMs: 0, trackKey: '', wasPlaying: false };
+      this._scrollAnim = { rafId: null, startTop: 0, targetTop: 0, startMs: 0, durMs: 320 };
+      this._domRefs = { box: null, lineEls: [], wordRefsByLine: [], interludes: [], renderedKey: '', renderedSig: '' };
+      this.showTranslation = false;
       try {
-        const raw = localStorage.getItem(STORAGE_KEY_LYRIC_OFFSETS);
-        if (!raw) return {};
-        const parsed = JSON.parse(raw);
-        return (parsed && typeof parsed === 'object') ? parsed : {};
-      } catch (_) {
-        return {};
-      }
-    }
-
-    _saveUserOffsets() {
-      try {
-        const entries = Object.entries(this.userOffsetsMap || {}).slice(-200);
-        const compact = {};
-        for (const [k, v] of entries) {
-          if (Number.isFinite(v) && Math.abs(v) > 0.01) compact[k] = +v.toFixed(2);
-        }
-        this.userOffsetsMap = compact;
-        localStorage.setItem(STORAGE_KEY_LYRIC_OFFSETS, JSON.stringify(compact));
+        this.showTranslation = localStorage.getItem('piano_karaoke_translate') === 'true';
+        // Purgar claves heredadas de versiones anteriores con offsets manuales o caché obsoleto
+        localStorage.removeItem('piano_karaoke_user_offsets_v1');
+        localStorage.removeItem('beatstar_whisper_aligned_v2');
+        localStorage.removeItem('beatstar_sync_aligned_v4');
       } catch (_) {}
     }
 
-    getUserOffsetSec(trackKey = this.currentTrackKey) {
-      const resolvedKey = (trackKey && typeof trackKey === 'object') ? this._makeKey(trackKey) : trackKey;
-      if (!resolvedKey) return 0;
-      const val = Number(this.userOffsetsMap?.[resolvedKey]);
-      return Number.isFinite(val) ? Math.max(-120, Math.min(120, val)) : 0;
+    // Compatibilidad con spotify_suite.js (Tarjetas de Compartir)
+    get currentLines() {
+      return this.currentLyrics;
     }
 
-    setUserOffsetSec(trackKey, offsetSec, options = {}) {
-      const resolvedKey = (trackKey && typeof trackKey === 'object') ? this._makeKey(trackKey) : trackKey;
-      if (!resolvedKey) return 0;
-      const clamped = Math.max(-120, Math.min(120, +(Number(offsetSec) || 0).toFixed(2)));
-      const normalized = Math.abs(clamped) < 0.05 ? 0 : clamped;
-      if (!options?.fromAiReset && this.whisperAlignedMeta.has(resolvedKey)) {
-        if (normalized !== 0) {
-          this._manualOffsetAfterAiKeys.add(resolvedKey);
-        } else {
-          this._manualOffsetAfterAiKeys.delete(resolvedKey);
-        }
-      }
-      if (normalized === 0) {
-        delete this.userOffsetsMap[resolvedKey];
-      } else {
-        this.userOffsetsMap[resolvedKey] = normalized;
-      }
-      this._saveUserOffsets();
-      if (resolvedKey === this.currentTrackKey) {
-        this.timeOffsetSec = normalized;
-        this._userScrollingUntil = 0;
-        this._userManualScrollUntil = 0;
-        this._syncToolbarUI();
-        if (!options?.skipRender && Array.isArray(this.currentLyrics) && this.currentLyrics.length > 0) {
-          this.renderLinesToDom({ skipSingStarNotify: Boolean(options?.skipSingStarNotify) });
-        }
-        if (!options?.skipRender) {
-          const curSec = (typeof dualStreamEngine !== 'undefined' && dualStreamEngine)
-            ? dualStreamEngine.getCurrentSongTimeSec()
-            : (this._lastSyncAudioSec || 0);
-          this.activeLineIndex = -1;
-          const syncOpts = { forceScroll: true };
-          if (Number.isFinite(options?.immediateLineIdx)) {
-            syncOpts.immediateLineIdx = options.immediateLineIdx;
-          }
-          this.syncTime(curSec, syncOpts);
-        }
-        return this.timeOffsetSec;
-      }
-      return normalized;
+    get activeLineIdx() {
+      return this.activeLineIndex;
     }
 
-    isWhisperVerifiedFor(trackKey, actualDurSec = 0) {
-      if (!trackKey) return false;
-      const meta = this.whisperAlignedMeta.get(trackKey);
-      if (!meta || !meta.verified) return false;
-      if (actualDurSec >= 35 && meta.audioDurSec >= 35 && Math.abs(meta.audioDurSec - actualDurSec) > 3.5) {
-        return false;
-      }
-      return true;
-    }
-
-    setKaraokeAiSyncStatus(trackKey, label = '', state = '') {
-      if (trackKey) {
-        if (label) {
-          this._aiSyncStatusMap.set(trackKey, { label, state: state || '' });
-        } else {
-          this._aiSyncStatusMap.delete(trackKey);
-        }
-      }
-      if (!trackKey || trackKey === this.currentTrackKey) {
-        this._renderAiSyncChip(label, state);
-      }
-      const ss = window.SingStarVocalEngine;
-      if (ss && ss.isActive && (!trackKey || ss.currentTrackKey === trackKey) && typeof ss._setSyncStatusChip === 'function') {
-        ss._setSyncStatusChip(label, state);
-      }
-    }
-
-    _renderAiSyncChip(label = '', state = '') {
-      const chip = document.getElementById('npKaraokeAiSyncChip');
-      if (!chip) return;
-      if (!label) {
-        chip.classList.add('hidden');
-        chip.classList.remove('working', 'ready');
-        chip.textContent = '';
-        return;
-      }
-      chip.textContent = label;
-      chip.classList.remove('hidden', 'working', 'ready');
-      if (state === 'working' || state === 'ready') {
-        chip.classList.add(state);
-      }
-    }
-
-    applyWhisperVerifiedLines(track, key, alignedLines, meta = {}) {
-      if (!key || !Array.isArray(alignedLines) || alignedLines.length === 0) return false;
-      const cleanLines = alignedLines
-        .filter(l => l && !l._isAcousticVocalIsland && !l._isFallbackPlaceholder && String(l.text || '').trim().length > 0)
-        .map(l => ({ ...l, _isWhisperAligned: true }));
-      if (cleanLines.length === 0) return false;
-
-      const st = track ? this._getOrInitTrackState(track) : this.trackCalibrationState.get(key);
-      const audioDurSec = Number(meta.audioDurSec) || (st && st.actualDur) || this.knownAudioDurations.get(key) || 0;
-      const shiftSec = Number.isFinite(Number(meta.shiftSec)) ? +Number(meta.shiftSec).toFixed(2) : 0;
-      const slope = Number.isFinite(Number(meta.slope)) ? +Number(meta.slope).toFixed(4) : 1.0;
-
-      // Cancelar cualquier temporizador de respaldo de servidor pendiente
-      const pendingTimer = this._serverFallbackTimers.get(key);
-      if (pendingTimer) {
-        clearTimeout(pendingTimer);
-        this._serverFallbackTimers.delete(key);
-      }
-
-      const isPiecewise = Boolean(meta.isPiecewise || (Number(meta.spreadSec) >= 0.90 && Number(meta.bucketCount) >= 2));
-      const isFinalOrLocked = Boolean(meta.hasGlobalLock || meta.isComplete || meta.fromCache || cleanLines.length >= 2);
-      if (isFinalOrLocked) {
-        this.whisperAlignedMeta.set(key, {
-          verified: true,
-          audioDurSec,
-          shiftSec,
-          slope,
-          isPiecewise,
-          spreadSec: Number(meta.spreadSec) || 0,
-          matchedWords: Number(meta.matchedWords) || 0,
-          anchoredLines: Number(meta.anchoredLines) || 0,
-          isComplete: Boolean(meta.isComplete || meta.fromCache),
-          updatedAt: Date.now()
-        });
-      }
-
-      // Al bloquear por primera vez con IA real, limpiar cualquier offset manual antiguo obsoleto
-      // (respetando ajustes manuales que el usuario haga DESPUÉS del bloqueo IA).
-      if (isFinalOrLocked && !this._manualOffsetAfterAiKeys.has(key) && Math.abs(this.getUserOffsetSec(key)) >= 0.05) {
-        this.setUserOffsetSec(key, 0, { fromAiReset: true, skipRender: true, skipSingStarNotify: true });
-      }
-
-      if (st) {
-        st.isFallbackOnly = false;
-        if (audioDurSec >= 35) st.actualDur = audioDurSec;
-      }
-      this.cache.set(key, cleanLines.map(l => ({ ...l })));
-
-      let computedStatusLabel = '';
-      let computedStatusState = '';
-      if (meta.isComplete || meta.fromCache || meta.hasGlobalLock) {
-        const absShift = Math.abs(shiftSec);
-        const readyLabel = isPiecewise
-          ? 'Sincro · Por tramos'
-          : (absShift >= 0.55
-              ? `Sincro · ${shiftSec > 0 ? '+' : ''}${shiftSec.toFixed(1)}s`
-              : 'Sincro · Exacta');
-        computedStatusLabel = (meta.isComplete || meta.fromCache) ? readyLabel : `${readyLabel}...`;
-        computedStatusState = (meta.isComplete || meta.fromCache) ? 'ready' : 'working';
-        this.setKaraokeAiSyncStatus(key, computedStatusLabel, computedStatusState);
-      }
-
-      if (this.currentTrackKey === key) {
-        this.currentLyrics = cleanLines.map(l => ({ ...l, elasticOffsetSec: 0 }));
-        this.activeLineIndex = -1;
-        this.renderLinesToDom({ skipSingStarNotify: true });
-        const curSec = (typeof dualStreamEngine !== 'undefined' && dualStreamEngine)
-          ? dualStreamEngine.getCurrentSongTimeSec()
-          : (this._lastSyncAudioSec || 0);
-        const canAutoScroll = !this._isUserManualScrolling && Date.now() >= Math.max(this._userScrollingUntil || 0, this._userManualScrollUntil || 0);
-        this.syncTime(curSec, { forceScroll: canAutoScroll });
-        if (this.showTranslation && track) {
-          this.ensureTranslationsForCurrent(track).then(() => {
-            if (this.currentTrackKey === key) this.renderLinesToDom({ skipSingStarNotify: true });
-          }).catch(() => {});
-        }
-      }
-
-      // Acoplamiento garantizado en vivo hacia SingStar (preservando dspContour MPM si existe)
-      if (!meta.skipSingStarSync && window.SingStarVocalEngine && typeof window.SingStarVocalEngine.syncFromKaraokeCalibration === 'function') {
-        window.SingStarVocalEngine.syncFromKaraokeCalibration(track || this.currentTrack, key, cleanLines, {
-          audioDurSec,
-          shiftSec,
-          slope,
-          isPiecewise,
-          spreadSec: Number(meta.spreadSec) || 0,
-          bucketCount: Number(meta.bucketCount) || 0,
-          isWhisperVerified: isFinalOrLocked,
-          isComplete: Boolean(meta.isComplete || meta.fromCache),
-          statusLabel: computedStatusLabel,
-          statusState: computedStatusState
-        });
-      }
-      return true;
-    }
-
-    calibrateToHeldLine(lineIdx, currentSec = null) {
-      if (!this.currentTrackKey || !Array.isArray(this.currentLyrics)) return null;
-      const line = this.currentLyrics[lineIdx];
-      if (!line || !Number.isFinite(Number(line.timeSec))) return null;
-      const key = this.currentTrackKey;
-      const curSec = (typeof currentSec === 'number' && Number.isFinite(currentSec))
-        ? Math.max(0, currentSec)
-        : ((typeof dualStreamEngine !== 'undefined' && dualStreamEngine)
-            ? dualStreamEngine.getCurrentSongTimeSec()
-            : (this._lastSyncAudioSec || 0));
-
-      if (!this._preAnchorLyricsMap.has(key) || this._preAnchorLyricsMap.get(key).length !== this.currentLyrics.length) {
-        this._preAnchorLyricsMap.set(key, this.currentLyrics.map(l => ({
-          ...l,
-          words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined
-        })));
-      }
-      const baseLines = this._preAnchorLyricsMap.get(key);
-      const baseLine = baseLines[lineIdx];
-      if (!baseLine || !Number.isFinite(Number(baseLine.timeSec))) return null;
-      const baseT = Number(baseLine.timeSec);
-
-      let anchors = this._userMultiAnchorsMap.get(key) || [];
-      // Reemplazar anclas demasiado cercanas (<= 2 líneas) para evitar pendientes extremas
-      anchors = anchors.filter(a => Math.abs(a.lineIdx - lineIdx) >= 3);
-      anchors.push({ lineIdx, baseTimeSec: baseT, targetAudioSec: +curSec.toFixed(2) });
-      anchors.sort((a, b) => a.lineIdx - b.lineIdx);
-
-      // Validar monotonicidad estricta entre anclas de usuario
-      const validAnchors = [];
-      for (const a of anchors) {
-        const prev = validAnchors[validAnchors.length - 1];
-        if (!prev || (a.baseTimeSec > prev.baseTimeSec + 1.0 && a.targetAudioSec > prev.targetAudioSec + 0.8)) {
-          validAnchors.push(a);
-        } else if (a.lineIdx === lineIdx) {
-          validAnchors[validAnchors.length - 1] = a;
-        }
-      }
-      this._userMultiAnchorsMap.set(key, validAnchors);
-
-      if (validAnchors.length === 1) {
-        const targetOffset = +(baseT - curSec).toFixed(2);
-        return this.setUserOffsetSec(key, targetOffset, { immediateLineIdx: lineIdx });
-      }
-
-      // 2+ anclas en distintas secciones: deformación lineal por tramos (piecewise-linear warp) sin romper secciones previas
-      const projectSec = (rawT) => {
-        const firstA = validAnchors[0];
-        const lastA = validAnchors[validAnchors.length - 1];
-        if (rawT <= firstA.baseTimeSec) {
-          return Math.max(0, firstA.targetAudioSec + (rawT - firstA.baseTimeSec));
-        }
-        if (rawT >= lastA.baseTimeSec) {
-          return Math.max(0, lastA.targetAudioSec + (rawT - lastA.baseTimeSec));
-        }
-        for (let k = 0; k < validAnchors.length - 1; k++) {
-          const a = validAnchors[k];
-          const b = validAnchors[k + 1];
-          if (rawT >= a.baseTimeSec && rawT <= b.baseTimeSec) {
-            const frac = (rawT - a.baseTimeSec) / Math.max(0.05, b.baseTimeSec - a.baseTimeSec);
-            return Math.max(0, a.targetAudioSec + frac * (b.targetAudioSec - a.targetAudioSec));
-          }
-        }
-        return rawT;
-      };
-
-      const warped = baseLines.map((l) => {
-        const origT = Number(l.timeSec || 0);
-        const origEnd = Number(l.endTimeSec || (origT + 3.2));
-        const newT = +projectSec(origT).toFixed(2);
-        const newEnd = +Math.max(newT + 0.35, projectSec(origEnd)).toFixed(2);
-        const out = {
-          ...l,
-          timeSec: newT,
-          endTimeSec: newEnd,
-          elasticOffsetSec: 0,
-          _isUserMultiAnchor: true,
-          singstarSyllables: undefined
-        };
-        if (Array.isArray(l.words)) {
-          out.words = l.words.map(w => ({
-            ...w,
-            timeSec: +projectSec(Number(w.timeSec || origT)).toFixed(3),
-            endSec: Number.isFinite(Number(w.endSec)) ? +projectSec(Number(w.endSec)).toFixed(3) : undefined
-          }));
-        }
-        return out;
-      });
-      for (let i = 1; i < warped.length; i++) {
-        if (warped[i].timeSec < warped[i - 1].timeSec + 0.15) {
-          warped[i].timeSec = +(warped[i - 1].timeSec + 0.15).toFixed(2);
-        }
-        if (warped[i - 1].endTimeSec > warped[i].timeSec - 0.04) {
-          warped[i - 1].endTimeSec = +Math.max(warped[i - 1].timeSec + 0.30, warped[i].timeSec - 0.04).toFixed(2);
-        }
-      }
-
-      const anchorLabel = `Sincro · ${validAnchors.length} anclas`;
-      this.cache.set(key, warped.map(l => ({ ...l })));
-      this.currentLyrics = warped;
-      this.setKaraokeAiSyncStatus(key, anchorLabel, 'ready');
-      const resOff = this.setUserOffsetSec(key, 0, { immediateLineIdx: lineIdx, skipSingStarNotify: true });
-      if (window.SingStarVocalEngine && typeof window.SingStarVocalEngine.syncFromKaraokeCalibration === 'function') {
-        window.SingStarVocalEngine.syncFromKaraokeCalibration(this.currentTrack, key, warped, {
-          isUserCalibration: true,
-          isPiecewise: true,
-          isWhisperVerified: this.whisperAlignedMeta.has(key),
-          statusLabel: anchorLabel,
-          statusState: 'ready'
-        });
-      }
-      return resOff;
-    }
-
-    setTimeOffset(offsetSec = 0) {
-      if (!this.currentTrackKey) return 0;
-      return this.setUserOffsetSec(this.currentTrackKey, Number(offsetSec) || 0);
-    }
-
-    adjustOffset(deltaSec = 0) {
-      if (!this.currentTrackKey) return 0;
-      const cur = this.getUserOffsetSec(this.currentTrackKey);
-      return this.setUserOffsetSec(this.currentTrackKey, cur + (Number(deltaSec) || 0));
-    }
-
-    nudgeOffset(deltaSec = 0) {
-      return this.adjustOffset(deltaSec);
-    }
-
-    resetOffset() {
-      if (!this.currentTrackKey) return 0;
-      const key = this.currentTrackKey;
-      const hadMulti = this._userMultiAnchorsMap.has(key) && (this._userMultiAnchorsMap.get(key)?.length || 0) >= 2;
-      this._userMultiAnchorsMap.delete(key);
-      let restoredLines = null;
-      if (hadMulti && this._preAnchorLyricsMap.has(key)) {
-        restoredLines = this._preAnchorLyricsMap.get(key).map(l => ({
-          ...l,
-          _isUserMultiAnchor: false,
-          singstarSyllables: undefined,
-          words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined
-        }));
-        this.cache.set(key, restoredLines.map(l => ({ ...l })));
-        this.currentLyrics = restoredLines;
-      }
-      this._preAnchorLyricsMap.delete(key);
-      const outOff = this.setUserOffsetSec(key, 0, { skipSingStarNotify: Boolean(restoredLines) });
-      if (restoredLines && window.SingStarVocalEngine && typeof window.SingStarVocalEngine.syncFromKaraokeCalibration === 'function') {
-        window.SingStarVocalEngine.syncFromKaraokeCalibration(this.currentTrack, key, restoredLines, {
-          isUserCalibration: true,
-          isWhisperVerified: this.whisperAlignedMeta.has(key)
-        });
-      }
-      return outOff;
-    }
-
-    resetUserOffset() {
-      return this.resetOffset();
+    // Compatibilidad con el modo Piano (sincronización 100% automática = offset 0)
+    getUserOffsetSec() {
+      return 0;
     }
 
     _makeKey(track) {
@@ -2160,45 +1807,33 @@
           ? (lang === 'en' ? 'Trad. (EN)' : 'Trad. (ES)')
           : 'Traducir';
       }
-      const off = this.currentTrackKey
-        ? this.getUserOffsetSec(this.currentTrackKey)
-        : Number(this.timeOffsetSec || 0);
 
-      const badge = document.getElementById('npKaraokeOffsetBadge');
-      if (badge) {
-        if (Math.abs(off) < 0.05) {
-          badge.textContent = '0.0s';
-          badge.classList.remove('active');
-        } else {
-          const sign = off > 0 ? '+' : '';
-          badge.textContent = `${sign}${off.toFixed(1)}s`;
-          badge.classList.add('active');
-        }
+      const modeBadge = document.getElementById('npKaraokeSyncModeBadge');
+      if (!modeBadge) return;
+      const lines = this.currentLyrics;
+      if (!Array.isArray(lines) || lines.length === 0) {
+        modeBadge.classList.add('hidden');
+        modeBadge.classList.remove('rich', 'plain');
+        modeBadge.textContent = '';
+        return;
       }
-      const compatBadge = document.getElementById('npKaraokeSyncOffsetBadge');
-      if (compatBadge) {
-        if (Math.abs(off) < 0.05) {
-          compatBadge.textContent = 'Sincro Auto';
-          compatBadge.classList.remove('adjusted');
-        } else {
-          compatBadge.textContent = `Sincro ${off > 0 ? '+' : ''}${off.toFixed(1)}s`;
-          compatBadge.classList.add('adjusted');
-        }
-      }
-      const aiSt = this.currentTrackKey ? this._aiSyncStatusMap.get(this.currentTrackKey) : null;
-      if (aiSt && aiSt.label) {
-        this._renderAiSyncChip(aiSt.label, aiSt.state);
-      } else if (this.currentTrackKey && this.whisperAlignedMeta.has(this.currentTrackKey)) {
-        const meta = this.whisperAlignedMeta.get(this.currentTrackKey);
-        const absS = Math.abs(Number(meta?.shiftSec) || 0);
-        const lbl = meta?.isPiecewise
-          ? 'Sincro · Por tramos'
-          : (absS >= 0.55
-              ? `Sincro · ${meta.shiftSec > 0 ? '+' : ''}${meta.shiftSec.toFixed(1)}s`
-              : 'Sincro · Exacta');
-        this._renderAiSyncChip(lbl, 'ready');
+
+      const meta = this.currentMeta || (this.currentTrackKey ? this.metaCache.get(this.currentTrackKey) : null);
+      const isPlain = Boolean(lines[0]._isPlainOnly || meta?.isPlain || meta?.timingType === 'plain');
+      const timingType = isPlain ? 'plain' : String(meta?.timingType || this._detectLinesTimingType(lines));
+
+      modeBadge.classList.remove('hidden', 'rich', 'plain');
+      if (timingType === 'plain') {
+        modeBadge.textContent = 'Letra sin sincro';
+        modeBadge.classList.add('plain');
+      } else if (timingType === 'syllable') {
+        modeBadge.textContent = 'Sílaba · Auto';
+        modeBadge.classList.add('rich');
+      } else if (timingType === 'word') {
+        modeBadge.textContent = 'Palabra · Auto';
+        modeBadge.classList.add('rich');
       } else {
-        this._renderAiSyncChip('', '');
+        modeBadge.textContent = 'Sincro · Auto';
       }
     }
 
@@ -2223,32 +1858,74 @@
       if (this.showTranslation && this.currentTrack && this.currentLyrics.length > 0) {
         await this.ensureTranslationsForCurrent(this.currentTrack);
       }
-      this.renderLinesToDom();
-      this.activeLineIndex = -1;
-      if (typeof dualStreamEngine !== 'undefined' && dualStreamEngine) {
-        this.syncTime(dualStreamEngine.getCurrentSongTimeSec(), { forceScroll: true });
+      this._applyTranslationsToDomOrRerender();
+      if (!this._userDetachedScroll && typeof dualStreamEngine !== 'undefined' && dualStreamEngine) {
+        this.syncTime(dualStreamEngine.getCurrentSongTimeSec(), { forceScroll: false });
       }
     }
 
+    _buildLinesSignature(lines) {
+      if (!Array.isArray(lines) || lines.length === 0) return '0';
+      const first = String(lines[0]?.text || '').slice(0, 24);
+      const mid = String(lines[Math.floor(lines.length / 2)]?.text || '').slice(0, 24);
+      const last = String(lines[lines.length - 1]?.text || '').slice(0, 24);
+      return `${lines.length}|${first}|${mid}|${last}`;
+    }
+
+    _cleanTranslatedLine(rawTrans, origText) {
+      const cleaned = repairSpanishBrokenAccents(this._decodeXmlEntities(String(rawTrans || '')))
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!cleaned) return '';
+      if (this._normMatch(cleaned) === this._normMatch(origText || '')) return '';
+      return cleaned;
+    }
+
     async ensureTranslationsForCurrent(track) {
-      if (!track || !Array.isArray(this.currentLyrics) || this.currentLyrics.length === 0) return;
+      if (!track || !Array.isArray(this.currentLyrics) || this.currentLyrics.length === 0) return false;
+      const trackKey = this._makeKey(track);
       const targetLang = this.getTargetAppLang();
-      const tKey = `${this._makeKey(track)}__${targetLang}`;
+      const linesSig = this._buildLinesSignature(this.currentLyrics);
+      const tKey = `${trackKey}__${targetLang}__${linesSig}`;
+
       if (this.translationCache.has(tKey)) {
         const cachedArr = this.translationCache.get(tKey);
         this.currentLyrics.forEach((line, i) => {
-          if (cachedArr[i]) line.translatedText = cachedArr[i];
+          line.translatedText = cachedArr[i] || '';
         });
-        return;
+        return true;
+      }
+
+      // 1) Aprovechar traducciones nativas integradas en TTML si coinciden con el idioma de la app
+      let nativeHits = 0;
+      const nativeArr = this.currentLyrics.map((line) => {
+        const map = line.translations;
+        if (!map || typeof map !== 'object') return '';
+        let raw = map[targetLang] || '';
+        if (!raw) {
+          const prefixKey = Object.keys(map).find(k => k.toLowerCase().startsWith(targetLang));
+          if (prefixKey) raw = map[prefixKey];
+        }
+        const cleaned = this._cleanTranslatedLine(raw, line.text);
+        if (cleaned) nativeHits++;
+        return cleaned;
+      });
+      if (nativeHits >= Math.max(2, Math.floor(this.currentLyrics.length * 0.45))) {
+        this.translationCache.set(tKey, nativeArr);
+        if (this.currentTrackKey === trackKey && this._buildLinesSignature(this.currentLyrics) === linesSig) {
+          this.currentLyrics.forEach((line, i) => { line.translatedText = nativeArr[i] || ''; });
+        }
+        return true;
       }
 
       const rawLines = this.currentLyrics.map(l => String(l.text || '').trim());
       let translatedArr = null;
       const baseUrl = typeof window.getApiBaseUrl === 'function' ? window.getApiBaseUrl() : '';
 
+      // 2) Endpoint del servidor (traduce por lotes y limpia líneas idénticas)
       try {
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 4200);
+        const tid = setTimeout(() => ctrl.abort(), 6000);
         const resp = await fetch(`${baseUrl}/api/v1/lyrics/translate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2258,18 +1935,38 @@
         clearTimeout(tid);
         if (resp.ok) {
           const data = await resp.json();
-          if (Array.isArray(data?.translatedLines) && data.translatedLines.length > 0) {
-            translatedArr = data.translatedLines;
-          }
+          const arr = Array.isArray(data?.translations) && data.translations.length > 0
+            ? data.translations
+            : (Array.isArray(data?.translatedLines) && data.translatedLines.length > 0 ? data.translatedLines : null);
+          if (arr) translatedArr = arr;
         }
       } catch (_) {}
 
+      // 3) Fallback por lotes a Google Translate GTX (evita truncamiento URL en canciones largas)
       if (!translatedArr) {
         try {
-          const joined = rawLines.join('\n');
-          const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(joined)}`;
-          const r = await fetch(gUrl);
-          if (r.ok) {
+          const out = new Array(rawLines.length).fill('');
+          const chunks = [];
+          let curChunk = [];
+          let curChars = 0;
+          for (let i = 0; i < rawLines.length; i++) {
+            const lineTxt = rawLines[i];
+            if (curChunk.length >= 24 || (curChunk.length > 0 && curChars + lineTxt.length + 1 > 1050)) {
+              chunks.push(curChunk);
+              curChunk = [];
+              curChars = 0;
+            }
+            curChunk.push({ idx: i, text: lineTxt });
+            curChars += lineTxt.length + 1;
+          }
+          if (curChunk.length > 0) chunks.push(curChunk);
+
+          let gotAny = false;
+          for (const chunk of chunks) {
+            const joined = chunk.map(c => c.text).join('\n');
+            const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(joined)}`;
+            const r = await fetch(gUrl);
+            if (!r.ok) continue;
             const d = await r.json();
             let fullTrans = '';
             if (Array.isArray(d?.[0])) {
@@ -2278,18 +1975,36 @@
               }
             }
             if (fullTrans) {
-              translatedArr = fullTrans.split('\n').map(s => s.trim());
+              const splitLines = fullTrans.split('\n');
+              for (let j = 0; j < chunk.length; j++) {
+                const candidate = splitLines[j] !== undefined ? splitLines[j] : '';
+                if (candidate.trim()) {
+                  out[chunk[j].idx] = candidate;
+                  gotAny = true;
+                }
+              }
             }
           }
+          if (gotAny) translatedArr = out;
         } catch (_) {}
       }
 
       if (Array.isArray(translatedArr) && translatedArr.length > 0) {
-        this.translationCache.set(tKey, translatedArr);
-        this.currentLyrics.forEach((line, i) => {
-          if (translatedArr[i]) line.translatedText = translatedArr[i];
-        });
+        const cleanedArr = rawLines.map((orig, i) => this._cleanTranslatedLine(translatedArr[i] || '', orig));
+        while (this.translationCache.size > 40) {
+          const oldest = this.translationCache.keys().next().value;
+          if (!oldest) break;
+          this.translationCache.delete(oldest);
+        }
+        this.translationCache.set(tKey, cleanedArr);
+        if (this.currentTrackKey === trackKey && this._buildLinesSignature(this.currentLyrics) === linesSig) {
+          this.currentLyrics.forEach((line, i) => {
+            line.translatedText = cleanedArr[i] || '';
+          });
+          return true;
+        }
       }
+      return false;
     }
 
     _cleanSearchTerm(str) {
@@ -2363,6 +2078,94 @@
       return false;
     }
 
+    _decodeXmlEntities(str) {
+      return String(str || '')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;|&apos;/g, "'")
+        .replace(/&#(\d+);/g, (_, d) => {
+          const code = parseInt(d, 10);
+          return Number.isFinite(code) ? String.fromCharCode(code) : '';
+        })
+        .replace(/&#x([0-9a-f]+);/gi, (_, h) => {
+          const code = parseInt(h, 16);
+          return Number.isFinite(code) ? String.fromCharCode(code) : '';
+        })
+        .replace(/[\u200B-\u200D\uFEFF]/g, '');
+    }
+
+    _parseTtmlTimestampToSec(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return NaN;
+      if (/^\d+(?:\.\d+)?ms$/i.test(s)) return parseFloat(s) / 1000;
+      if (/^\d+(?:\.\d+)?s$/i.test(s)) return parseFloat(s);
+      if (/^\d+(?:\.\d+)?$/.test(s)) return parseFloat(s);
+      const parts = s.split(':');
+      if (parts.length === 2) {
+        const m = parseFloat(parts[0]);
+        const sec = parseFloat(parts[1]);
+        return (Number.isFinite(m) && Number.isFinite(sec)) ? (m * 60 + sec) : NaN;
+      }
+      if (parts.length === 3) {
+        const h = parseFloat(parts[0]);
+        const m = parseFloat(parts[1]);
+        const sec = parseFloat(parts[2]);
+        return (Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(sec)) ? (h * 3600 + m * 60 + sec) : NaN;
+      }
+      return NaN;
+    }
+
+    _stripBgSpansFromTtml(innerXml) {
+      let str = String(innerXml || '');
+      const bgOpenRe = /<span\b[^>]*\b(?:ttm:)?role\s*=\s*["']x-bg["'][^>]*>/i;
+      let guard = 0;
+      while (guard++ < 32) {
+        const m = bgOpenRe.exec(str);
+        if (!m) break;
+        const start = m.index;
+        let pos = start + m[0].length;
+        let depth = 1;
+        const tagRe = /<\/?span\b[^>]*>/gi;
+        tagRe.lastIndex = pos;
+        let tm;
+        while ((tm = tagRe.exec(str)) !== null) {
+          if (tm[0].startsWith('</')) depth--;
+          else if (!tm[0].endsWith('/>')) depth++;
+          if (depth === 0) {
+            pos = tm.index + tm[0].length;
+            break;
+          }
+        }
+        str = str.slice(0, start) + ' ' + str.slice(pos);
+      }
+      return str;
+    }
+
+    _detectLinesTimingType(lines, declaredHint = '') {
+      const hint = String(declaredHint || '').toLowerCase();
+      if (!Array.isArray(lines) || lines.length === 0) return 'none';
+      if (lines[0]._isPlainOnly) return 'plain';
+      let nativeWordLines = 0;
+      let intraWordSplits = 0;
+      for (const l of lines) {
+        if (!l || !l.hasNativeWordTiming || !Array.isArray(l.words) || l.words.length < 2) continue;
+        nativeWordLines++;
+        for (let i = 1; i < l.words.length; i++) {
+          const prevT = String(l.words[i - 1]?.text || '');
+          const curT = String(l.words[i]?.text || '');
+          if (prevT && curT && !/\s$/.test(prevT) && !/^\s/.test(curT) && /[A-Za-zÀ-ÿ]/.test(prevT.slice(-1)) && /[A-Za-zÀ-ÿ]/.test(curT[0])) {
+            intraWordSplits++;
+          }
+        }
+      }
+      if (nativeWordLines >= 2) {
+        return (hint === 'syllable' || intraWordSplits >= 3) ? 'syllable' : 'word';
+      }
+      return 'line';
+    }
+
     parseLrc(lrcText, options = {}) {
       const track = options.track || null;
       const rawStr = String(lrcText || '');
@@ -2380,22 +2183,27 @@
         lrcDeclaredLengthSec = (parseInt(lenMatch[1], 10) || 0) * 60 + (parseInt(lenMatch[2], 10) || 0);
       }
 
+      const parseTs = (m1, m2, m3) => {
+        const min = parseInt(m1, 10) || 0;
+        const sec = parseInt(m2, 10) || 0;
+        const fracStr = String(m3 || '0').padEnd(3, '0').slice(0, 3);
+        const ms = parseInt(fracStr, 10) || 0;
+        return Math.max(0, min * 60 + sec + ms / 1000 - headerOffsetSec);
+      };
+
       const lineTimeRe = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
       const wordTimeRe = /<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>/g;
       const pauseTimes = [];
 
       for (const rawLine of lines) {
+        const trimmedRaw = rawLine.trim();
+        if (!trimmedRaw || (trimmedRaw.startsWith('{') && trimmedRaw.endsWith('}'))) continue;
         const matches = [...rawLine.matchAll(lineTimeRe)];
         if (matches.length === 0) continue;
         const afterLineTags = rawLine.replace(lineTimeRe, '').trim();
         if (!afterLineTags) {
           for (const m of matches) {
-            const min = parseInt(m[1], 10) || 0;
-            const sec = parseInt(m[2], 10) || 0;
-            const fracStr = String(m[3] || '0').padEnd(3, '0').slice(0, 3);
-            const ms = parseInt(fracStr, 10) || 0;
-            const pSec = Math.max(0, min * 60 + sec + ms / 1000 - headerOffsetSec);
-            pauseTimes.push(+pSec.toFixed(2));
+            pauseTimes.push(+parseTs(m[1], m[2], m[3]).toFixed(2));
           }
           continue;
         }
@@ -2403,47 +2211,96 @@
         wordTimeRe.lastIndex = 0;
         const wordTagMatches = [...afterLineTags.matchAll(wordTimeRe)];
         const cleanText = repairSpanishBrokenAccents(
-          afterLineTags.replace(wordTimeRe, '').replace(/\s+/g, ' ').trim()
+          this._decodeXmlEntities(afterLineTags.replace(wordTimeRe, '')).replace(/\s+/g, ' ').trim()
         );
         if (!cleanText || cleanText.includes('\ufffd') || /[\u0080-\u009f]/.test(cleanText)) continue;
 
+        const firstLineTagSec = parseTs(matches[0][1], matches[0][2], matches[0][3]);
         let parsedWordsTemplate = null;
+        let explicitLineEndSec = null;
+
         if (wordTagMatches.length >= 1) {
           parsedWordsTemplate = [];
+          // Preservar texto anterior a la primera etiqueta <mm:ss.xx> usando el timestamp de la línea
+          if (wordTagMatches[0].index > 0) {
+            const leadSeg = repairSpanishBrokenAccents(this._decodeXmlEntities(afterLineTags.slice(0, wordTagMatches[0].index)));
+            if (leadSeg.trim() && !leadSeg.includes('\ufffd') && !/[\u0080-\u009f]/.test(leadSeg)) {
+              parsedWordsTemplate.push({
+                timeSec: +firstLineTagSec.toFixed(3),
+                text: leadSeg
+              });
+            }
+          }
+
           for (let wi = 0; wi < wordTagMatches.length; wi++) {
             const wm = wordTagMatches[wi];
-            const wMin = parseInt(wm[1], 10) || 0;
-            const wSec = parseInt(wm[2], 10) || 0;
-            const wFrac = String(wm[3] || '0').padEnd(3, '0').slice(0, 3);
-            const wMs = parseInt(wFrac, 10) || 0;
-            const wTSec = Math.max(0, wMin * 60 + wSec + wMs / 1000 - headerOffsetSec);
+            const wTSec = parseTs(wm[1], wm[2], wm[3]);
             const tokStart = wm.index + wm[0].length;
             const tokEnd = (wi + 1 < wordTagMatches.length) ? wordTagMatches[wi + 1].index : afterLineTags.length;
-            const segText = repairSpanishBrokenAccents(afterLineTags.slice(tokStart, tokEnd));
-            if (segText.trim() && !segText.includes('\ufffd') && !/[\u0080-\u009f]/.test(segText)) {
+            const segText = repairSpanishBrokenAccents(this._decodeXmlEntities(afterLineTags.slice(tokStart, tokEnd)));
+            if (!segText.trim()) {
+              // Etiqueta de cierre <mm:ss.xx> al final de la línea o tras palabra -> fija endSec exacto
+              if (parsedWordsTemplate.length > 0) {
+                const prevW = parsedWordsTemplate[parsedWordsTemplate.length - 1];
+                if (!Number.isFinite(prevW.endSec) && wTSec > prevW.timeSec + 0.03) {
+                  prevW.endSec = +wTSec.toFixed(3);
+                }
+                if (segText.includes(' ') && !/\s$/.test(prevW.text)) {
+                  prevW.text += ' ';
+                }
+              }
+              if (wi === wordTagMatches.length - 1 && wTSec > firstLineTagSec + 0.15) {
+                explicitLineEndSec = +wTSec.toFixed(3);
+              }
+              continue;
+            }
+            if (!segText.includes('\ufffd') && !/[\u0080-\u009f]/.test(segText)) {
               parsedWordsTemplate.push({
                 timeSec: +wTSec.toFixed(3),
                 text: segText
               });
             }
           }
-          if (parsedWordsTemplate.length === 0) parsedWordsTemplate = null;
+
+          if (parsedWordsTemplate.length >= 2) {
+            parsedWordsTemplate[parsedWordsTemplate.length - 1].text = parsedWordsTemplate[parsedWordsTemplate.length - 1].text.replace(/\s+$/, '');
+            for (let wi = 0; wi < parsedWordsTemplate.length; wi++) {
+              const curW = parsedWordsTemplate[wi];
+              if (!Number.isFinite(curW.endSec)) {
+                const nxtW = parsedWordsTemplate[wi + 1];
+                if (nxtW && nxtW.timeSec > curW.timeSec + 0.04) {
+                  curW.endSec = +nxtW.timeSec.toFixed(3);
+                } else if (explicitLineEndSec && explicitLineEndSec > curW.timeSec + 0.05) {
+                  curW.endSec = explicitLineEndSec;
+                }
+              }
+            }
+          } else {
+            parsedWordsTemplate = null;
+          }
         }
 
         for (const m of matches) {
-          const min = parseInt(m[1], 10) || 0;
-          const sec = parseInt(m[2], 10) || 0;
-          const fracStr = String(m[3] || '0').padEnd(3, '0').slice(0, 3);
-          const ms = parseInt(fracStr, 10) || 0;
-          const tSec = Math.max(0, min * 60 + sec + ms / 1000 - headerOffsetSec);
+          const tSec = parseTs(m[1], m[2], m[3]);
           if (this._isCreditOrMetadataLine(cleanText, tSec, track)) continue;
 
           const entry = {
-            timeSec: +tSec.toFixed(2),
+            timeSec: +tSec.toFixed(3),
             text: cleanText
           };
-          if (parsedWordsTemplate && matches.length === 1) {
-            entry.words = parsedWordsTemplate.map(w => ({ ...w }));
+          if (parsedWordsTemplate) {
+            const delta = tSec - firstLineTagSec;
+            entry.words = parsedWordsTemplate.map(w => {
+              const shiftedStart = Math.max(0, +(w.timeSec + delta).toFixed(3));
+              const shiftedEnd = Number.isFinite(w.endSec) ? Math.max(shiftedStart + 0.06, +(w.endSec + delta).toFixed(3)) : undefined;
+              return shiftedEnd !== undefined
+                ? { timeSec: shiftedStart, endSec: shiftedEnd, text: w.text }
+                : { timeSec: shiftedStart, text: w.text };
+            });
+            entry.hasNativeWordTiming = entry.words.length >= 2;
+            if (explicitLineEndSec !== null) {
+              entry._explicitEndSec = Math.max(tSec + 0.35, +(explicitLineEndSec + delta).toFixed(3));
+            }
           }
           parsed.push(entry);
         }
@@ -2457,21 +2314,397 @@
         if (prev && Math.abs(item.timeSec - prev.timeSec) < 0.08 && item.text === prev.text) continue;
         deduped.push(item);
       }
+
       let pIdx = 0;
       for (let i = 0; i < deduped.length; i++) {
-        const curT = deduped[i].timeSec;
+        const cur = deduped[i];
+        const curT = cur.timeSec;
         const nextT = (i + 1 < deduped.length) ? deduped[i + 1].timeSec : (curT + 4.2);
         while (pIdx < pauseTimes.length && pauseTimes[pIdx] <= curT + 0.25) pIdx++;
         const nextPauseT = (pIdx < pauseTimes.length && pauseTimes[pIdx] < nextT) ? pauseTimes[pIdx] : nextT;
         const boundT = Math.min(nextT, nextPauseT);
-        deduped[i].endTimeSec = +Math.max(curT + 0.5, Math.min(curT + 6.5, boundT - 0.06)).toFixed(2);
-        deduped[i]._rawLrcTimeSec = deduped[i].timeSec;
-        deduped[i]._rawLrcEndTimeSec = deduped[i].endTimeSec;
+        const computedEnd = Number.isFinite(cur._explicitEndSec)
+          ? Math.min(boundT - 0.03, cur._explicitEndSec)
+          : Math.min(curT + 6.5, boundT - 0.06);
+        cur.endTimeSec = +Math.max(curT + 0.45, computedEnd).toFixed(3);
+        delete cur._explicitEndSec;
+
+        if (Array.isArray(cur.words) && cur.words.length > 0) {
+          for (let wi = 0; wi < cur.words.length; wi++) {
+            const w = cur.words[wi];
+            if (!Number.isFinite(w.endSec) || w.endSec <= w.timeSec + 0.03) {
+              const nxtW = cur.words[wi + 1];
+              const fallbackE = nxtW ? nxtW.timeSec : cur.endTimeSec;
+              w.endSec = +Math.max(w.timeSec + 0.06, Math.min(cur.endTimeSec, fallbackE)).toFixed(3);
+            }
+          }
+        }
+        cur._rawLrcTimeSec = cur.timeSec;
+        cur._rawLrcEndTimeSec = cur.endTimeSec;
       }
+
       if (lrcDeclaredLengthSec > 0) {
         deduped._lrcLengthSec = lrcDeclaredLengthSec;
       }
       return deduped;
+    }
+
+    parseNeteaseYrc(yrcText, options = {}) {
+      const track = options.track || null;
+      const rawLines = String(yrcText || '').replace(/\r/g, '').split('\n');
+      const parsed = [];
+
+      for (const rawLine of rawLines) {
+        const trimmed = rawLine.trim();
+        if (!trimmed || (trimmed.startsWith('{') && trimmed.endsWith('}'))) continue;
+        const hdr = trimmed.match(/^\[(\d+),(\d+)\](.*)$/);
+        if (!hdr) continue;
+        const lineStartMs = parseInt(hdr[1], 10);
+        const lineDurMs = parseInt(hdr[2], 10);
+        const body = hdr[3] || '';
+        if (!Number.isFinite(lineStartMs) || !body) continue;
+
+        const tokRe = /\((\d+),(\d+),(\d+)\)([^(]*)/g;
+        const rawWords = [];
+        let m;
+        while ((m = tokRe.exec(body)) !== null) {
+          const wStartRaw = parseInt(m[1], 10);
+          const wDurMs = Math.max(40, parseInt(m[2], 10) || 120);
+          const wTxt = repairSpanishBrokenAccents(this._decodeXmlEntities(m[4] || ''));
+          if (!wTxt) continue;
+          rawWords.push({ wStartRaw, wDurMs, text: wTxt });
+        }
+        if (rawWords.length === 0) continue;
+
+        const isRelative = lineStartMs > 2000 && rawWords[0].wStartRaw < lineStartMs - 1200 && rawWords[0].wStartRaw < lineDurMs + 500;
+        const words = [];
+        for (const rw of rawWords) {
+          const absStartMs = isRelative ? (lineStartMs + rw.wStartRaw) : rw.wStartRaw;
+          const startSec = Math.max(0, absStartMs / 1000);
+          const endSec = Math.max(startSec + 0.06, (absStartMs + rw.wDurMs) / 1000);
+          if (!rw.text.trim()) {
+            if (words.length > 0 && !/\s$/.test(words[words.length - 1].text)) {
+              words[words.length - 1].text += ' ';
+            }
+            continue;
+          }
+          words.push({ timeSec: +startSec.toFixed(3), endSec: +endSec.toFixed(3), text: rw.text });
+        }
+        if (words.length === 0) continue;
+        words[words.length - 1].text = words[words.length - 1].text.replace(/\s+$/, '');
+        const fullText = words.map(w => w.text).join('').replace(/\s+/g, ' ').trim();
+        const startSec = +(Math.min(lineStartMs / 1000, words[0].timeSec)).toFixed(3);
+        const endSec = +(Math.max((lineStartMs + Math.max(300, lineDurMs)) / 1000, words[words.length - 1].endSec)).toFixed(3);
+        if (!fullText || this._isCreditOrMetadataLine(fullText, startSec, track)) continue;
+
+        parsed.push({
+          timeSec: startSec,
+          endTimeSec: endSec,
+          text: fullText,
+          words,
+          hasNativeWordTiming: words.length >= 2,
+          _rawLrcTimeSec: startSec,
+          _rawLrcEndTimeSec: endSec
+        });
+      }
+
+      parsed.sort((a, b) => a.timeSec - b.timeSec);
+      return parsed;
+    }
+
+    parseTtml(ttmlXml, options = {}) {
+      const track = options.track || null;
+      const xml = String(ttmlXml || '');
+      if (!xml.includes('<p')) return [];
+
+      // Extraer traducciones en cabecera <translations><translation xml:lang="..."><text for="L1">...
+      const metaTrans = new Map();
+      const trBlockRe = /<translation\b([^>]*)>([\s\S]*?)<\/translation>/gi;
+      let trM;
+      while ((trM = trBlockRe.exec(xml)) !== null) {
+        const langM = trM[1].match(/(?:xml:)?lang\s*=\s*["']([^"']+)["']/i);
+        const lang = langM ? langM[1].toLowerCase().split('-')[0] : '';
+        if (!lang) continue;
+        const txtRe = /<text\b[^>]*\bfor\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/text>/gi;
+        let tM;
+        while ((tM = txtRe.exec(trM[2])) !== null) {
+          const forKey = tM[1].trim();
+          const val = repairSpanishBrokenAccents(this._decodeXmlEntities(tM[2].replace(/<[^>]+>/g, ''))).replace(/\s+/g, ' ').trim();
+          if (forKey && val) {
+            if (!metaTrans.has(forKey)) metaTrans.set(forKey, {});
+            metaTrans.get(forKey)[lang] = val;
+          }
+        }
+      }
+
+      const parsed = [];
+      const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+      let pM;
+      while ((pM = pRe.exec(xml)) !== null) {
+        const attrs = pM[1] || '';
+        const beginM = attrs.match(/\bbegin\s*=\s*["']([^"']+)["']/i);
+        const endM = attrs.match(/\bend\s*=\s*["']([^"']+)["']/i);
+        const keyM = attrs.match(/\b(?:itunes:)?key\s*=\s*["']([^"']+)["']/i);
+        const lineKey = keyM ? keyM[1].trim() : '';
+
+        let pStart = beginM ? this._parseTtmlTimestampToSec(beginM[1]) : NaN;
+        let pEnd = endM ? this._parseTtmlTimestampToSec(endM[1]) : NaN;
+        const cleanInner = this._stripBgSpansFromTtml(pM[2] || '');
+
+        const inlineTrans = {};
+        const withoutTrans = cleanInner.replace(/<span\b([^>]*\b(?:ttm:)?role\s*=\s*["']x-translation["'][^>]*)>([\s\S]*?)<\/span>/gi, (_, sAttrs, sBody) => {
+          const lm = sAttrs.match(/(?:xml:)?lang\s*=\s*["']([^"']+)["']/i);
+          const lang = lm ? lm[1].toLowerCase().split('-')[0] : 'trans';
+          const val = repairSpanishBrokenAccents(this._decodeXmlEntities(sBody.replace(/<[^>]+>/g, ''))).replace(/\s+/g, ' ').trim();
+          if (val) inlineTrans[lang] = val;
+          return '';
+        });
+
+        const words = [];
+        const spanRe = /<span\b([^>]*)>([\s\S]*?)<\/span>/gi;
+        let sM;
+        let lastSpanEndIdx = -1;
+        while ((sM = spanRe.exec(withoutTrans)) !== null) {
+          const sAttrs = sM[1] || '';
+          if (/\b(?:ttm:)?role\s*=\s*["']x-(?:bg|roman|translation)["']/i.test(sAttrs)) continue;
+          const sbM = sAttrs.match(/\bbegin\s*=\s*["']([^"']+)["']/i);
+          const seM = sAttrs.match(/\bend\s*=\s*["']([^"']+)["']/i);
+          if (!sbM) continue;
+          const ws = this._parseTtmlTimestampToSec(sbM[1]);
+          const weRaw = seM ? this._parseTtmlTimestampToSec(seM[1]) : NaN;
+          if (!Number.isFinite(ws)) continue;
+
+          // Detectar si había espacio entre la etiqueta </span> anterior y este <span>
+          if (lastSpanEndIdx >= 0 && words.length > 0) {
+            const between = withoutTrans.slice(lastSpanEndIdx, sM.index);
+            if (/\s/.test(between) && !/\s$/.test(words[words.length - 1].text)) {
+              words[words.length - 1].text += ' ';
+            }
+          }
+          lastSpanEndIdx = sM.index + sM[0].length;
+
+          const sTxt = repairSpanishBrokenAccents(this._decodeXmlEntities(sM[2].replace(/<[^>]+>/g, '')));
+          if (!sTxt.trim()) {
+            if (words.length > 0 && !/\s$/.test(words[words.length - 1].text)) {
+              words[words.length - 1].text += ' ';
+            }
+            continue;
+          }
+          words.push({
+            timeSec: +Math.max(0, ws).toFixed(3),
+            endSec: Number.isFinite(weRaw) && weRaw > ws + 0.03 ? +weRaw.toFixed(3) : NaN,
+            text: sTxt
+          });
+        }
+
+        const plainTxt = words.length > 0
+          ? words.map(w => w.text).join('').replace(/\s+/g, ' ').trim()
+          : repairSpanishBrokenAccents(this._decodeXmlEntities(withoutTrans.replace(/<[^>]+>/g, ''))).replace(/\s+/g, ' ').trim();
+
+        if (!Number.isFinite(pStart) && words.length > 0) pStart = words[0].timeSec;
+        if (!Number.isFinite(pStart) || !plainTxt) continue;
+        if (this._isCreditOrMetadataLine(plainTxt, pStart, track)) continue;
+
+        if (!Number.isFinite(pEnd)) {
+          const lastW = words[words.length - 1];
+          pEnd = (lastW && Number.isFinite(lastW.endSec)) ? lastW.endSec : (pStart + 3.2);
+        }
+        pEnd = Math.max(pStart + 0.35, pEnd);
+
+        if (words.length > 0) {
+          words[words.length - 1].text = words[words.length - 1].text.replace(/\s+$/, '');
+          for (let wi = 0; wi < words.length; wi++) {
+            if (!Number.isFinite(words[wi].endSec)) {
+              const nxtW = words[wi + 1];
+              words[wi].endSec = +Math.max(words[wi].timeSec + 0.06, nxtW ? nxtW.timeSec : pEnd).toFixed(3);
+            }
+          }
+        }
+
+        const combinedTrans = { ...(lineKey && metaTrans.get(lineKey) ? metaTrans.get(lineKey) : {}), ...inlineTrans };
+        const entry = {
+          timeSec: +Math.max(0, pStart).toFixed(3),
+          endTimeSec: +pEnd.toFixed(3),
+          text: plainTxt,
+          _rawLrcTimeSec: +Math.max(0, pStart).toFixed(3),
+          _rawLrcEndTimeSec: +pEnd.toFixed(3)
+        };
+        if (words.length >= 1) {
+          entry.words = words;
+          entry.hasNativeWordTiming = words.length >= 2;
+        }
+        if (Object.keys(combinedTrans).length > 0) {
+          entry.translations = combinedTrans;
+        }
+        parsed.push(entry);
+      }
+
+      parsed.sort((a, b) => a.timeSec - b.timeSec);
+      return parsed;
+    }
+
+    parseLyricsPlusJson(payload, options = {}) {
+      const track = options.track || null;
+      if (!payload || typeof payload !== 'object' || !Array.isArray(payload.lyrics)) return [];
+      const parsed = [];
+
+      for (const item of payload.lyrics) {
+        if (!item || typeof item !== 'object') continue;
+        const lineStartMs = Number(item.time);
+        const lineDurMs = Number(item.duration);
+        if (!Number.isFinite(lineStartMs) || lineStartMs < 0) continue;
+
+        const rawSyl = Array.isArray(item.syllabus) && item.syllabus.length > 0
+          ? item.syllabus
+          : (Array.isArray(item.words) && item.words.length > 0 ? item.words : null);
+        const words = [];
+        if (rawSyl) {
+          for (let i = 0; i < rawSyl.length; i++) {
+            const s = rawSyl[i];
+            if (!s || s.isBackground) continue;
+            const st = Number(s.time);
+            const sd = Number(s.duration);
+            let sTxt = repairSpanishBrokenAccents(this._decodeXmlEntities(String(s.text ?? '')));
+            if (!sTxt || !Number.isFinite(st)) continue;
+            if (!sTxt.trim()) {
+              if (words.length > 0 && !/\s$/.test(words[words.length - 1].text)) words[words.length - 1].text += ' ';
+              continue;
+            }
+            const nextS = rawSyl[i + 1];
+            const endMs = (Number.isFinite(sd) && sd > 20)
+              ? (st + sd)
+              : (nextS && Number.isFinite(Number(nextS.time)) && Number(nextS.time) > st ? Number(nextS.time) : (st + 260));
+            if (s.isPart === false && nextS && !/\s$/.test(sTxt) && !/^\s/.test(String(nextS.text || '')) && /[A-Za-zÀ-ÿ0-9]/.test(sTxt.slice(-1))) {
+              sTxt += ' ';
+            }
+            words.push({
+              timeSec: +(Math.max(0, st) / 1000).toFixed(3),
+              endSec: +(Math.max(st + 50, endMs) / 1000).toFixed(3),
+              text: sTxt
+            });
+          }
+        }
+
+        const rawText = repairSpanishBrokenAccents(this._decodeXmlEntities(String(item.text || ''))).replace(/\s+/g, ' ').trim();
+        const fullText = rawText || words.map(w => w.text).join('').replace(/\s+/g, ' ').trim();
+        const startSec = +(lineStartMs / 1000).toFixed(3);
+        if (!fullText || this._isCreditOrMetadataLine(fullText, startSec, track)) continue;
+        if (words.length > 0) words[words.length - 1].text = words[words.length - 1].text.replace(/\s+$/, '');
+        const endSec = +(Math.max(
+          startSec + 0.35,
+          Number.isFinite(lineDurMs) && lineDurMs > 100 ? ((lineStartMs + lineDurMs) / 1000) : (words.length > 0 ? words[words.length - 1].endSec : startSec + 3.0)
+        )).toFixed(3);
+
+        const entry = {
+          timeSec: startSec,
+          endTimeSec: endSec,
+          text: fullText,
+          _rawLrcTimeSec: startSec,
+          _rawLrcEndTimeSec: endSec
+        };
+        if (words.length >= 1) {
+          entry.words = words;
+          entry.hasNativeWordTiming = words.length >= 2;
+        }
+        parsed.push(entry);
+      }
+
+      parsed.sort((a, b) => a.timeSec - b.timeSec);
+      return parsed;
+    }
+
+    normalizeRichLines(rawLines, options = {}) {
+      const track = options.track || null;
+      if (!Array.isArray(rawLines) || rawLines.length === 0) return [];
+      const out = [];
+      for (const raw of rawLines) {
+        if (!raw || typeof raw !== 'object') continue;
+        const startSec = Number(raw.timeSec);
+        const text = repairSpanishBrokenAccents(this._decodeXmlEntities(String(raw.text || ''))).replace(/\s+/g, ' ').trim();
+        if (!Number.isFinite(startSec) || startSec < 0 || !text) continue;
+        if (text.includes('\ufffd') || /[\u0080-\u009f]/.test(text)) continue;
+        if (this._isCreditOrMetadataLine(text, startSec, track)) continue;
+
+        let endSec = Number(raw.endTimeSec);
+        if (!Number.isFinite(endSec) || endSec <= startSec + 0.2) endSec = startSec + 3.2;
+
+        const entry = {
+          timeSec: +startSec.toFixed(3),
+          endTimeSec: +endSec.toFixed(3),
+          text,
+          _rawLrcTimeSec: +startSec.toFixed(3),
+          _rawLrcEndTimeSec: +endSec.toFixed(3)
+        };
+        if (Array.isArray(raw.words) && raw.words.length >= 1) {
+          const cleanWords = [];
+          for (let wi = 0; wi < raw.words.length; wi++) {
+            const w = raw.words[wi];
+            if (!w) continue;
+            const ws = Number(w.timeSec);
+            const wt = repairSpanishBrokenAccents(this._decodeXmlEntities(String(w.text ?? '')));
+            if (!Number.isFinite(ws) || !wt.trim()) continue;
+            const nxt = raw.words[wi + 1];
+            const we = (Number.isFinite(Number(w.endSec)) && Number(w.endSec) > ws + 0.03)
+              ? Number(w.endSec)
+              : (nxt && Number.isFinite(Number(nxt.timeSec)) && Number(nxt.timeSec) > ws + 0.03 ? Number(nxt.timeSec) : endSec);
+            cleanWords.push({
+              timeSec: +Math.max(0, ws).toFixed(3),
+              endSec: +Math.max(ws + 0.06, we).toFixed(3),
+              text: wt
+            });
+          }
+          if (cleanWords.length >= 1) {
+            cleanWords[cleanWords.length - 1].text = cleanWords[cleanWords.length - 1].text.replace(/\s+$/, '');
+            entry.words = cleanWords;
+            entry.hasNativeWordTiming = Boolean(raw.hasNativeWordTiming || cleanWords.length >= 2);
+          }
+        }
+        if (raw.translations && typeof raw.translations === 'object') {
+          entry.translations = { ...raw.translations };
+        }
+        out.push(entry);
+      }
+
+      out.sort((a, b) => a.timeSec - b.timeSec);
+      for (let i = 0; i < out.length; i++) {
+        if (i + 1 < out.length && out[i].endTimeSec > out[i + 1].timeSec - 0.04) {
+          out[i].endTimeSec = +Math.max(out[i].timeSec + 0.35, out[i + 1].timeSec - 0.04).toFixed(3);
+        }
+      }
+      return out;
+    }
+
+    _parseCandidateToLines(item, track = null) {
+      if (!item || typeof item !== 'object') return [];
+      if (Array.isArray(item.richLines) && item.richLines.length >= 3) {
+        const norm = this.normalizeRichLines(item.richLines, { track });
+        if (norm.length >= 3) return norm;
+      }
+      if (typeof item.ttml === 'string' && item.ttml.includes('<p')) {
+        const fromTtml = this.parseTtml(item.ttml, { track });
+        if (fromTtml.length >= 3) return fromTtml;
+      }
+      if (typeof item.yrc === 'string' && /^\[\d+,\d+\]/m.test(item.yrc)) {
+        const fromYrc = this.parseNeteaseYrc(item.yrc, { track });
+        if (fromYrc.length >= 3) return fromYrc;
+      }
+      if (item.lyricsPlusPayload && Array.isArray(item.lyricsPlusPayload.lyrics)) {
+        const fromLp = this.parseLyricsPlusJson(item.lyricsPlusPayload, { track });
+        if (fromLp.length >= 3) return fromLp;
+      }
+      if (typeof item.syncedLyrics === 'string' && item.syncedLyrics.trim()) {
+        const raw = item.syncedLyrics.trim();
+        if (raw.startsWith('<') && raw.includes('<p')) {
+          return this.parseTtml(raw, { track });
+        }
+        if (/^\[\d+,\d+\]/m.test(raw)) {
+          return this.parseNeteaseYrc(raw, { track });
+        }
+        if (raw.includes('[')) {
+          return this.parseLrc(raw, { track });
+        }
+      }
+      return [];
     }
 
     _isNativeChartTextCorrupted(lines) {
@@ -2528,7 +2761,7 @@
           const rawT = repairSpanishBrokenAccents(String(syl.text !== undefined && syl.text !== null ? syl.text : ''));
           let cleanToken = rawT.replace(/~/g, '');
           if (!cleanToken.trim()) continue;
-          // Reparar tokens corruptos comunes de Whisper en charts antiguos
+          // Reparar tokens corruptos comunes en charts antiguos
           cleanToken = cleanToken
             .replace(/\blque\b/gi, 'lo que ')
             .replace(/\bteco\b/gi, 'te co')
@@ -2545,6 +2778,7 @@
             endTimeSec: +Math.max(firstTimeSec + 0.5, lastEndSec).toFixed(2),
             text: finalTxt,
             words: words.length > 1 ? words : undefined,
+            hasNativeWordTiming: words.length > 1,
             elasticOffsetSec: 0
           });
         }
@@ -2640,33 +2874,19 @@
       const rawLines = String(plainText || '')
         .split(/\r?\n/)
         .map(l => repairSpanishBrokenAccents(l.trim()))
-        .filter(l => l && !l.includes('\ufffd') && !/[\u0080-\u009f]/.test(l));
+        .filter(l => l && !l.includes('\ufffd') && !/[\u0080-\u009f]/.test(l) && !this._isCreditOrMetadataLine(l, 0, track));
 
-      if (rawLines.length > 0) {
-        const startOffset = Math.min(12, Math.max(4, totalDurationSec * 0.05));
-        const usableSpan = Math.max(40, totalDurationSec - startOffset - 10);
-        const step = usableSpan / Math.max(1, rawLines.length);
-        return rawLines.map((text, idx) => ({
-          timeSec: +(startOffset + idx * step).toFixed(2),
-          endTimeSec: +(startOffset + (idx + 1) * step - 0.1).toFixed(2),
+      if (rawLines.length >= 2) {
+        return rawLines.map((text) => ({
+          timeSec: null,
+          endTimeSec: null,
           text,
+          _isPlainOnly: true,
           _isUnalignedPlainLyrics: true
         }));
       }
 
-      const title = repairSpanishBrokenAccents(track?.title || 'Canción');
-      const artist = repairSpanishBrokenAccents(track?.artist || 'Artista');
-      const chorusSec = Math.round(Math.max(30, Math.min(62, totalDurationSec * 0.28)));
-      return [
-        { timeSec: 0, endTimeSec: 8, text: `${title} — ${artist}`, _isFallbackPlaceholder: true },
-        { timeSec: 8, endTimeSec: Math.max(15, Math.round(chorusSec * 0.55)), text: 'Introducción instrumental · Siente el pulso del piano', _isFallbackPlaceholder: true },
-        { timeSec: Math.max(16, Math.round(chorusSec * 0.55)), endTimeSec: chorusSec, text: 'Desarrollo melódico · Preparando entrada principal', _isFallbackPlaceholder: true },
-        { timeSec: chorusSec, endTimeSec: chorusSec + 18, text: `Sección Principal — ${title}`, _isFallbackPlaceholder: true },
-        { timeSec: chorusSec + 18, endTimeSec: Math.round(totalDurationSec * 0.58), text: 'Sección rítmica central · Mantén la cadencia', _isFallbackPlaceholder: true },
-        { timeSec: Math.round(totalDurationSec * 0.58), endTimeSec: Math.round(totalDurationSec * 0.72), text: 'Puente armónico · Variación de intensidad', _isFallbackPlaceholder: true },
-        { timeSec: Math.round(totalDurationSec * 0.72), endTimeSec: Math.round(totalDurationSec * 0.88), text: `Clímax Final — ${title}`, _isFallbackPlaceholder: true },
-        { timeSec: Math.round(totalDurationSec * 0.88), endTimeSec: totalDurationSec, text: 'Coda final y resolución', _isFallbackPlaceholder: true }
-      ];
+      return [];
     }
 
     _extractVocalPhrasesFromLines(parsedLines, maxPhrases = 80) {
@@ -2696,7 +2916,7 @@
       return phrases;
     }
 
-    _scoreCandidateItem(item, parsed, targetDurationSec = 195, track = null) {
+    _scoreCandidateItem(item, parsed, targetDurationSec = 0, track = null, timingType = 'line') {
       if (!parsed || parsed.length < 3) return { score: -999, titleMatched: false, artistMatched: false };
 
       const repTitle = repairSpanishBrokenAccents(track?.title || '');
@@ -2799,23 +3019,40 @@
         score -= 160;
       }
       const liveBanterRe = /\b(con nosotros familia|palmas arriba|todo el mundo cantando|en vivo desde|estadio river|muchas gracias buenas noches|como dice|fuerte el aplauso)\b/i;
-      if (liveBanterRe.test(item.syncedLyrics) && !badVersionRe.test(rawTrackTitleLower)) {
+      const sampleText = String(item.syncedLyrics || '') || parsed.slice(0, 12).map(l => l.text).join(' ');
+      if (liveBanterRe.test(sampleText) && !badVersionRe.test(rawTrackTitleLower)) {
+        score -= 140;
+      }
+      if (item.isCaptionFallback) {
         score -= 140;
       }
 
       const hasRealDur = Number.isFinite(targetDurationSec) && targetDurationSec > 38;
-      const itemDur = Number(item.duration) || Number(parsed._lrcLengthSec) || (parsed[parsed.length - 1].timeSec + 8);
+      const lastLineSec = Number(parsed[parsed.length - 1]?.timeSec) || 0;
+      const itemDur = Number(item.duration) || Number(parsed._lrcLengthSec) || (lastLineSec + 8);
+      let severeDurMismatch = false;
       if (hasRealDur && Number.isFinite(itemDur) && itemDur > 38) {
         const durDiff = Math.abs(itemDur - targetDurationSec);
-        if (durDiff <= 1.5) score += 140;
-        else if (durDiff <= 3.0) score += 105;
+        if (durDiff <= 1.5) score += 150;
+        else if (durDiff <= 3.0) score += 110;
         else if (durDiff <= 6.0) score += 55;
-        else if (durDiff <= 12.0) score += 10;
-        else if (durDiff > 15.0) score -= Math.min(220, Math.round(durDiff * 8));
+        else if (durDiff <= 12.0) score += 5;
+        else if (durDiff > 15.0) {
+          score -= Math.min(260, Math.round(durDiff * 9));
+          severeDurMismatch = true;
+        }
+        if (lastLineSec > targetDurationSec + 10) {
+          score -= 120;
+          severeDurMismatch = true;
+        }
       }
 
       if (parsed.length >= 15) score += 6;
-      if (parsed.some(p => Array.isArray(p.words) && p.words.length > 1)) score += 10;
+      if (!severeDurMismatch && !item.isCaptionFallback) {
+        if (timingType === 'syllable') score += 48;
+        else if (timingType === 'word') score += 34;
+        else if (parsed.some(p => p.hasNativeWordTiming && Array.isArray(p.words) && p.words.length > 1)) score += 28;
+      }
 
       return { score, titleMatched, artistMatched };
     }
@@ -3604,12 +3841,10 @@
 
       // =========================================================================
       // GUARDIA ESTRICTA ANTI-ALUCINACIÓN (1-2 GDL RÍGIDOS, CERO SOBREAJUSTE CIEGO)
-      // Una envolvente energética sin reconocimiento de palabras NO debe deformar
-      // bloques/líneas libremente (en canciones pop/densa/instrumental sobreajusta
-      // ruido y destroza letras buenas). Aquí solo se aprueba bloqueo instantáneo
-      // cuando existe un pico global inequívoco y unimodal; en canciones densas o
-      // con cortes/saltos no lineales entre estrofas, se entrega la letra limpia al
-      // alineador progresivo por palabras reales (Whisper multi-ventana por tramos).
+      // Una envolvente energética sin reconocimiento de texto NO debe deformar
+      // bloques/líneas libremente. Aquí solo se aprueba ajuste rígido cuando
+      // existe un pico global inequívoco y unimodal consistente en toda la pista;
+      // de lo contrario se respeta la sincronización original intacta.
       // =========================================================================
       const getSecondPeakScore = (targetShift) => {
         let secondBest = -1;
@@ -3626,10 +3861,8 @@
       const effectiveMargin = secondPeakBest > -1 ? Math.max(0, bestScore - secondPeakBest) : margin;
       const isBimodalSplit = secondPeakBest > 0.14 && secondPeakBest >= bestScore * 0.78;
 
-      // Comprobación de consistencia estructural (primer 40% vs último 40%):
-      // Si un corte o solo añadido a mitad de canción hace que el principio y el final tengan desfases
-      // distintos (|shFirst - shLast| >= 1.8s y ganancia >= 0.08 sobre el ajuste rígido global),
-      // rechazar el bloqueo rígido para que Whisper multi-ventana lo alinee por tramos.
+      // Comprobación de consistencia estructural entre tercios:
+      // Si el principio y el final divergen significativamente, evitar alterar el LRC original.
       let hasHalfSplitMismatch = false;
       if (parsedLines.length >= 8 && bestScore >= 0.25 && !isBimodalSplit) {
         const evalSliceAtShift = (tplH, fStart, fEnd, shSec) => {
@@ -3776,16 +4009,33 @@
           _rawLrcTimeSec: rawT,
           _rawLrcEndTimeSec: rawEnd
         };
+        if (origLine.hasNativeWordTiming) out.hasNativeWordTiming = true;
+        if (origLine.translations && typeof origLine.translations === 'object') {
+          out.translations = { ...origLine.translations };
+        }
+        if (origLine.translatedText) out.translatedText = origLine.translatedText;
         if (Array.isArray(origLine.words)) {
           const origSpan = Math.max(0.25, origEnd - origT);
           const newSpan = Math.max(0.25, newEnd - newT);
           const spanRatio = Math.max(0.65, Math.min(1.45, newSpan / origSpan));
-          out.words = origLine.words.map(w => ({
-            timeSec: isVerifiedLock
-              ? Math.max(0, +(newT + (Number(w.timeSec || origT) - origT) * spanRatio).toFixed(3))
-              : Number(w.timeSec || origT),
-            text: w.text
-          }));
+          out.words = origLine.words.map((w, wi) => {
+            const wStart = Number(w.timeSec ?? origT);
+            const nextW = origLine.words[wi + 1];
+            const wEnd = Number.isFinite(Number(w.endSec))
+              ? Number(w.endSec)
+              : (nextW && Number.isFinite(Number(nextW.timeSec)) ? Number(nextW.timeSec) : origEnd);
+            const mappedStart = isVerifiedLock
+              ? Math.max(0, +(newT + (wStart - origT) * spanRatio).toFixed(3))
+              : +wStart.toFixed(3);
+            const mappedEnd = isVerifiedLock
+              ? Math.max(mappedStart + 0.06, +(newT + (wEnd - origT) * spanRatio).toFixed(3))
+              : +Math.max(mappedStart + 0.06, wEnd).toFixed(3);
+            return {
+              timeSec: mappedStart,
+              endSec: mappedEnd,
+              text: w.text
+            };
+          });
         }
         return out;
       });
@@ -3944,25 +4194,23 @@
 
     _pickBestCandidateLines(candidates, targetDurationSec = 0, track = null, dspEnvelope = null) {
       const hasRealDur = Number.isFinite(targetDurationSec) && targetDurationSec > 38;
-      if (!hasRealDur) targetDurationSec = 195;
+      const effTargetDur = hasRealDur ? targetDurationSec : 0;
+      const key = track ? this._makeKey(track) : '';
+
       if (!Array.isArray(candidates) || candidates.length === 0) {
-        return this.buildFallbackSyncedLines('', targetDurationSec, track);
+        if (key) {
+          this.metaCache.set(key, { timingType: 'none', provider: '', attribution: null, isPlain: false, isDspAligned: false });
+        }
+        return [];
       }
 
-      const key = track ? this._makeKey(track) : '';
-      const verifiedCand = candidates.find(item => item && (item.isWhisperVerified || item._isWhisperAligned) && item.syncedLyrics && String(item.syncedLyrics).includes('['));
-      if (verifiedCand) {
-        const parsedVerified = this.parseLrc(verifiedCand.syncedLyrics, { track });
-        if (parsedVerified.length >= 2) {
-          return parsedVerified.map(l => ({ ...l, _isWhisperAligned: true, elasticOffsetSec: 0 }));
-        }
-      }
       const scoredPool = [];
       for (const item of candidates) {
-        if (!item || !item.syncedLyrics || !String(item.syncedLyrics).includes('[')) continue;
-        const parsed = this.parseLrc(item.syncedLyrics, { track });
-        if (parsed.length < 3) continue;
-        const meta = this._scoreCandidateItem(item, parsed, targetDurationSec, track);
+        if (!item) continue;
+        const parsed = this._parseCandidateToLines(item, track);
+        if (!Array.isArray(parsed) || parsed.length < 3) continue;
+        const timingType = this._detectLinesTimingType(parsed, item.timingType);
+        const meta = this._scoreCandidateItem(item, parsed, effTargetDur, track, timingType);
         if (meta.score <= -500) continue;
         const firstVocalLine = parsed.find(l => l.text && !/^[\(\[♪♫]/.test(l.text.trim())) || parsed[0];
         const firstLineTimeSec = firstVocalLine ? firstVocalLine.timeSec : parsed[0].timeSec;
@@ -3970,38 +4218,61 @@
         scoredPool.push({
           item,
           parsed,
+          timingType,
           itemDur,
           firstLineTimeSec,
           titleMatched: meta.titleMatched,
           artistMatched: meta.artistMatched,
           textScore: meta.score,
-          isBuiltInCustom: Boolean(item._isBuiltInCustom)
+          isBuiltInCustom: Boolean(item._isBuiltInCustom),
+          isCaptionFallback: Boolean(item.isCaptionFallback)
         });
       }
 
       if (scoredPool.length === 0) {
-        const withPlain = candidates.find(item => item && item.plainLyrics);
+        const withPlain = candidates.find(item => item && item.plainLyrics && String(item.plainLyrics).trim().length >= 20);
         if (withPlain && withPlain.plainLyrics) {
-          return this.buildFallbackSyncedLines(withPlain.plainLyrics, targetDurationSec, track);
+          const plainLines = this.buildFallbackSyncedLines(withPlain.plainLyrics, effTargetDur || 195, track);
+          if (key) {
+            this.metaCache.set(key, {
+              timingType: plainLines.length > 0 ? 'plain' : 'none',
+              provider: String(withPlain.provider || 'plain'),
+              attribution: withPlain.attribution || null,
+              isPlain: plainLines.length > 0,
+              isDspAligned: false
+            });
+          }
+          return plainLines;
         }
-        return this.buildFallbackSyncedLines('', targetDurationSec, track);
+        if (key) {
+          this.metaCache.set(key, { timingType: 'none', provider: '', attribution: null, isPlain: false, isDspAligned: false });
+        }
+        return [];
       }
 
-      const bothMatched = scoredPool.filter(c => c.titleMatched && c.artistMatched && c.textScore >= 40);
-      const pool = bothMatched.length > 0 ? bothMatched : scoredPool;
-      pool.sort((a, b) => (b.textScore + Math.min(18, b.parsed.length * 0.35)) - (a.textScore + Math.min(18, a.parsed.length * 0.35)));
+      // Evitar que subtítulos automáticos de YouTube ganen si existe cualquier letra real sincronizada
+      const nonCaptionPool = scoredPool.filter(c => !c.isCaptionFallback);
+      const basePool = nonCaptionPool.length > 0 ? nonCaptionPool : scoredPool;
+      const bothMatched = basePool.filter(c => c.titleMatched && c.artistMatched && c.textScore >= 40);
+      const pool = bothMatched.length > 0 ? bothMatched : basePool;
+
+      const rankOf = (c) => c.textScore + Math.min(18, c.parsed.length * 0.35);
+      pool.sort((a, b) => rankOf(b) - rankOf(a));
 
       let outLines = null;
       let chosenBest = pool[0];
       let chosenDur = pool[0].itemDur;
+      let usedDspLock = false;
+      let dspShiftSec = 0;
 
       if (dspEnvelope) {
         let champion = null;
-        for (const cand of pool.slice(0, 6)) {
+        for (const cand of pool.slice(0, 8)) {
           const aligned = this._computeDspAlignment(cand.parsed, cand.itemDur, dspEnvelope);
           if (!aligned.isVerifiedLock) continue;
           const marginBonus = Math.min(0.15, Math.max(0, Number(aligned.margin) || 0)) * 120;
-          const combinedQuality = (cand.textScore * 0.45) + (aligned.score * 140) + 24 + marginBonus;
+          const granBonus = cand.timingType === 'syllable' ? 32 : (cand.timingType === 'word' ? 22 : 0);
+          const combinedQuality = (cand.textScore * 0.45) + (aligned.score * 140) + 24 + marginBonus + granBonus;
           if (!champion || combinedQuality > champion.combinedQuality) {
             champion = { ...aligned, cand, combinedQuality };
           }
@@ -4012,36 +4283,48 @@
           const vadMargin = Number(champion.margin) || 0;
           outLines = champion.lines.map(l => ({
             ...l,
+            words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined,
             _vocalVadVerified: true,
             _vocalVadShiftSec: vadShift,
             _vocalVadScore: vadScore,
-            _vocalVadMargin: vadMargin,
-            _vocalVadElastic: false,
-            _vocalVadSpreadSec: 0
+            _vocalVadMargin: vadMargin
           }));
           chosenBest = champion.cand;
           chosenDur = dspEnvelope.actualDur || champion.cand.itemDur;
+          usedDspLock = true;
+          dspShiftSec = vadShift;
         }
       }
 
       if (!outLines) {
-        let bestCluster = [];
-        let bestClusterScore = -999999;
-        for (const cand of pool) {
-          const cluster = pool.filter(o => Math.abs(o.firstLineTimeSec - cand.firstLineTimeSec) <= 1.5 && Math.abs(o.itemDur - cand.itemDur) <= 4.0);
-          const avgMetaScore = cluster.reduce((acc, x) => acc + x.textScore, 0) / cluster.length;
-          const clusterRank = (cluster.length * 36) + avgMetaScore + Math.min(20, cand.parsed.length * 0.4);
-          if (clusterRank > bestClusterScore) {
-            bestClusterScore = clusterRank;
-            bestCluster = cluster;
+        // Si ya conocemos la duración real del audio, respetar la prioridad directa por duración exacta + granularidad
+        if (hasRealDur) {
+          chosenBest = pool[0];
+          chosenDur = chosenBest.itemDur;
+        } else {
+          let bestCluster = [];
+          let bestClusterScore = -999999;
+          for (const cand of pool) {
+            const cluster = pool.filter(o => Math.abs(o.firstLineTimeSec - cand.firstLineTimeSec) <= 1.5 && Math.abs(o.itemDur - cand.itemDur) <= 4.0);
+            const avgMetaScore = cluster.reduce((acc, x) => acc + x.textScore, 0) / cluster.length;
+            const clusterHasRich = cluster.some(x => x.timingType === 'syllable' || x.timingType === 'word');
+            const clusterRank = (cluster.length * 32) + avgMetaScore + (clusterHasRich ? 28 : 0) + Math.min(20, cand.parsed.length * 0.4);
+            if (clusterRank > bestClusterScore) {
+              bestClusterScore = clusterRank;
+              bestCluster = cluster;
+            }
           }
+          const chosenPool = bestCluster.length > 0 ? bestCluster : pool;
+          chosenPool.sort((a, b) => rankOf(b) - rankOf(a));
+          chosenBest = chosenPool[0];
+          const durs = chosenPool.map(c => c.itemDur).filter(d => Number.isFinite(d) && d > 40).sort((a, b) => a - b);
+          chosenDur = durs.length > 0 ? durs[Math.floor(durs.length / 2)] : chosenBest.itemDur;
         }
-        const chosenPool = bestCluster.length > 0 ? bestCluster : pool;
-        chosenPool.sort((a, b) => (b.textScore + Math.min(18, b.parsed.length * 0.35)) - (a.textScore + Math.min(18, a.parsed.length * 0.35)));
-        chosenBest = chosenPool[0];
-        const durs = chosenPool.map(c => c.itemDur).filter(d => Number.isFinite(d) && d > 40).sort((a, b) => a - b);
-        chosenDur = durs.length > 0 ? durs[Math.floor(durs.length / 2)] : chosenBest.itemDur;
-        outLines = chosenBest.parsed.map(l => ({ ...l, elasticOffsetSec: 0 }));
+        outLines = chosenBest.parsed.map(l => ({
+          ...l,
+          elasticOffsetSec: 0,
+          words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined
+        }));
       }
 
       if (key && Array.isArray(outLines) && outLines.length >= 3) {
@@ -4054,6 +4337,15 @@
         });
         this.knownLeadingSilenceMap.set(key, 0);
         if (this.currentTrackKey === key) this.autoLeadingSilenceSec = 0;
+
+        this.metaCache.set(key, {
+          timingType: chosenBest.timingType || 'line',
+          provider: String(chosenBest.item?.provider || 'lrclib'),
+          attribution: chosenBest.item?.attribution || null,
+          isPlain: false,
+          isDspAligned: usedDspLock,
+          dspShiftSec
+        });
       }
 
       if (Array.isArray(outLines) && outLines.length >= 2) {
@@ -4393,9 +4685,46 @@
 
       for (let i = 0; i < linesArr.length; i++) {
         const line = linesArr[i];
-        if (!line || line.isIntroCard || line.isMetadata || line.isCue) continue;
+        if (!line || line.isIntroCard || line.isMetadata || line.isCue || line._isPlainOnly || line._isUnalignedPlainLyrics) continue;
         const cleanText = repairSpanishBrokenAccents(String(line.text || '').trim());
         if (!cleanText) continue;
+
+        // Respetar siempre los tiempos nativos palabra/sílaba (TTML, YRC, Enhanced LRC, LyricsPlus)
+        if (line.hasNativeWordTiming && Array.isArray(line.words) && line.words.length >= 2) {
+          const lineStart = Number(line.timeSec) || 0;
+          const nextL = (i + 1 < linesArr.length) ? linesArr[i + 1] : null;
+          const maxLineEnd = nextL && Number.isFinite(Number(nextL.timeSec))
+            ? Math.max(lineStart + 0.4, Number(nextL.timeSec) - 0.03)
+            : (Number.isFinite(Number(line.endTimeSec)) ? Number(line.endTimeSec) : (lineStart + 4.5));
+          const nativeAcoustic = [];
+          for (let wi = 0; wi < line.words.length; wi++) {
+            const w = line.words[wi];
+            const ws = Number.isFinite(Number(w.timeSec)) ? Math.max(0, Number(w.timeSec)) : lineStart;
+            const nextW = line.words[wi + 1];
+            const rawWe = Number.isFinite(Number(w.endSec)) && Number(w.endSec) > ws + 0.04
+              ? Number(w.endSec)
+              : (nextW && Number.isFinite(Number(nextW.timeSec)) && Number(nextW.timeSec) > ws + 0.04
+                  ? Number(nextW.timeSec)
+                  : Math.min(maxLineEnd, ws + 0.42));
+            const we = Math.max(ws + 0.06, rawWe);
+            w.timeSec = +ws.toFixed(3);
+            w.endSec = +we.toFixed(3);
+            nativeAcoustic.push({
+              time: Math.round(ws * 1000),
+              dur: Math.max(80, Math.round((we - ws) * 1000)),
+              text: String(w.text ?? '')
+            });
+          }
+          line.vocalStartMs = nativeAcoustic[0].time;
+          const lastNat = nativeAcoustic[nativeAcoustic.length - 1];
+          line.vocalEndMs = lastNat.time + lastNat.dur;
+          line.acousticSyllables = nativeAcoustic;
+          line._hasAcousticGeneratedWords = false;
+          if (!Number.isFinite(Number(line.endTimeSec)) || Number(line.endTimeSec) < line.vocalEndMs / 1000) {
+            line.endTimeSec = +(line.vocalEndMs / 1000).toFixed(2);
+          }
+          continue;
+        }
 
         const liveTimeSec = Number.isFinite(Number(line.timeSec))
           ? Number(line.timeSec)
@@ -4608,9 +4937,8 @@
         line.vocalEndMs = Math.min(maxAllowedEndMs, Math.max(finalTimesMs[K - 1] + 200, vocalEndMs));
         line.acousticSyllables = acousticSyllables;
 
-        // Poblar line.words en TODAS las canciones para que tanto el Modo Karaoke como SingStar
-        // iluminen sílaba por sílaba con sincronización acústica real
-        if (!Array.isArray(line.words) || line.words.length < 2 || line._hasAcousticGeneratedWords) {
+        // Poblar line.words en líneas LRC sin tiempos palabra/sílaba nativos para iluminar sílaba a sílaba
+        if (!line.hasNativeWordTiming && (!Array.isArray(line.words) || line.words.length < 2 || line._hasAcousticGeneratedWords)) {
           line.words = syncedWords;
           line._hasAcousticGeneratedWords = true;
         }
@@ -4644,7 +4972,7 @@
         decodeProfileTask
       ]);
 
-      if (!Array.isArray(calibratedLines) || calibratedLines.length === 0) return [];
+      if (!Array.isArray(calibratedLines) || calibratedLines.length === 0 || calibratedLines[0]._isPlainOnly) return [];
       const finalLines = calibratedLines.map(l => ({
         ...l,
         elasticOffsetSec: 0,
@@ -4755,172 +5083,35 @@
       return reconstructedLines;
     }
 
-    _findBuiltInCustomSyncedLyrics(track, trackVid = '', actualDurSec = 0) {
+    _extractTrackVideoId(track) {
+      if (!track || track._isPlaceholderVid) return '';
+      const rawVid = String(track.videoId || '').replace(/^magic_yt_|^yt_/, '').trim();
+      if (/^[A-Za-z0-9_-]{11}$/.test(rawVid)) return rawVid;
+      const rawId = String(track.id || '').replace(/^magic_yt_|^yt_/, '').trim();
+      if (/^[A-Za-z0-9_-]{11}$/.test(rawId)) return rawId;
+      const mThumb = String(track.thumbnail || track.cover_url || '').match(/(?:\/vi\/|\/vi_webp\/)([A-Za-z0-9_-]{11})(?:\/|$)/);
+      return (mThumb && mThumb[1]) ? mThumb[1] : '';
+    }
+
+    _findBuiltInCustomSyncedLyrics(track, trackVid = '') {
       if (!track && !trackVid) return null;
       const vid = String(trackVid || '').trim();
       const rawT = repairSpanishBrokenAccents(String(track?.title || '')).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
       const rawA = repairSpanishBrokenAccents(String(track?.artist || '')).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
       const combined = `${rawA}${rawT}`;
-      const durNum = Number(actualDurSec) || 0;
 
-      // 1) Prioridad máxima: alineación verificada por palabras reales (v4 con chequeo de duración)
-      try {
-        const rawStoreV4 = localStorage.getItem('beatstar_sync_aligned_v4');
-        if (rawStoreV4) {
-          const map = JSON.parse(rawStoreV4);
-          const k = this._makeKey(track);
-          const hit = (vid && map[`vid:${vid}`]) || (k && map[k]) || (rawT && rawT.length >= 5 && map[`title:${rawT}`]);
-          if (hit && hit.syncedLyrics && String(hit.syncedLyrics).includes('[')) {
-            const hitDur = Number(hit.audioDurSec || hit.duration || 0);
-            const durCompatible = !(durNum >= 35 && hitDur >= 35 && Math.abs(hitDur - durNum) > 3.5);
-            if (durCompatible) {
-              return {
-                ...hit,
-                _isBuiltInCustom: true,
-                _isWhisperTranscribed: true,
-                _isWhisperAligned: true,
-                isWhisperVerified: true
-              };
-            }
-          }
-        }
-      } catch (_) {}
-
-      // 2) Base de letras curadas integradas (no marcadas como isWhisperVerified para permitir re-anclaje si cambia el videoclip)
       for (const entry of CLIENT_CUSTOM_SYNCED_LYRICS_DB) {
         if (vid && (entry.videoId === vid || (Array.isArray(entry.videoIds) && entry.videoIds.includes(vid)))) {
-          return { ...entry, _isBuiltInCustom: true, isWhisperVerified: false };
+          return { ...entry, _isBuiltInCustom: true, provider: 'custom_curated' };
         }
         if (rawT && entry.keys.some(k => rawT === k || combined === k || combined.includes(k) || (rawT.length >= 12 && rawT.includes(k)))) {
-          return { ...entry, _isBuiltInCustom: true, isWhisperVerified: false };
+          return { ...entry, _isBuiltInCustom: true, provider: 'custom_curated' };
         }
       }
       return null;
     }
 
-    removeWhisperAlignedCacheEntry(track) {
-      if (!track) return;
-      const key = this._makeKey(track);
-      const rawVid = String(track.videoId || track.id || '').replace(/^magic_yt_|^yt_/, '').trim();
-      const vid = /^[A-Za-z0-9_-]{11}$/.test(rawVid) ? rawVid : '';
-      const rawT = repairSpanishBrokenAccents(String(track?.title || '')).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
-      this.whisperAlignedMeta.delete(key);
-      this._manualOffsetAfterAiKeys.delete(key);
-      this._aiSyncStatusMap.delete(key);
-      this._whisperLaunchGuard.delete(key);
-      try {
-        const rawStore = localStorage.getItem('beatstar_sync_aligned_v4');
-        if (rawStore) {
-          const map = JSON.parse(rawStore);
-          if (key) delete map[key];
-          if (vid) delete map[`vid:${vid}`];
-          if (rawT && rawT.length >= 5) delete map[`title:${rawT}`];
-          localStorage.setItem('beatstar_sync_aligned_v4', JSON.stringify(map));
-        }
-      } catch (_) {}
-    }
-
-    saveTranscribedLyricsToPersistentStore(track, lines, durationSec = 195, options = {}) {
-      if (!track || !Array.isArray(lines) || lines.length < 2) return null;
-      const validLines = lines.filter(l => l && !l._isFallbackPlaceholder && !l._isAcousticVocalIsland && !l._isUnalignedPlainLyrics && String(l.text || '').trim().length >= 2);
-      if (validLines.length < 2) return null;
-
-      const fmtTag = (secVal) => {
-        const t = Math.max(0, Number(secVal) || 0);
-        const mm = String(Math.floor(t / 60)).padStart(2, '0');
-        const ss = (t % 60).toFixed(2).padStart(5, '0');
-        return `${mm}:${ss}`;
-      };
-
-      const lrcStr = validLines.map(l => {
-        const lineTag = `[${fmtTag(l.timeSec)}]`;
-        const sylList = Array.isArray(l.singstarSyllables) && l.singstarSyllables.length >= 1
-          ? l.singstarSyllables
-          : (Array.isArray(l.words) && l.words.length >= 1 ? l.words : null);
-        if (sylList) {
-          const enhanced = sylList.map(s => {
-            const st = Number.isFinite(Number(s.startSec)) ? Number(s.startSec) : Number(s.timeSec);
-            const txt = String(s.displayText ?? s.text ?? '');
-            if (!txt.trim()) return '';
-            return `<${fmtTag(st)}>${txt}`;
-          }).filter(Boolean).join('');
-          if (enhanced.trim().length >= 1) {
-            return `${lineTag} ${enhanced}`;
-          }
-        }
-        return `${lineTag} ${String(l.text || '').trim()}`;
-      }).join('\n');
-
-      const key = this._makeKey(track);
-      const rawVid = String(track.videoId || track.id || '').replace(/^magic_yt_|^yt_/, '').trim();
-      const vid = /^[A-Za-z0-9_-]{11}$/.test(rawVid) ? rawVid : '';
-      const rawT = repairSpanishBrokenAccents(String(track?.title || '')).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
-      const cleanDur = +(Number(durationSec) || 195).toFixed(2);
-
-      const entry = {
-        videoId: vid,
-        trackName: track.title || 'Canción',
-        artistName: track.artist || 'Artista',
-        duration: Math.round(cleanDur),
-        audioDurSec: cleanDur,
-        shiftSec: Number.isFinite(Number(options?.shiftSec)) ? +Number(options.shiftSec).toFixed(2) : 0,
-        slope: Number.isFinite(Number(options?.slope)) ? +Number(options.slope).toFixed(4) : 1.0,
-        isPiecewise: Boolean(options?.isPiecewise),
-        spreadSec: Number(options?.spreadSec) || 0,
-        matchedWords: Number(options?.matchedWords) || 0,
-        anchoredLines: Number(options?.anchoredLines) || 0,
-        syncedLyrics: lrcStr,
-        updatedAt: Date.now(),
-        _isBuiltInCustom: true,
-        _isWhisperTranscribed: true,
-        _isWhisperAligned: true,
-        isWhisperVerified: true
-      };
-
-      // Persistir solo cuando el barrido multi-ventana terminó con anclaje sólido (nunca guardar un bloqueo parcial)
-      const isCompleteSave = Boolean(options?.isComplete ?? true);
-      const hasStrongEvidence = (entry.anchoredLines >= 3 && entry.matchedWords >= 6) || Boolean(options?.forcePersist);
-      if (isCompleteSave && hasStrongEvidence) {
-        try {
-          const rawStore = localStorage.getItem('beatstar_sync_aligned_v4');
-          const map = rawStore ? JSON.parse(rawStore) : {};
-          if (key) map[key] = entry;
-          if (vid) map[`vid:${vid}`] = entry;
-          if (rawT && rawT.length >= 5) map[`title:${rawT}`] = entry;
-          const keys = Object.keys(map);
-          if (keys.length > 72) {
-            keys.sort((a, b) => (Number(map[b]?.updatedAt) || 0) - (Number(map[a]?.updatedAt) || 0));
-            for (const dropK of keys.slice(60)) {
-              delete map[dropK];
-            }
-          }
-          localStorage.setItem('beatstar_sync_aligned_v4', JSON.stringify(map));
-        } catch (_) {}
-      }
-
-      const parsed = this.parseLrc(lrcStr, { track });
-      if (parsed.length >= 2) {
-        const st = this._getOrInitTrackState(track);
-        st.isFallbackOnly = false;
-        st.candidates = [entry];
-        this.candidatesCache.set(key, [entry]);
-        if (!options?.skipApplyCache) {
-          this.applyWhisperVerifiedLines(track, key, parsed, {
-            audioDurSec: cleanDur,
-            shiftSec: entry.shiftSec,
-            slope: entry.slope,
-            isPiecewise: entry.isPiecewise,
-            spreadSec: entry.spreadSec,
-            matchedWords: entry.matchedWords,
-            anchoredLines: entry.anchoredLines,
-            isComplete: Boolean(options?.isComplete ?? true)
-          });
-        }
-      }
-      return entry;
-    }
-
-    async _fetchCandidatesMultiProvider(track, totalDurationSec = 195, vidQueryParam = '') {
+    _prepareSearchFields(track) {
       let rawTitleForSearch = repairSpanishBrokenAccents(String(track?.title || ''));
       let rawArtistForSearch = repairSpanishBrokenAccents(String(track?.artist || '')).replace(/\s*-\s*topic$/i, '').replace(/vevo$/i, '').trim();
       if (rawTitleForSearch.includes(' - ')) {
@@ -4938,59 +5129,105 @@
           rawTitleForSearch = right;
         }
       }
-      const cleanTitle = this._cleanSearchTerm(rawTitleForSearch);
-      const primaryArtist = this._extractPrimaryArtist(rawArtistForSearch);
-      const fullArtist = this._cleanSearchTerm(rawArtistForSearch);
-      const isSoundtrackArtist = this._isSoundtrackOrGenericArtist(rawArtistForSearch);
+      return {
+        rawTitleForSearch,
+        rawArtistForSearch,
+        cleanTitle: this._cleanSearchTerm(rawTitleForSearch),
+        primaryArtist: this._extractPrimaryArtist(rawArtistForSearch),
+        fullArtist: this._cleanSearchTerm(rawArtistForSearch),
+        isSoundtrackArtist: this._isSoundtrackOrGenericArtist(rawArtistForSearch)
+      };
+    }
+
+    _dedupeCandidatesList(list) {
+      const out = [];
+      const seenSig = new Set();
+      for (const item of (Array.isArray(list) ? list : [])) {
+        if (!item) continue;
+        const hasRich = Array.isArray(item.richLines) && item.richLines.length >= 3;
+        const s = String(item.syncedLyrics || item.ttml || item.yrc || '').trim();
+        const p = String(item.plainLyrics || '').trim();
+        if (!hasRich && !s && !p) continue;
+        const tType = String(item.timingType || (hasRich ? 'rich' : (s ? 'lrc' : 'plain')));
+        const prov = String(item.provider || '').toLowerCase();
+        const firstText = hasRich ? String(item.richLines[0]?.text || '').slice(0, 32) : s.slice(0, 64);
+        const lenTok = hasRich ? item.richLines.length : (s.length || p.length);
+        const sig = `${tType}|${prov}|${Math.round(Number(item.duration) || 0)}|${firstText}|${lenTok}`;
+        if (seenSig.has(sig)) continue;
+        seenSig.add(sig);
+        out.push(item);
+      }
+      return out;
+    }
+
+    async _fetchCandidatesMultiProvider(track, totalDurationSec = 195, vidQueryParam = '') {
+      const f = this._prepareSearchFields(track);
       const baseUrl = typeof window.getApiBaseUrl === 'function' ? window.getApiBaseUrl() : '';
       const durParam = (Number.isFinite(totalDurationSec) && totalDurationSec > 35) ? Math.round(totalDurationSec) : 0;
 
-      const urlsToTry = [];
-      if (!isSoundtrackArtist && primaryArtist && cleanTitle) {
-        urlsToTry.push(
-          `https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(primaryArtist)}`
-        );
-      }
-      if (cleanTitle || primaryArtist) {
-        urlsToTry.push(
-          `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${primaryArtist}`.trim())}`
-        );
-      }
-      if (cleanTitle) {
-        urlsToTry.push(
-          `https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}`
-        );
-      }
-      if (durParam > 35 && cleanTitle && primaryArtist && !isSoundtrackArtist) {
-        urlsToTry.push(
-          `https://lrclib.net/api/get?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(primaryArtist)}&duration=${durParam}`
-        );
-      }
-      if (fullArtist && fullArtist.toLowerCase() !== primaryArtist.toLowerCase() && !isSoundtrackArtist) {
-        urlsToTry.push(
-          `https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(fullArtist)}`,
-          `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanTitle} ${fullArtist}`.trim())}`
-        );
-      }
+      const jobs = [];
+      const addJob = (url, timeoutMs) => {
+        if (url && !jobs.some(j => j.url === url)) {
+          jobs.push({ url, timeoutMs });
+        }
+      };
+
+      // 1) Servidor multi-proveedor (Unison TTML/LRC, BetterLyrics TTML, LyricsPlus v2, NetEase YRC+LRC, iTunes+LRCLIB, Kugou)
       if (baseUrl || typeof window.getApiBaseUrl === 'function') {
-        urlsToTry.push(
-          `${baseUrl}/api/v1/lyrics?title=${encodeURIComponent(cleanTitle || rawTitleForSearch || track?.title || '')}&artist=${encodeURIComponent(primaryArtist || rawArtistForSearch || track?.artist || '')}&duration=${durParam}${vidQueryParam}`,
-          `${baseUrl}/api/v1/lyrics?q=${encodeURIComponent(`${cleanTitle} ${primaryArtist}`.trim())}&duration=${durParam}${vidQueryParam}`
+        addJob(
+          `${baseUrl}/api/v1/lyrics?title=${encodeURIComponent(f.cleanTitle || f.rawTitleForSearch || track?.title || '')}&artist=${encodeURIComponent(f.primaryArtist || f.rawArtistForSearch || track?.artist || '')}&duration=${durParam}${vidQueryParam}`,
+          5400
+        );
+        const qCombined = `${f.cleanTitle} ${f.primaryArtist}`.trim();
+        if (qCombined) {
+          addJob(
+            `${baseUrl}/api/v1/lyrics?q=${encodeURIComponent(qCombined)}&duration=${durParam}${vidQueryParam}`,
+            5000
+          );
+        }
+      }
+
+      // 2) Fallback directo en cliente a LRCLIB (disponible incluso si el backend está frío)
+      if (durParam > 35 && f.cleanTitle && f.primaryArtist && !f.isSoundtrackArtist) {
+        addJob(
+          `https://lrclib.net/api/get?track_name=${encodeURIComponent(f.cleanTitle)}&artist_name=${encodeURIComponent(f.primaryArtist)}&duration=${durParam}`,
+          3600
+        );
+      }
+      if (!f.isSoundtrackArtist && f.primaryArtist && f.cleanTitle) {
+        addJob(
+          `https://lrclib.net/api/search?track_name=${encodeURIComponent(f.cleanTitle)}&artist_name=${encodeURIComponent(f.primaryArtist)}`,
+          3600
+        );
+      }
+      if (f.cleanTitle || f.primaryArtist) {
+        addJob(
+          `https://lrclib.net/api/search?q=${encodeURIComponent(`${f.cleanTitle} ${f.primaryArtist}`.trim())}`,
+          3600
+        );
+      }
+      if (f.cleanTitle) {
+        addJob(
+          `https://lrclib.net/api/search?track_name=${encodeURIComponent(f.cleanTitle)}`,
+          3400
+        );
+      }
+      if (f.fullArtist && f.fullArtist.toLowerCase() !== f.primaryArtist.toLowerCase() && !f.isSoundtrackArtist) {
+        addJob(
+          `https://lrclib.net/api/search?track_name=${encodeURIComponent(f.cleanTitle)}&artist_name=${encodeURIComponent(f.fullArtist)}`,
+          3400
         );
       }
 
-      const collected = [];
-      const seenSig = new Set();
-
-      const results = await Promise.allSettled(urlsToTry.map(async (qUrl) => {
+      const results = await Promise.allSettled(jobs.map(async ({ url, timeoutMs }) => {
         const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 3500);
+        const tid = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
-          const resp = await fetch(qUrl, { signal: ctrl.signal });
+          const resp = await fetch(url, { signal: ctrl.signal });
           if (!resp || !resp.ok) return [];
           const data = await resp.json();
           if (Array.isArray(data)) return data;
-          if (data && (data.syncedLyrics || data.plainLyrics)) return [data];
+          if (data && (data.richLines || data.syncedLyrics || data.plainLyrics || data.ttml || data.yrc)) return [data];
           return [];
         } catch (_) {
           return [];
@@ -4999,20 +5236,59 @@
         }
       }));
 
+      const collected = [];
       for (const r of results) {
-        if (r.status !== 'fulfilled' || !Array.isArray(r.value)) continue;
-        for (const item of r.value) {
-          if (!item) continue;
-          const s = String(item.syncedLyrics || '').trim();
-          const p = String(item.plainLyrics || '').trim();
-          if (!s && !p) continue;
-          const sig = `${Math.round(Number(item.duration) || 0)}|${s.slice(0, 64)}|${s.length}`;
-          if (seenSig.has(sig)) continue;
-          seenSig.add(sig);
-          collected.push(item);
+        if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+          for (const item of r.value) collected.push(item);
         }
       }
-      return collected;
+      return this._dedupeCandidatesList(collected);
+    }
+
+    async _fetchDurationTargetedCandidates(track, realDurSec, vidQueryParam = '') {
+      const durParam = Math.round(Number(realDurSec) || 0);
+      if (!track || durParam <= 35) return [];
+      const f = this._prepareSearchFields(track);
+      const baseUrl = typeof window.getApiBaseUrl === 'function' ? window.getApiBaseUrl() : '';
+      const jobs = [];
+
+      if (baseUrl || typeof window.getApiBaseUrl === 'function') {
+        jobs.push({
+          url: `${baseUrl}/api/v1/lyrics?title=${encodeURIComponent(f.cleanTitle || f.rawTitleForSearch || track.title || '')}&artist=${encodeURIComponent(f.primaryArtist || f.rawArtistForSearch || track.artist || '')}&duration=${durParam}${vidQueryParam}`,
+          timeoutMs: 5200
+        });
+      }
+      if (f.cleanTitle && f.primaryArtist && !f.isSoundtrackArtist) {
+        jobs.push({
+          url: `https://lrclib.net/api/get?track_name=${encodeURIComponent(f.cleanTitle)}&artist_name=${encodeURIComponent(f.primaryArtist)}&duration=${durParam}`,
+          timeoutMs: 3600
+        });
+      }
+
+      const results = await Promise.allSettled(jobs.map(async ({ url, timeoutMs }) => {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const resp = await fetch(url, { signal: ctrl.signal });
+          if (!resp || !resp.ok) return [];
+          const data = await resp.json();
+          if (Array.isArray(data)) return data;
+          if (data && (data.richLines || data.syncedLyrics || data.plainLyrics || data.ttml || data.yrc)) return [data];
+          return [];
+        } catch (_) {
+          return [];
+        } finally {
+          clearTimeout(tid);
+        }
+      }));
+
+      const collected = [];
+      for (const r of results) {
+        if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+          for (const item of r.value) collected.push(item);
+        }
+      }
+      return this._dedupeCandidatesList(collected);
     }
 
     _getOrInitTrackState(track) {
@@ -5027,8 +5303,10 @@
         st = {
           key,
           track,
-          expectedDur: Number(track?.durationSec || 0) || 195,
+          expectedDur: Number(track?.durationSec || 0) || 0,
           actualDur: null,
+          lastFetchedDur: 0,
+          durationRefetchedFor: 0,
           audioBlob: null,
           dspEnvelope: null,
           nativeLyrics: null,
@@ -5036,7 +5314,8 @@
           nativeChecked: false,
           candidates: null,
           candidatesPromise: null,
-          isFallbackOnly: false
+          isFallbackOnly: false,
+          meta: null
         };
         this.trackCalibrationState.set(key, st);
       } else {
@@ -5051,29 +5330,27 @@
         : st?.nativeLyrics;
       if (!Array.isArray(baseNative) || baseNative.length < 4) return null;
       if (!st.nativeLyricsRaw) {
-        st.nativeLyricsRaw = baseNative.map(l => ({ ...l }));
+        st.nativeLyricsRaw = baseNative.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
       }
       if (!st.dspEnvelope) {
-        return st.nativeLyricsRaw.map(l => ({ ...l }));
+        return st.nativeLyricsRaw.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
       }
       const declaredDur = st.actualDur || st.expectedDur || st.dspEnvelope.actualDur || 195;
       const dspRes = this._computeDspAlignment(st.nativeLyricsRaw, declaredDur, st.dspEnvelope);
       const isVadLock = Boolean(dspRes && dspRes.isVerifiedLock);
-      const isElastic = Boolean(dspRes && dspRes.usedElasticWarp);
       const hasSignificantChange = dspRes && Array.isArray(dspRes.lines) && dspRes.lines.length >= 4 &&
-        (isElastic || Math.abs(dspRes.shiftSec) >= (isVadLock ? 0.15 : 0.55) || Math.abs(dspRes.scale - 1.0) >= 0.015);
+        (Math.abs(dspRes.shiftSec) >= (isVadLock ? 0.15 : 0.55) || Math.abs(dspRes.scale - 1.0) >= 0.015);
       const srcLines = hasSignificantChange ? dspRes.lines : st.nativeLyricsRaw;
       const verifiedLines = srcLines.map(l => ({
         ...l,
+        words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined,
         _vocalVadVerified: isVadLock,
         _vocalVadShiftSec: hasSignificantChange ? (Number(dspRes.shiftSec) || 0) : 0,
         _vocalVadScore: Number(dspRes?.score) || 0,
-        _vocalVadMargin: Number(dspRes?.margin) || 0,
-        _vocalVadElastic: isElastic,
-        _vocalVadSpreadSec: Number(dspRes?.elasticSpreadSec) || 0
+        _vocalVadMargin: Number(dspRes?.margin) || 0
       }));
       st.nativeLyrics = verifiedLines;
-      return verifiedLines.map(l => ({ ...l }));
+      return verifiedLines.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
     }
 
     async fetchLyricsForTrack(track, totalDurationSec = 0) {
@@ -5087,56 +5364,14 @@
       }
 
       if (this.cache.has(key) && !st.isFallbackOnly && !st.dspEnvelope) {
-        return this.cache.get(key).map(l => ({ ...l }));
+        return this.cache.get(key).map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
       }
       if (this.inflight.has(key)) return this.inflight.get(key);
 
       const task = (async () => {
-        let trackVid = '';
-        if (!track._isPlaceholderVid) {
-          const rawVid = String(track.videoId || '').replace(/^magic_yt_|^yt_/, '').trim();
-          if (/^[A-Za-z0-9_-]{11}$/.test(rawVid)) {
-            trackVid = rawVid;
-          } else {
-            const rawId = String(track.id || '').replace(/^magic_yt_|^yt_/, '').trim();
-            if (/^[A-Za-z0-9_-]{11}$/.test(rawId)) trackVid = rawId;
-            else {
-              const mThumb = String(track.thumbnail || track.cover_url || '').match(/(?:\/vi\/|\/vi_webp\/)([A-Za-z0-9_-]{11})(?:\/|$)/);
-              if (mThumb && mThumb[1]) trackVid = mThumb[1];
-            }
-          }
-        }
-
-        // Si esta pista ya fue verificada con Whisper sobre el audio real, devolver directamente la versión verificada
-        if (this.isWhisperVerifiedFor(key, st.actualDur || totalDurationSec || 0) && this.cache.has(key)) {
-          return this.cache.get(key).map(l => ({ ...l }));
-        }
-
-        // Si existe letra curada integrada o alineada previamente con Whisper v2 (verificada por duración), usarla
-        const builtIn = this._findBuiltInCustomSyncedLyrics(track, trackVid, st.actualDur || totalDurationSec || st.expectedDur || 0);
+        const trackVid = this._extractTrackVideoId(track);
+        const builtIn = this._findBuiltInCustomSyncedLyrics(track, trackVid);
         if (builtIn && builtIn.syncedLyrics) {
-          if (builtIn.isWhisperVerified) {
-            const parsedV2 = this.parseLrc(builtIn.syncedLyrics, { track });
-            if (parsedV2.length >= 2) {
-              const verifiedDur = Number(builtIn.audioDurSec || builtIn.duration || st.actualDur || totalDurationSec || 0);
-              this.whisperAlignedMeta.set(key, {
-                verified: true,
-                audioDurSec: verifiedDur,
-                shiftSec: Number(builtIn.shiftSec) || 0,
-                slope: Number(builtIn.slope) || 1.0,
-                matchedWords: Number(builtIn.matchedWords) || 0,
-                anchoredLines: Number(builtIn.anchoredLines) || parsedV2.length,
-                isComplete: true,
-                updatedAt: Date.now()
-              });
-              st.isFallbackOnly = false;
-              st.candidates = [builtIn];
-              this.candidatesCache.set(key, [builtIn]);
-              const marked = parsedV2.map(l => ({ ...l, _isWhisperAligned: true }));
-              this.cache.set(key, marked);
-              return marked.map(l => ({ ...l }));
-            }
-          }
           const baseList = Array.isArray(st.candidates) ? st.candidates : [];
           if (!baseList.some(c => c && c._isBuiltInCustom)) {
             st.candidates = [builtIn, ...baseList];
@@ -5145,20 +5380,22 @@
           if (!st.dspEnvelope) {
             const builtInLines = this._pickBestCandidateLines(
               st.candidates,
-              st.actualDur || Number(builtIn.duration) || st.expectedDur || 195,
+              st.actualDur || Number(builtIn.duration) || st.expectedDur || 0,
               track,
               null
             );
-            st.isFallbackOnly = false;
-            this.cache.set(key, builtInLines);
-            return builtInLines.map(l => ({ ...l }));
+            if (builtInLines.length > 0 && !builtInLines[0]._isPlainOnly) {
+              st.isFallbackOnly = false;
+              this.cache.set(key, builtInLines);
+              return builtInLines.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
+            }
           }
         }
 
         if (!st.nativeChecked) {
           st.nativeChecked = true;
           let nativeLines = await this._tryLoadNativeChartLyrics(track).catch(() => null);
-          if ((!Array.isArray(nativeLines) || nativeLines.length < 4)) {
+          if (!Array.isArray(nativeLines) || nativeLines.length < 4) {
             const topChartInfo = await this._fetchTopCatalogChartLyricsOrOnsets(track, key).catch(() => null);
             if (topChartInfo && topChartInfo.type === 'lyrics' && Array.isArray(topChartInfo.lines) && topChartInfo.lines.length >= 4) {
               nativeLines = topChartInfo.lines;
@@ -5173,26 +5410,37 @@
             }
           }
           st.nativeLyrics = nativeLines;
-          st.nativeLyricsRaw = Array.isArray(nativeLines) ? nativeLines.map(l => ({ ...l })) : null;
+          st.nativeLyricsRaw = Array.isArray(nativeLines) ? nativeLines.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined })) : null;
         }
         if (Array.isArray(st.nativeLyrics) && st.nativeLyrics.length >= 4) {
           const verifiedNative = this._alignNativeLyricsWithDspIfNeeded(st);
+          this._computeAcousticSyllablesForLines(key, verifiedNative);
+          const natTiming = this._detectLinesTimingType(verifiedNative);
+          this.metaCache.set(key, {
+            timingType: natTiming,
+            provider: 'chart_native',
+            attribution: null,
+            isPlain: false,
+            isDspAligned: Boolean(verifiedNative[0]?._vocalVadVerified)
+          });
           st.isFallbackOnly = false;
           this.cache.set(key, verifiedNative);
-          return verifiedNative.map(l => ({ ...l }));
+          return verifiedNative.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
         }
 
-        const vidQueryParam = (trackVid && !track._isPlaceholderVid) ? `&videoId=${encodeURIComponent(trackVid)}` : '';
+        const vidQueryParam = trackVid ? `&videoId=${encodeURIComponent(trackVid)}` : '';
         if (!st.candidates && !st.candidatesPromise) {
           const queryDur = st.actualDur ||
                            this.knownAudioDurations.get(key) ||
                            (typeof dualStreamEngine !== 'undefined' && dualStreamEngine ? dualStreamEngine.getRealDurationSec(track) : 0) ||
-                           st.expectedDur;
+                           st.expectedDur || 0;
+          st.lastFetchedDur = Number(queryDur) > 35 ? Number(queryDur) : 0;
           st.candidatesPromise = this._fetchCandidatesMultiProvider(track, queryDur, vidQueryParam)
             .then((list) => {
               if (Array.isArray(list) && list.length > 0) {
-                st.candidates = builtIn && builtIn.syncedLyrics ? [builtIn, ...list] : list;
-                this.candidatesCache.set(key, st.candidates);
+                const merged = builtIn && builtIn.syncedLyrics ? this._dedupeCandidatesList([builtIn, ...list]) : list;
+                st.candidates = merged;
+                this.candidatesCache.set(key, merged);
               }
               return st.candidates || [];
             })
@@ -5205,18 +5453,19 @@
         const effDur = st.actualDur ||
                        this.knownAudioDurations.get(key) ||
                        (typeof dualStreamEngine !== 'undefined' && dualStreamEngine ? dualStreamEngine.getRealDurationSec(track) : 0) ||
-                       st.expectedDur ||
-                       195;
+                       st.expectedDur || 0;
 
-        const hasSynced = Array.isArray(cands) && cands.some(c => c && c.syncedLyrics && String(c.syncedLyrics).includes('['));
         const bestLines = this._pickBestCandidateLines(cands, effDur, track, st.dspEnvelope);
-        const newFallbackOnly = !hasSynced || Boolean(bestLines[0] && bestLines[0]._isFallbackPlaceholder);
-        if (newFallbackOnly && this.cache.has(key) && !st.isFallbackOnly) {
-          return this.cache.get(key).map(l => ({ ...l }));
+        const isPlainOrEmpty = !Array.isArray(bestLines) || bestLines.length === 0 || Boolean(bestLines[0]._isPlainOnly);
+        if (isPlainOrEmpty && this.cache.has(key) && !st.isFallbackOnly) {
+          return this.cache.get(key).map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
         }
-        st.isFallbackOnly = newFallbackOnly;
-        this.cache.set(key, bestLines);
-        return bestLines.map(l => ({ ...l }));
+        st.isFallbackOnly = isPlainOrEmpty;
+        // Nunca envenenar caché con un resultado vacío
+        if (bestLines.length > 0) {
+          this.cache.set(key, bestLines);
+        }
+        return bestLines.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
       })();
 
       this.inflight.set(key, task);
@@ -5230,181 +5479,40 @@
     _refreshCurrentLyrics(track, key, durationSec = 0) {
       if (this.currentTrackKey !== key) return;
       const st = this.trackCalibrationState.get(key);
-      const durCheck = durationSec || (st && st.actualDur) || this.knownAudioDurations.get(key) || 0;
-      // NUNCA sobreescribir una letra ya verificada con Whisper sobre el audio real
-      if (this.isWhisperVerifiedFor(key, durCheck) && this.cache.has(key)) {
-        return;
-      }
       const cands = (st && Array.isArray(st.candidates) && st.candidates.length > 0)
         ? st.candidates
         : this.candidatesCache.get(key);
       if (!cands || cands.length === 0) return;
+
       const dur = durationSec ||
                   (st && st.actualDur) ||
                   this.knownAudioDurations.get(key) ||
                   (typeof dualStreamEngine !== 'undefined' && dualStreamEngine ? dualStreamEngine.getRealDurationSec(track) : 0);
       const lines = this._pickBestCandidateLines(cands, dur, track, st ? st.dspEnvelope : null);
+      if (!Array.isArray(lines) || lines.length === 0) return;
+
+      const isPlainOrEmpty = Boolean(lines[0]._isPlainOnly);
+      if (isPlainOrEmpty && Array.isArray(this.currentLyrics) && this.currentLyrics.length >= 3 && !this.currentLyrics[0]._isPlainOnly) {
+        return;
+      }
+
+      if (st) st.isFallbackOnly = isPlainOrEmpty;
       this.cache.set(key, lines);
-      this.currentLyrics = lines.map(l => ({ ...l }));
+      this.currentLyrics = lines.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
+      this.currentMeta = this.metaCache.get(key) || null;
       this.activeLineIndex = -1;
+      this._activeInterludeIdx = -1;
       this.renderLinesToDom();
+
       const curSec = (typeof dualStreamEngine !== 'undefined' && dualStreamEngine)
         ? dualStreamEngine.getCurrentSongTimeSec()
         : (this._lastSyncAudioSec || 0);
-      this.syncTime(curSec, { forceScroll: !this._isUserManualScrolling && Date.now() >= Math.max(this._userScrollingUntil || 0, this._userManualScrollUntil || 0) });
+      this.syncTime(curSec, { forceScroll: !this._userDetachedScroll });
+
       if (this.showTranslation) {
-        this.ensureTranslationsForCurrent(track).then(() => {
-          if (this.currentTrackKey === key) this.renderLinesToDom({ skipSingStarNotify: true });
+        this.ensureTranslationsForCurrent(track).then((applied) => {
+          if (applied && this.currentTrackKey === key) this._applyTranslationsToDomOrRerender();
         }).catch(() => {});
-      }
-    }
-
-    _launchKaraokeWhisperAlignmentIfNeeded(track, key, initialLines = [], audioBlob = null, effDur = 0) {
-      if (!track || !key) return;
-      if (this.isWhisperVerifiedFor(key, effDur)) return;
-      const ss = window.SingStarVocalEngine;
-      if (!ss || typeof ss.alignOrTranscribeForKaraoke !== 'function') return;
-
-      // Si SingStar ya está ejecutando Whisper sobre esta misma canción, no duplicar ni reiniciar
-      if (typeof ss.isActiveWhisperFor === 'function' && ss.isActiveWhisperFor(key)) {
-        return;
-      }
-
-      const cleanInit = Array.isArray(initialLines)
-        ? initialLines.filter(l => l && !l._isFallbackPlaceholder && !l._isAcousticVocalIsland && String(l.text || '').trim().length > 0)
-        : [];
-      const isPlain = cleanInit.length > 0 && (
-        Boolean(cleanInit[0]._isPlainFallback) ||
-        (typeof ss._isUnalignedPlainLyrics === 'function' && ss._isUnalignedPlainLyrics(cleanInit))
-      );
-      const isVocalVadLocked = Boolean(cleanInit.length >= 3 && !isPlain && cleanInit[0]._vocalVadVerified === true);
-
-      // POLÍTICA RÁPIDA FIABLE: Si Vocal-Onset VAD rígido (1-2 DOF) bloqueó el LRC al audio real (<100ms),
-      // mostrar estado listo de inmediato y NO lanzar Whisper innecesario.
-      if (isVocalVadLocked) {
-        const pendingTimer = this._serverFallbackTimers.get(key);
-        if (pendingTimer) {
-          clearTimeout(pendingTimer);
-          this._serverFallbackTimers.delete(key);
-        }
-        const vadShift = Number(cleanInit[0]._vocalVadShiftSec) || 0;
-        const readyLabel = Math.abs(vadShift) >= 0.55
-          ? `Sincro · ${vadShift > 0 ? '+' : ''}${vadShift.toFixed(1)}s`
-          : 'Sincro · Exacta';
-        this.setKaraokeAiSyncStatus(key, readyLabel, 'ready');
-        if (typeof ss.syncFromKaraokeCalibration === 'function') {
-          ss.syncFromKaraokeCalibration(track, key, cleanInit, {
-            audioDurSec: effDur,
-            isVocalVadLocked: true,
-            vadShiftSec: vadShift,
-            statusLabel: readyLabel,
-            statusState: 'ready'
-          });
-        }
-        return;
-      }
-
-      if (audioBlob instanceof Blob && audioBlob.size >= 40000) {
-        const pendingTimer = this._serverFallbackTimers.get(key);
-        if (pendingTimer) {
-          clearTimeout(pendingTimer);
-          this._serverFallbackTimers.delete(key);
-        }
-        const guardSig = `${Math.round(effDur || 0)}_${audioBlob.size}_${cleanInit.length}`;
-        if (this._whisperLaunchGuard.get(key) === guardSig) return;
-        this._whisperLaunchGuard.set(key, guardSig);
-
-        // Si tenemos LRC sincronizado y aún no se ejecutó Vocal-Onset VAD rígido sobre este blob, correrlo primero (<100ms)
-        const stNow = this.trackCalibrationState.get(key);
-        if (cleanInit.length >= 3 && !isPlain && (!stNow || !stNow.dspEnvelope)) {
-          this.setKaraokeAiSyncStatus(key, 'Sincronizando...', 'working');
-          this._extractDspEnvelope(audioBlob).then((env) => {
-            if (this.isWhisperVerifiedFor(key, effDur)) return;
-            if (env) {
-              const stCur = this._getOrInitTrackState(track);
-              stCur.dspEnvelope = env;
-              if (env.actualDur > 35) {
-                stCur.actualDur = env.actualDur;
-                this.knownAudioDurations.set(key, env.actualDur);
-              }
-              const cands = stCur.candidates || this.candidatesCache.get(key);
-              let vadLines = null;
-              if (Array.isArray(cands) && cands.length > 0 && (!stCur.nativeLyrics || stCur.nativeLyrics.length < 4)) {
-                vadLines = this._pickBestCandidateLines(cands, env.actualDur || effDur || 195, track, env);
-              } else {
-                const aligned = this._computeDspAlignment(cleanInit, env.actualDur || effDur || 195, env);
-                if (aligned && Array.isArray(aligned.lines) && aligned.lines.length >= 3) {
-                  vadLines = aligned.lines.map(l => ({
-                    ...l,
-                    _vocalVadVerified: Boolean(aligned.isVerifiedLock),
-                    _vocalVadShiftSec: Number(aligned.shiftSec) || 0,
-                    _vocalVadScore: Number(aligned.score) || 0,
-                    _vocalVadMargin: Number(aligned.margin) || 0,
-                    _vocalVadElastic: false,
-                    _vocalVadSpreadSec: 0
-                  }));
-                }
-              }
-              if (Array.isArray(vadLines) && vadLines.length >= 3) {
-                this.cache.set(key, vadLines);
-                this._refreshCurrentLyrics(track, key, env.actualDur || effDur);
-                if (vadLines[0]._vocalVadVerified === true) {
-                  const sh = Number(vadLines[0]._vocalVadShiftSec) || 0;
-                  const readyLabel = Math.abs(sh) >= 0.55
-                    ? `Sincro · ${sh > 0 ? '+' : ''}${sh.toFixed(1)}s`
-                    : 'Sincro · Exacta';
-                  this.setKaraokeAiSyncStatus(key, readyLabel, 'ready');
-                  if (typeof ss.syncFromKaraokeCalibration === 'function') {
-                    ss.syncFromKaraokeCalibration(track, key, vadLines, {
-                      audioDurSec: env.actualDur || effDur,
-                      isVocalVadLocked: true,
-                      vadShiftSec: sh,
-                      statusLabel: readyLabel,
-                      statusState: 'ready'
-                    });
-                  }
-                  return;
-                }
-              }
-            }
-            // Confianza Vocal-VAD rígida insuficiente (canción densa o cortes no lineales):
-            // pasar a verificación real palabra por palabra en múltiples ventanas con Whisper
-            const rawForWhisper = (this.cache.get(key) || cleanInit);
-            this.setKaraokeAiSyncStatus(key, 'Sincro · Verificando...', 'working');
-            ss.alignOrTranscribeForKaraoke(track, key, audioBlob, rawForWhisper, (env && env.actualDur) || effDur).catch(() => {});
-          }).catch(() => {
-            this.setKaraokeAiSyncStatus(key, 'Sincro · Verificando...', 'working');
-            ss.alignOrTranscribeForKaraoke(track, key, audioBlob, cleanInit, effDur).catch(() => {});
-          });
-          return;
-        }
-
-        // Sin letra, texto plano o confianza Vocal-VAD rígida insuficiente -> verificación real multi-ventana Whisper
-        this.setKaraokeAiSyncStatus(key, 'Sincro · Verificando...', 'working');
-        ss.alignOrTranscribeForKaraoke(track, key, audioBlob, cleanInit, effDur).catch(() => {});
-        return;
-      }
-
-      // Sin blob local aún (p. ej. reproducción vía yt_bridge): solo lanzar respaldo servidor si NO hay letra sincronizada
-      if (cleanInit.length >= 3 && !isPlain) {
-        return;
-      }
-      const rawVid = String(track.videoId || track.id || '').replace(/^magic_yt_|^yt_/, '').trim();
-      const hasVid = /^[A-Za-z0-9_-]{11}$/.test(rawVid);
-      if (hasVid && !this._serverFallbackTimers.has(key)) {
-        const tid = setTimeout(() => {
-          this._serverFallbackTimers.delete(key);
-          const stNow = this.trackCalibrationState.get(key);
-          if (this.currentTrackKey !== key) return;
-          if (this.isWhisperVerifiedFor(key, (stNow && stNow.actualDur) || effDur)) return;
-          if (stNow && stNow.audioBlob instanceof Blob && stNow.audioBlob.size >= 40000) return;
-          if (window.SingStarVocalEngine && typeof window.SingStarVocalEngine.isActiveWhisperFor === 'function' && window.SingStarVocalEngine.isActiveWhisperFor(key)) return;
-          const latestLines = this.cache.has(key) ? this.cache.get(key) : cleanInit;
-          if (Array.isArray(latestLines) && latestLines.length >= 3 && latestLines[0]?._vocalVadVerified === true) return;
-          this.setKaraokeAiSyncStatus(key, 'Sincro · Verificando...', 'working');
-          window.SingStarVocalEngine.alignOrTranscribeForKaraoke(track, key, null, latestLines, (stNow && stNow.actualDur) || effDur).catch(() => {});
-        }, 4500);
-        this._serverFallbackTimers.set(key, tid);
       }
     }
 
@@ -5417,47 +5525,31 @@
         audioBlob.size >= 40000 &&
         (!st.audioBlob || audioBlob.size !== st.audioBlob.size)
       );
-      // PROTECCIÓN CRÍTICA INMEDIATA: Si Whisper IA ya verificó esta pista y NO llegó un nuevo blob distinto
-      // (p.ej. eventos tardíos loadedmetadata/durationchange con duración aproximada de MP3 VBR o YouTube),
-      // JAMÁS invalidar ni sobreescribir el bloqueo Whisper ni degradar st.actualDur real.
-      if (this.isWhisperVerifiedFor(key, 0) && this.cache.has(key) && !hasNewDifferentBlob) {
-        return this.cache.get(key).map(l => ({ ...l }));
-      }
-      if (Number.isFinite(actualDurationSec) && actualDurationSec >= 35 && (!this.isWhisperVerifiedFor(key, 0) || hasNewDifferentBlob)) {
+
+      if (Number.isFinite(actualDurationSec) && actualDurationSec >= 35) {
         st.actualDur = actualDurationSec;
         this.knownAudioDurations.set(key, actualDurationSec);
       }
+
       if (audioBlob instanceof Blob && audioBlob.size >= 40000) {
         st.audioBlob = audioBlob;
-        // Notificar de inmediato a SingStar si estaba esperando el blob completo para DSP/Vocal-VAD
-        if (window.SingStarVocalEngine && typeof window.SingStarVocalEngine.onAudioBlobReady === 'function') {
-          window.SingStarVocalEngine.onAudioBlobReady(track, audioBlob);
-        }
-        // Evitar triple decodificación simultánea cuando SingStar está activo decodificando esta misma pista
-        const singstarOwnsDecode = Boolean(
-          window.SingStarVocalEngine &&
-          window.SingStarVocalEngine.isActive &&
-          window.SingStarVocalEngine.currentTrackKey === key
-        );
-        if (!singstarOwnsDecode && !this.isWhisperVerifiedFor(key, st.actualDur || actualDurationSec || 0)) {
-          const existingProfile = this.audioWaveformProfiles.get(key);
-          const needWaveProfile = !existingProfile || !existingProfile.isFullPass || (existingProfile.hopSec && existingProfile.hopSec > 0.03);
-          if (!st.dspEnvelope || hasNewDifferentBlob) {
-            await this._extractDspEnvelope(audioBlob).then(env => {
-              if (env) {
-                st.dspEnvelope = env;
-                if (env.actualDur > 35) {
-                  st.actualDur = env.actualDur;
-                  this.knownAudioDurations.set(key, env.actualDur);
-                }
+        const existingProfile = this.audioWaveformProfiles.get(key);
+        const needWaveProfile = !existingProfile || !existingProfile.isFullPass || (existingProfile.hopSec && existingProfile.hopSec > 0.03);
+        if (!st.dspEnvelope || hasNewDifferentBlob) {
+          await this._extractDspEnvelope(audioBlob).then(env => {
+            if (env) {
+              st.dspEnvelope = env;
+              if (env.actualDur > 35) {
+                st.actualDur = env.actualDur;
+                this.knownAudioDurations.set(key, env.actualDur);
               }
-            }).catch(() => {});
-          }
-          if (needWaveProfile && typeof dualStreamEngine !== 'undefined' && dualStreamEngine && typeof dualStreamEngine._decodeAndStoreWaveformProfile === 'function') {
-            audioBlob.slice(0, Math.min(audioBlob.size, 5242880)).arrayBuffer()
-              .then(ab => dualStreamEngine._decodeAndStoreWaveformProfile(track, key, ab, 300, true, true))
-              .catch(() => {});
-          }
+            }
+          }).catch(() => {});
+        }
+        if (needWaveProfile && typeof dualStreamEngine !== 'undefined' && dualStreamEngine && typeof dualStreamEngine._decodeAndStoreWaveformProfile === 'function') {
+          audioBlob.slice(0, Math.min(audioBlob.size, 5242880)).arrayBuffer()
+            .then(ab => dualStreamEngine._decodeAndStoreWaveformProfile(track, key, ab, 300, true, true))
+            .catch(() => {});
         }
       }
 
@@ -5467,43 +5559,17 @@
 
       const effDur = st.actualDur || actualDurationSec || this.knownAudioDurations.get(key) || st.expectedDur || 0;
 
-      // PROTECCIÓN CRÍTICA: Si Whisper IA ya verificó y alineó esta pista para esta duración de audio,
-      // JAMÁS sobreescribir de vuelta con LRCLIB crudo ni con correlación de envolvente ciega.
-      if (this.isWhisperVerifiedFor(key, effDur) && this.cache.has(key)) {
-        return this.cache.get(key).map(l => ({ ...l }));
-      }
-
-      // Comprobar caché persistente v2 validado por duración de audio antes de recalibrar
-      const rawVidRecal = String(track.videoId || track.id || '').replace(/^magic_yt_|^yt_/, '').trim();
-      const vidRecal = /^[A-Za-z0-9_-]{11}$/.test(rawVidRecal) ? rawVidRecal : '';
-      const cachedV2 = this._findBuiltInCustomSyncedLyrics(track, vidRecal, effDur);
-      if (cachedV2 && cachedV2.isWhisperVerified && cachedV2.syncedLyrics) {
-        const parsedV2 = this.parseLrc(cachedV2.syncedLyrics, { track });
-        if (parsedV2.length >= 2) {
-          this.applyWhisperVerifiedLines(track, key, parsedV2, {
-            audioDurSec: Number(cachedV2.audioDurSec || cachedV2.duration) || effDur,
-            shiftSec: Number(cachedV2.shiftSec) || 0,
-            slope: Number(cachedV2.slope) || 1.0,
-            matchedWords: Number(cachedV2.matchedWords) || 0,
-            anchoredLines: Number(cachedV2.anchoredLines) || parsedV2.length,
-            fromCache: true,
-            isComplete: true
-          });
-          return this.cache.get(key).map(l => ({ ...l }));
-        }
-      }
-
       if (!st.nativeChecked) {
         st.nativeChecked = true;
         let nativeLines = await this._tryLoadNativeChartLyrics(track).catch(() => null);
-        if ((!Array.isArray(nativeLines) || nativeLines.length < 4)) {
+        if (!Array.isArray(nativeLines) || nativeLines.length < 4) {
           const topChartInfo = await this._fetchTopCatalogChartLyricsOrOnsets(track, key).catch(() => null);
           if (topChartInfo && topChartInfo.type === 'lyrics' && Array.isArray(topChartInfo.lines) && topChartInfo.lines.length >= 4) {
             nativeLines = topChartInfo.lines;
           }
         }
         st.nativeLyrics = nativeLines;
-        st.nativeLyricsRaw = Array.isArray(nativeLines) ? nativeLines.map(l => ({ ...l })) : null;
+        st.nativeLyricsRaw = Array.isArray(nativeLines) ? nativeLines.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined })) : null;
       }
 
       if (Array.isArray(st.nativeLyrics) && st.nativeLyrics.length >= 4) {
@@ -5511,17 +5577,27 @@
         if (key) {
           this._computeAcousticSyllablesForLines(key, verifiedNative);
         }
+        const natTiming = this._detectLinesTimingType(verifiedNative);
+        this.metaCache.set(key, {
+          timingType: natTiming,
+          provider: 'chart_native',
+          attribution: null,
+          isPlain: false,
+          isDspAligned: Boolean(verifiedNative[0]?._vocalVadVerified)
+        });
+        st.isFallbackOnly = false;
         this.cache.set(key, verifiedNative);
         if (this.currentTrackKey === key) {
-          this.currentLyrics = verifiedNative.map(l => ({ ...l }));
+          this.currentLyrics = verifiedNative.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
+          this.currentMeta = this.metaCache.get(key) || null;
           this.activeLineIndex = -1;
+          this._activeInterludeIdx = -1;
           this.renderLinesToDom();
           const curSec = (typeof dualStreamEngine !== 'undefined' && dualStreamEngine)
             ? dualStreamEngine.getCurrentSongTimeSec()
             : (this._lastSyncAudioSec || 0);
-          this.syncTime(curSec, { forceScroll: !this._isUserManualScrolling && Date.now() >= Math.max(this._userScrollingUntil || 0, this._userManualScrollUntil || 0) });
+          this.syncTime(curSec, { forceScroll: !this._userDetachedScroll });
         }
-        this._launchKaraokeWhisperAlignmentIfNeeded(track, key, verifiedNative, st.audioBlob, effDur);
         return verifiedNative;
       }
 
@@ -5529,33 +5605,45 @@
         if (st.candidatesPromise) {
           await st.candidatesPromise;
         } else {
-          await this.fetchLyricsForTrack(track, effDur || 195);
+          await this.fetchLyricsForTrack(track, effDur);
         }
       }
 
-      // Re-comprobar tras el await por si Whisper terminó mientras esperábamos candidatos
-      if (this.isWhisperVerifiedFor(key, effDur) && this.cache.has(key)) {
-        return this.cache.get(key).map(l => ({ ...l }));
+      // Sincronización automática con duración real: si ahora conocemos la duración exacta del audio
+      // y los candidatos iniciales se buscaron sin duración (o con una duración que difiere >= 4s)
+      // y ningún candidato sincronizado encaja en ±3.5s, re-consultar automáticamente con la duración real.
+      if (effDur >= 35 && (!st.durationRefetchedFor || Math.abs(st.durationRefetchedFor - effDur) >= 4.0)) {
+        const fetchedOff = !st.lastFetchedDur || Math.abs(st.lastFetchedDur - effDur) >= 4.0;
+        const curCands = Array.isArray(st.candidates) ? st.candidates : [];
+        const hasCloseSyncedMatch = curCands.some(c => {
+          if (!c || c.isCaptionFallback) return false;
+          const hasTiming = Boolean((Array.isArray(c.richLines) && c.richLines.length >= 3) || (c.syncedLyrics && String(c.syncedLyrics).includes('[')));
+          const d = Number(c.duration) || 0;
+          return hasTiming && d >= 35 && Math.abs(d - effDur) <= 3.5;
+        });
+        if (fetchedOff && (!hasCloseSyncedMatch || st.isFallbackOnly)) {
+          st.durationRefetchedFor = effDur;
+          const trackVid = this._extractTrackVideoId(track);
+          const vidQueryParam = trackVid ? `&videoId=${encodeURIComponent(trackVid)}` : '';
+          const fresh = await this._fetchDurationTargetedCandidates(track, effDur, vidQueryParam).catch(() => []);
+          if (Array.isArray(fresh) && fresh.length > 0) {
+            st.candidates = this._dedupeCandidatesList([...fresh, ...curCands]);
+            st.lastFetchedDur = effDur;
+            this.candidatesCache.set(key, st.candidates);
+          }
+        }
       }
 
       const cands = st.candidates || this.candidatesCache.get(key);
-      if (!Array.isArray(cands) || cands.length === 0 || st.isFallbackOnly) {
-        this._launchKaraokeWhisperAlignmentIfNeeded(track, key, [], st.audioBlob, effDur);
-        if (!Array.isArray(cands) || cands.length === 0) return null;
-      }
+      if (!Array.isArray(cands) || cands.length === 0) return null;
 
-      const recalibrated = this._pickBestCandidateLines(
-        cands,
-        effDur || 195,
-        track,
-        st.dspEnvelope
-      );
+      const recalibrated = this._pickBestCandidateLines(cands, effDur, track, st.dspEnvelope);
+      if (!Array.isArray(recalibrated) || recalibrated.length === 0) return null;
+
+      const isPlainOnly = Boolean(recalibrated[0]._isPlainOnly);
+      st.isFallbackOnly = isPlainOnly;
       this.cache.set(key, recalibrated);
       this._refreshCurrentLyrics(track, key, effDur);
-
-      // MOTOR RÁPIDO UNIFICADO: si Vocal-Onset VAD bloqueó la pista, marca listo al instante (<1s) sin lanzar Whisper;
-      // solo recurre a Whisper si faltó letra, es texto plano o la confianza Vocal-VAD fue baja.
-      this._launchKaraokeWhisperAlignmentIfNeeded(track, key, recalibrated, st.audioBlob, effDur);
       return recalibrated;
     }
 
@@ -5584,25 +5672,14 @@
 
       let finalLines = Array.isArray(lines) ? lines : [];
       const effDurBlob = st.actualDur || expectedDurSec;
-      if (this.isWhisperVerifiedFor(key, effDurBlob) && this.cache.has(key)) {
-        finalLines = this.cache.get(key);
-      } else if ((!st.nativeLyrics || st.nativeLyrics.length < 4) && Array.isArray(st.candidates) && st.candidates.length > 0 && st.dspEnvelope) {
-        finalLines = this._pickBestCandidateLines(st.candidates, effDurBlob, track, st.dspEnvelope);
-        this.cache.set(key, finalLines);
+      if ((!st.nativeLyrics || st.nativeLyrics.length < 4) && Array.isArray(st.candidates) && st.candidates.length > 0 && st.dspEnvelope) {
+        const picked = this._pickBestCandidateLines(st.candidates, effDurBlob, track, st.dspEnvelope);
+        if (Array.isArray(picked) && picked.length > 0) {
+          finalLines = picked;
+          this.cache.set(key, finalLines);
+        }
       }
 
-      // Aplicar micro-ajuste del usuario SOLO sobre una copia para el gameplay (sin contaminar this.cache)
-      const uOff = this.getUserOffsetSec(key);
-      if (uOff !== 0 && Array.isArray(finalLines) && finalLines.length > 0) {
-        return finalLines.map(l => ({
-          ...l,
-          timeSec: Math.max(0, +(Number(l.timeSec || 0) - uOff).toFixed(2)),
-          endTimeSec: Math.max(0.4, +((Number(l.endTimeSec) || (Number(l.timeSec || 0) + 3.5)) - uOff).toFixed(2)),
-          words: Array.isArray(l.words)
-            ? l.words.map(w => ({ ...w, timeSec: Math.max(0, +(Number(w.timeSec || 0) - uOff).toFixed(3)) }))
-            : undefined
-        }));
-      }
       return finalLines.map(l => ({
         ...l,
         words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined
@@ -5619,65 +5696,146 @@
       if (!track) return;
       const key = this._makeKey(track);
       const isNewTrack = this.currentTrackKey !== key;
-      const prevKey = this.currentTrackKey;
       this.currentTrack = track;
       this.currentTrackKey = key;
-      this.timeOffsetSec = this.getUserOffsetSec(key);
+      this.timeOffsetSec = 0;
+
       if (isNewTrack) {
+        this._cancelScrollAnimation();
         this._isUserManualScrolling = false;
+        this._userDetachedScroll = false;
         this._userManualScrollUntil = 0;
         this._userScrollingUntil = 0;
         this._lastRenderedTrackKey = '';
-        if (prevKey && this._serverFallbackTimers.has(prevKey)) {
-          clearTimeout(this._serverFallbackTimers.get(prevKey));
-          this._serverFallbackTimers.delete(prevKey);
-        }
-        // Si cambiamos a otra canción mientras Whisper estaba alineando la pista anterior, cancelar la tarea obsoleta
-        if (window.SingStarVocalEngine && window.SingStarVocalEngine._activeWhisperTrackKey && window.SingStarVocalEngine._activeWhisperTrackKey !== key && window.SingStarVocalEngine.isTranscribingWhisper) {
-          window.SingStarVocalEngine._cancelWhisperWorkerTasks();
-        }
+        this._activeInterludeIdx = -1;
+        this._clockAnchor = { rawSec: 0, perfMs: 0, trackKey: key, wasPlaying: false };
+        this._setFollowBtnVisible(false);
       }
       this.autoLeadingSilenceSec = 0;
       this.activeLineIndex = -1;
-      this._syncToolbarUI();
 
       const box = document.getElementById('npKaraokeScrollBox');
       if (box) {
         this._bindKaraokeScrollInteraction(box);
-        if (this.cache.has(key)) {
-          this.currentLyrics = this.cache.get(key).map(l => ({ ...l, elasticOffsetSec: 0 }));
+        if (this.cache.has(key) && Array.isArray(this.cache.get(key)) && this.cache.get(key).length > 0) {
+          this.currentLyrics = this.cache.get(key).map(l => ({
+            ...l,
+            elasticOffsetSec: 0,
+            words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined
+          }));
+          this.currentMeta = this.metaCache.get(key) || null;
           this.renderLinesToDom();
         } else {
-          box.innerHTML = `<p class="np-karaoke-placeholder">Sincronizando letra karaoke...</p>`;
+          this.currentLyrics = [];
+          this.currentMeta = null;
+          this._domRefs = { box, lineEls: [], wordRefsByLine: [], interludes: [], renderedKey: '', renderedSig: '' };
+          box.innerHTML = `<div class="np-karaoke-placeholder">Buscando letra sincronizada...</div>`;
+          this._syncToolbarUI();
         }
       }
 
       const lines = await this.fetchLyricsForTrack(track, totalDurationSec);
       if (this.currentTrackKey !== key) return;
-      this.currentLyrics = lines.map(l => ({ ...l, elasticOffsetSec: 0 }));
+      this.currentLyrics = Array.isArray(lines)
+        ? lines.map(l => ({ ...l, elasticOffsetSec: 0, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }))
+        : [];
+      this.currentMeta = this.metaCache.get(key) || null;
       this.renderLinesToDom();
       this._syncToolbarUI();
+
       const curSec = (typeof dualStreamEngine !== 'undefined' && dualStreamEngine)
         ? dualStreamEngine.getCurrentSongTimeSec()
         : (this._lastSyncAudioSec || 0);
       this.syncTime(curSec, { forceScroll: isNewTrack });
-      if (this.showTranslation) {
-        this.ensureTranslationsForCurrent(track).then(() => {
-          if (this.currentTrackKey === key) this.renderLinesToDom({ skipSingStarNotify: true });
+
+      if (this.showTranslation && this.currentLyrics.length > 0) {
+        this.ensureTranslationsForCurrent(track).then((applied) => {
+          if (applied && this.currentTrackKey === key) this._applyTranslationsToDomOrRerender();
         }).catch(() => {});
       }
+    }
 
-      const stAfter = this.trackCalibrationState.get(key);
-      const effDurNow = (stAfter && stAfter.actualDur) || totalDurationSec || 0;
-      if (!this.isWhisperVerifiedFor(key, effDurNow)) {
-        const blobReady = (stAfter && stAfter.audioBlob instanceof Blob && stAfter.audioBlob.size >= 40000)
-          ? stAfter.audioBlob
-          : ((typeof dualStreamEngine !== 'undefined' && dualStreamEngine && dualStreamEngine.currentTrack && this._makeKey(dualStreamEngine.currentTrack) === key && dualStreamEngine.fullTrackBlob && dualStreamEngine.fullTrackBlob.size >= 40000)
-              ? dualStreamEngine.fullTrackBlob
-              : null);
-        if (blobReady) {
-          this._launchKaraokeWhisperAlignmentIfNeeded(track, key, lines, blobReady, effDurNow);
+    _setFollowBtnVisible(visible) {
+      const btn = document.getElementById('npKaraokeFollowBtn');
+      if (btn) btn.classList.toggle('hidden', !visible);
+    }
+
+    _cancelScrollAnimation() {
+      if (this._scrollAnim && this._scrollAnim.rafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this._scrollAnim.rafId);
+      }
+      this._scrollAnim = { rafId: null, startTop: 0, targetTop: 0, startMs: 0, durMs: 320 };
+      this._programmaticScrolling = false;
+      if (this._programmaticScrollTimer) {
+        clearTimeout(this._programmaticScrollTimer);
+        this._programmaticScrollTimer = null;
+      }
+    }
+
+    _animateScrollTo(box, rawTargetTop, durationMs = 340) {
+      if (!box) return;
+      const maxTop = Math.max(0, (box.scrollHeight || 0) - (box.clientHeight || 0));
+      const targetTop = Math.max(0, Math.min(maxTop, rawTargetTop));
+      const startTop = Number(box.scrollTop) || 0;
+      const delta = targetTop - startTop;
+      if (Math.abs(delta) < 1.5) return;
+
+      this._cancelScrollAnimation();
+      this._programmaticScrolling = true;
+
+      if (typeof requestAnimationFrame !== 'function' || durationMs <= 0) {
+        box.scrollTop = targetTop;
+        this._programmaticScrolling = false;
+        return;
+      }
+
+      const startMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const dur = Math.max(160, Math.min(520, durationMs));
+      const step = (nowMs) => {
+        if (!this._programmaticScrolling) return;
+        const elapsed = Math.max(0, nowMs - startMs);
+        const t = Math.min(1, elapsed / dur);
+        // Ease-out cubic suave para lectura móvil cómoda sin rebotes
+        const eased = 1 - Math.pow(1 - t, 3);
+        box.scrollTop = startTop + delta * eased;
+        if (t < 1) {
+          this._scrollAnim.rafId = requestAnimationFrame(step);
+        } else {
+          this._scrollAnim.rafId = null;
+          this._programmaticScrollTimer = setTimeout(() => {
+            this._programmaticScrolling = false;
+          }, 45);
         }
+      };
+      this._scrollAnim = { rafId: requestAnimationFrame(step), startTop, targetTop, startMs, durMs: dur };
+    }
+
+    _scrollElementIntoReadingZone(box, el, instant = false) {
+      if (!box || !el) return;
+      const viewH = Number(box.clientHeight) || 260;
+      const elTop = Number(el.offsetTop) || 0;
+      const elH = Number(el.clientHeight) || 44;
+      // Posición óptima de lectura karaoke (36% superior, dejando visibilidad amplia de los versos siguientes)
+      const targetTop = elTop - (viewH * 0.36) + (elH * 0.5);
+      this._animateScrollTo(box, targetTop, instant ? 0 : 340);
+    }
+
+    resumeAutoScroll(options = {}) {
+      this._isUserManualScrolling = false;
+      this._userDetachedScroll = false;
+      this._userScrollingUntil = 0;
+      this._userManualScrollUntil = 0;
+      this._setFollowBtnVisible(false);
+      if (options && options.skipScroll) return;
+
+      const box = this._domRefs.box || document.getElementById('npKaraokeScrollBox');
+      if (!box) return;
+      if (this._activeInterludeIdx >= 0 && this._domRefs.interludes[this._activeInterludeIdx]) {
+        this._scrollElementIntoReadingZone(box, this._domRefs.interludes[this._activeInterludeIdx].el, false);
+      } else if (this.activeLineIndex >= 0 && this._domRefs.lineEls[this.activeLineIndex]) {
+        this._scrollElementIntoReadingZone(box, this._domRefs.lineEls[this.activeLineIndex], false);
+      } else {
+        this._animateScrollTo(box, 0, 300);
       }
     }
 
@@ -5689,39 +5847,40 @@
       let downX = 0;
       let downY = 0;
       let pointerTracked = false;
-      let holdTimer = null;
-      let heldLineEl = null;
-      let holdTriggered = false;
-      let suppressClickUntilMs = 0;
 
-      const clearHold = () => {
-        if (holdTimer) {
-          clearTimeout(holdTimer);
-          holdTimer = null;
-        }
-        if (heldLineEl) {
-          try { heldLineEl.classList.remove('holding'); } catch (_) {}
-          heldLineEl = null;
-        }
+      const detachUserScroll = () => {
+        if (this._programmaticScrolling) return;
+        this._cancelScrollAnimation();
+        const isSynced = Array.isArray(this.currentLyrics) && this.currentLyrics.length > 0 && !this.currentLyrics[0]._isPlainOnly;
+        if (!isSynced) return;
+        this._userDetachedScroll = true;
+        this._userScrollingUntil = Date.now() + 4500;
+        this._userManualScrollUntil = this._userScrollingUntil;
+        this._updateFollowBtnForScrollPosition(box);
       };
 
-      const markUserScroll = () => {
-        if (!this._programmaticScrolling) {
-          this._userScrollingUntil = Date.now() + 3600;
-          this._userManualScrollUntil = this._userScrollingUntil;
-        }
-      };
-
-      box.addEventListener('wheel', () => {
-        clearHold();
-        markUserScroll();
+      box.addEventListener('wheel', detachUserScroll, { passive: true });
+      box.addEventListener('touchstart', () => {
+        this._isUserManualScrolling = true;
+        this._cancelScrollAnimation();
       }, { passive: true });
-      box.addEventListener('touchstart', markUserScroll, { passive: true });
-      box.addEventListener('scroll', () => {
-        clearHold();
-        if (!this._programmaticScrolling) {
-          this._userScrollingUntil = Date.now() + 3200;
+      box.addEventListener('touchmove', detachUserScroll, { passive: true });
+      box.addEventListener('touchend', () => {
+        this._isUserManualScrolling = false;
+        if (this._userDetachedScroll) {
+          this._userScrollingUntil = Date.now() + 4200;
           this._userManualScrollUntil = this._userScrollingUntil;
+        }
+      }, { passive: true });
+      box.addEventListener('scroll', () => {
+        if (!this._programmaticScrolling) {
+          const isSynced = Array.isArray(this.currentLyrics) && this.currentLyrics.length > 0 && !this.currentLyrics[0]._isPlainOnly;
+          if (isSynced) {
+            this._userDetachedScroll = true;
+            this._userScrollingUntil = Date.now() + 4200;
+            this._userManualScrollUntil = this._userScrollingUntil;
+            this._updateFollowBtnForScrollPosition(box);
+          }
         }
       }, { passive: true });
 
@@ -5729,91 +5888,22 @@
         downX = e.clientX ?? 0;
         downY = e.clientY ?? 0;
         pointerTracked = true;
-        holdTriggered = false;
-        suppressClickUntilMs = 0;
-        clearHold();
-        markUserScroll();
-
-        const lineEl = e.target && typeof e.target.closest === 'function'
-          ? e.target.closest('.np-karaoke-line[data-line-idx]')
-          : null;
-        const isPrimaryButton = (typeof e.button !== 'number' || e.button === 0);
-        if (lineEl && isPrimaryButton) {
-          const idx = parseInt(lineEl.getAttribute('data-line-idx'), 10);
-          if (Number.isFinite(idx)) {
-            heldLineEl = lineEl;
-            try { lineEl.classList.add('holding'); } catch (_) {}
-            holdTimer = setTimeout(() => {
-              holdTimer = null;
-              holdTriggered = true;
-              suppressClickUntilMs = Date.now() + 700;
-              try { lineEl.classList.remove('holding'); } catch (_) {}
-              heldLineEl = null;
-              if (window.DiscoverHomeApp && typeof window.DiscoverHomeApp.syncKaraokeLineByHold === 'function') {
-                window.DiscoverHomeApp.syncKaraokeLineByHold(idx);
-              }
-              const freshLineEl = document.getElementById(`karaokeLine_${idx}`);
-              if (freshLineEl) {
-                try {
-                  freshLineEl.classList.add('synced-flash');
-                  setTimeout(() => {
-                    try { freshLineEl.classList.remove('synced-flash'); } catch (_) {}
-                  }, 750);
-                } catch (_) {}
-              }
-            }, 480);
-          }
-        }
-      }, { passive: true });
-
-      box.addEventListener('pointermove', (e) => {
-        if (!pointerTracked || !holdTimer) return;
-        const dx = (e.clientX ?? downX) - downX;
-        const dy = (e.clientY ?? downY) - downY;
-        if (Math.hypot(dx, dy) > 10) {
-          clearHold();
-        }
-      }, { passive: true });
-
-      box.addEventListener('pointerup', () => {
-        if (holdTriggered) {
-          suppressClickUntilMs = Math.max(suppressClickUntilMs, Date.now() + 350);
-        }
-        clearHold();
       }, { passive: true });
 
       box.addEventListener('pointercancel', () => {
         pointerTracked = false;
-        holdTriggered = false;
-        suppressClickUntilMs = 0;
-        clearHold();
       }, { passive: true });
 
-      box.addEventListener('contextmenu', (e) => {
-        if (e.target && typeof e.target.closest === 'function' && e.target.closest('.np-karaoke-line[data-line-idx]')) {
-          if (typeof e.preventDefault === 'function') e.preventDefault();
-        }
-      });
-
       box.addEventListener('click', (e) => {
-        clearHold();
-        if (holdTriggered || Date.now() < suppressClickUntilMs) {
-          holdTriggered = false;
-          suppressClickUntilMs = 0;
-          pointerTracked = false;
-          if (typeof e.preventDefault === 'function') e.preventDefault();
-          if (typeof e.stopPropagation === 'function') e.stopPropagation();
-          return;
-        }
         const lineEl = e.target && typeof e.target.closest === 'function'
           ? e.target.closest('.np-karaoke-line[data-line-idx]')
           : null;
-        if (!lineEl) return;
+        if (!lineEl || lineEl.classList.contains('plain-line')) return;
         if (pointerTracked) {
           const dx = (e.clientX ?? downX) - downX;
           const dy = (e.clientY ?? downY) - downY;
           pointerTracked = false;
-          if (Math.hypot(dx, dy) > 12) return;
+          if (Math.hypot(dx, dy) > 10) return;
         }
         const idx = parseInt(lineEl.getAttribute('data-line-idx'), 10);
         if (Number.isFinite(idx) && window.DiscoverHomeApp && typeof window.DiscoverHomeApp.seekToKaraokeLine === 'function') {
@@ -5822,45 +5912,309 @@
       });
     }
 
+    _updateFollowBtnForScrollPosition(box) {
+      if (!box || !this._userDetachedScroll) {
+        this._setFollowBtnVisible(false);
+        return;
+      }
+      const targetEl = (this._activeInterludeIdx >= 0 && this._domRefs.interludes[this._activeInterludeIdx]?.el) ||
+                       (this.activeLineIndex >= 0 && this._domRefs.lineEls[this.activeLineIndex]);
+      if (!targetEl) {
+        this._setFollowBtnVisible(false);
+        return;
+      }
+      const viewH = Number(box.clientHeight) || 260;
+      const idealTop = Math.max(0, (Number(targetEl.offsetTop) || 0) - viewH * 0.36 + (Number(targetEl.clientHeight) || 40) * 0.5);
+      const dist = Math.abs((Number(box.scrollTop) || 0) - idealTop);
+      this._setFollowBtnVisible(dist > Math.max(68, viewH * 0.28));
+    }
+
     _bindManualScrollSync(box) {
       return this._bindKaraokeScrollInteraction(box);
     }
 
-    renderLinesToDom(options = {}) {
+    _buildGroupedWordHtml(words) {
+      // Agrupa sílabas consecutivas de la MISMA palabra dentro de .np-karaoke-word-group (white-space: nowrap)
+      // para evitar saltos de línea a mitad de palabra en pantallas móviles.
+      const groups = [];
+      let currentGroup = [];
+      for (let wi = 0; wi < words.length; wi++) {
+        const w = words[wi];
+        const raw = String(w?.text ?? '');
+        if (!raw) continue;
+        const leadSpace = /^\s+/.test(raw);
+        const trailSpace = /\s+$/.test(raw);
+        const core = raw.trim();
+        if (!core) {
+          if (currentGroup.length > 0) {
+            groups.push({ tokens: currentGroup, trailingSpace: true });
+            currentGroup = [];
+          }
+          continue;
+        }
+        if (leadSpace && currentGroup.length > 0) {
+          groups.push({ tokens: currentGroup, trailingSpace: true });
+          currentGroup = [];
+        }
+        currentGroup.push({ wi, core });
+        if (trailSpace) {
+          groups.push({ tokens: currentGroup, trailingSpace: true });
+          currentGroup = [];
+        }
+      }
+      if (currentGroup.length > 0) {
+        groups.push({ tokens: currentGroup, trailingSpace: false });
+      }
+
+      return groups.map((g, gi) => {
+        const inner = g.tokens.map(tok =>
+          `<span class="np-karaoke-word" data-widx="${tok.wi}">${escapeHtmlSafe(tok.core)}</span>`
+        ).join('');
+        const sep = (g.trailingSpace && gi < groups.length - 1) ? ' ' : '';
+        return (g.tokens.length > 1)
+          ? `<span class="np-karaoke-word-group">${inner}</span>${sep}`
+          : `${inner}${sep}`;
+      }).join('');
+    }
+
+    _computeInterludesForLines(lines) {
+      if (!Array.isArray(lines) || lines.length === 0 || lines[0]._isPlainOnly) return [];
+      const out = [];
+      const firstStart = Number(lines[0].timeSec) || 0;
+      if (firstStart >= 4.8) {
+        out.push({
+          id: 'interlude_intro',
+          beforeLineIdx: 0,
+          startSec: 0,
+          endSec: firstStart,
+          label: 'Intro'
+        });
+      }
+      for (let i = 1; i < lines.length; i++) {
+        const prev = lines[i - 1];
+        const cur = lines[i];
+        const prevStart = Number(prev.timeSec) || 0;
+        const prevEnd = Number.isFinite(Number(prev.endTimeSec)) ? Number(prev.endTimeSec) : (prevStart + 3.2);
+        const curStart = Number(cur.timeSec) || 0;
+        const gap = curStart - prevEnd;
+        if (gap >= 4.5) {
+          out.push({
+            id: `interlude_${i}`,
+            beforeLineIdx: i,
+            startSec: prevEnd,
+            endSec: curStart,
+            label: 'Instrumental'
+          });
+        }
+      }
+      return out;
+    }
+
+    _applyTranslationsToDomOrRerender() {
+      const box = this._domRefs.box || document.getElementById('npKaraokeScrollBox');
+      if (!box || !Array.isArray(this.currentLyrics) || this.currentLyrics.length === 0) return;
+      if (this._domRefs.lineEls.length !== this.currentLyrics.length) {
+        this.renderLinesToDom();
+        return;
+      }
+      for (let i = 0; i < this.currentLyrics.length; i++) {
+        const el = this._domRefs.lineEls[i];
+        if (!el) continue;
+        const line = this.currentLyrics[i];
+        const origNorm = this._normMatch(line.text || '');
+        const transNorm = this._normMatch(line.translatedText || '');
+        const showSub = Boolean(this.showTranslation && line.translatedText && transNorm && transNorm !== origNorm);
+        let subEl = el.querySelector ? el.querySelector('.np-karaoke-subline') : null;
+        if (showSub) {
+          if (!subEl && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            subEl = document.createElement('span');
+            subEl.className = 'np-karaoke-subline';
+            el.appendChild(subEl);
+          }
+          if (subEl) subEl.textContent = line.translatedText;
+        } else if (subEl && typeof subEl.remove === 'function') {
+          subEl.remove();
+        }
+      }
+    }
+
+    renderLinesToDom() {
       const box = document.getElementById('npKaraokeScrollBox');
       if (!box) return;
       this._bindKaraokeScrollInteraction(box);
       this._syncToolbarUI();
+
       if (!Array.isArray(this.currentLyrics) || this.currentLyrics.length === 0) {
-        box.innerHTML = `<p class="np-karaoke-placeholder">Letra no disponible para esta pista.</p>`;
+        this._domRefs = { box, lineEls: [], wordRefsByLine: [], interludes: [], renderedKey: this.currentTrackKey, renderedSig: 'empty' };
+        this._setFollowBtnVisible(false);
+        box.innerHTML = `<div class="np-karaoke-placeholder">No hay letra disponible para esta pista.</div>`;
         return;
       }
 
-      const userOff = Number(this.timeOffsetSec || 0);
+      const isPlainOnly = Boolean(this.currentLyrics[0]._isPlainOnly);
       this._lastRenderedTrackKey = this.currentTrackKey;
-      box.innerHTML = this.currentLyrics.map((line, idx) => {
-        const effLineSec = Math.max(0, (Number(line.timeSec) || 0) - userOff);
+      const interludes = isPlainOnly ? [] : this._computeInterludesForLines(this.currentLyrics);
+      const interludeByBefore = new Map();
+      interludes.forEach((inter, idx) => interludeByBefore.set(inter.beforeLineIdx, { ...inter, idx }));
+
+      const htmlParts = [];
+      for (let idx = 0; idx < this.currentLyrics.length; idx++) {
+        const line = this.currentLyrics[idx];
+        const inter = interludeByBefore.get(idx);
+        if (inter) {
+          htmlParts.push(
+            `<div id="karaokeInterlude_${inter.idx}" class="np-karaoke-interlude" data-interlude-idx="${inter.idx}" aria-label="${escapeHtmlSafe(inter.label)}">` +
+              `<span class="np-karaoke-interlude-dot"></span>` +
+              `<span class="np-karaoke-interlude-dot"></span>` +
+              `<span class="np-karaoke-interlude-dot"></span>` +
+              `<span class="np-karaoke-interlude-lbl">${escapeHtmlSafe(inter.label)}</span>` +
+            `</div>`
+          );
+        }
+
         let contentHtml = '';
-        if (Array.isArray(line.words) && line.words.length > 1) {
-          contentHtml = line.words.map((w, wi) =>
-            `<span class="np-karaoke-word" data-word-time="${w.timeSec}" data-widx="${wi}">${escapeHtmlSafe(w.text)}</span>`
-          ).join('');
+        if (!isPlainOnly && Array.isArray(line.words) && line.words.length >= 2) {
+          contentHtml = this._buildGroupedWordHtml(line.words);
         } else {
           contentHtml = `<span class="np-karaoke-line-text">${escapeHtmlSafe(line.text)}</span>`;
         }
-        const origNorm = String(line.text || '').trim().toLowerCase();
-        const transNorm = String(line.translatedText || '').trim().toLowerCase();
-        const showSub = Boolean(this.showTranslation && line.translatedText && transNorm && transNorm !== origNorm);
-        return `
-          <div id="karaokeLine_${idx}" class="np-karaoke-line" data-line-idx="${idx}" title="Toca para saltar a ${this._formatMmSs(effLineSec)} · Mantén pulsado para sincronizar aquí">
-            <div class="np-karaoke-main-row">${contentHtml}<span class="np-karaoke-line-time">${this._formatMmSs(effLineSec)}</span></div>
-            ${showSub ? `<span class="np-karaoke-subline">${escapeHtmlSafe(line.translatedText)}</span>` : ''}
-          </div>
-        `;
-      }).join('');
 
-      if (!options?.skipSingStarNotify && window.SingStarVocalEngine && typeof window.SingStarVocalEngine.onLyricsUpdated === 'function') {
-        window.SingStarVocalEngine.onLyricsUpdated(this.currentTrack, this.currentLyrics, userOff);
+        const origNorm = this._normMatch(line.text || '');
+        const transNorm = this._normMatch(line.translatedText || '');
+        const showSub = Boolean(this.showTranslation && line.translatedText && transNorm && transNorm !== origNorm);
+        const lineCls = isPlainOnly ? 'np-karaoke-line plain-line' : 'np-karaoke-line upcoming';
+        const titleAttr = isPlainOnly ? '' : ` title="Toca para ir a ${this._formatMmSs(line.timeSec)}"`;
+
+        htmlParts.push(
+          `<div id="karaokeLine_${idx}" class="${lineCls}" data-line-idx="${idx}"${titleAttr}>` +
+            `<div class="np-karaoke-main-row">${contentHtml}</div>` +
+            (showSub ? `<span class="np-karaoke-subline">${escapeHtmlSafe(line.translatedText)}</span>` : '') +
+          `</div>`
+        );
+      }
+
+      const attr = this.currentMeta && this.currentMeta.attribution;
+      if (attr && attr.text) {
+        const safeUrl = (attr.url && /^https?:\/\//i.test(attr.url)) ? attr.url : '';
+        htmlParts.push(
+          safeUrl
+            ? `<div class="np-karaoke-attribution"><a href="${escapeHtmlSafe(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtmlSafe(attr.text)}</a></div>`
+            : `<div class="np-karaoke-attribution">${escapeHtmlSafe(attr.text)}</div>`
+        );
+      }
+
+      box.innerHTML = htmlParts.join('');
+
+      // Cachear referencias DOM para actualización a 60 fps con 0 consultas al DOM por fotograma
+      const lineEls = new Array(this.currentLyrics.length);
+      const wordRefsByLine = new Array(this.currentLyrics.length);
+      for (let i = 0; i < this.currentLyrics.length; i++) {
+        const el = document.getElementById(`karaokeLine_${i}`);
+        lineEls[i] = el || null;
+        const line = this.currentLyrics[i];
+        if (!isPlainOnly && el && Array.isArray(line.words) && line.words.length >= 2 && typeof el.querySelectorAll === 'function') {
+          const spans = el.querySelectorAll('.np-karaoke-word[data-widx]');
+          const refs = [];
+          for (let s = 0; s < spans.length; s++) {
+            const sp = spans[s];
+            const wi = parseInt(sp.getAttribute('data-widx'), 10);
+            const wObj = line.words[wi];
+            if (!wObj) continue;
+            const startSec = Number(wObj.timeSec) || Number(line.timeSec) || 0;
+            const nextW = line.words[wi + 1];
+            const fallbackEnd = nextW
+              ? Math.max(startSec + 0.08, Number(nextW.timeSec) || (startSec + 0.28))
+              : Math.max(startSec + 0.14, Number(line.endTimeSec) || (startSec + 0.45));
+            const endSec = (Number.isFinite(Number(wObj.endSec)) && Number(wObj.endSec) > startSec + 0.04)
+              ? Number(wObj.endSec)
+              : fallbackEnd;
+            refs.push({ el: sp, startSec, endSec, state: 0, lastPct: -1 });
+          }
+          wordRefsByLine[i] = refs;
+        } else {
+          wordRefsByLine[i] = null;
+        }
+      }
+
+      const cachedInterludes = interludes.map((inter, idx) => {
+        const el = document.getElementById(`karaokeInterlude_${idx}`);
+        const dots = (el && typeof el.querySelectorAll === 'function')
+          ? Array.from(el.querySelectorAll('.np-karaoke-interlude-dot'))
+          : [];
+        return { ...inter, el, dots, litCount: -1 };
+      });
+
+      this._domRefs = {
+        box,
+        lineEls,
+        wordRefsByLine,
+        interludes: cachedInterludes,
+        renderedKey: this.currentTrackKey,
+        renderedSig: `${this.currentLyrics.length}_${isPlainOnly ? 'plain' : 'sync'}`
+      };
+      if (isPlainOnly) this._setFollowBtnVisible(false);
+    }
+
+    _getHighResPlaybackSec() {
+      const hasEngine = (typeof dualStreamEngine !== 'undefined' && dualStreamEngine);
+      const rawSec = hasEngine ? Math.max(0, Number(dualStreamEngine.getCurrentSongTimeSec()) || 0) : (this._lastSyncAudioSec || 0);
+      const playing = hasEngine ? Boolean(dualStreamEngine.isPlaying()) : false;
+      const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const a = this._clockAnchor;
+
+      if (
+        !a ||
+        a.trackKey !== this.currentTrackKey ||
+        a.wasPlaying !== playing ||
+        Math.abs(rawSec - a.rawSec) > 0.002
+      ) {
+        this._clockAnchor = { rawSec, perfMs: nowMs, trackKey: this.currentTrackKey, wasPlaying: playing };
+        return rawSec;
+      }
+      if (!playing) return rawSec;
+      // Interpolar suavemente entre ticks de audio (~100-250ms en WebView móvil) con tope seguro de 280ms
+      const extraSec = Math.min(0.28, Math.max(0, (nowMs - a.perfMs) / 1000));
+      return rawSec + extraSec;
+    }
+
+    startRealtimeLoop() {
+      if (this._rafId || typeof requestAnimationFrame !== 'function') return;
+      const tick = () => {
+        const modal = document.getElementById('nowPlayingTurntableModal');
+        const stage = document.getElementById('npKaraokeStageContainer');
+        const isVisible = Boolean(modal && modal.classList.contains('open') && stage && !stage.classList.contains('hidden'));
+        if (!isVisible) {
+          this._rafId = null;
+          return;
+        }
+        if (typeof dualStreamEngine !== 'undefined' && dualStreamEngine && dualStreamEngine.currentTrack) {
+          const sec = this._getHighResPlaybackSec();
+          this._renderFrameAtTime(sec, { fromRaf: true });
+        }
+        this._rafId = requestAnimationFrame(tick);
+      };
+      this._rafId = requestAnimationFrame(tick);
+    }
+
+    stopRealtimeLoop() {
+      if (this._rafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this._rafId);
+      }
+      this._rafId = null;
+      this._cancelScrollAnimation();
+    }
+
+    _resetWordRefsForLine(lineIdx) {
+      const refs = this._domRefs.wordRefsByLine && this._domRefs.wordRefsByLine[lineIdx];
+      if (!refs) return;
+      for (let i = 0; i < refs.length; i++) {
+        const r = refs[i];
+        if (r.state !== 0 || r.lastPct !== -1) {
+          r.el.classList.remove('is-singing', 'is-sung');
+          r.el.style.removeProperty('--kp');
+          r.state = 0;
+          r.lastPct = -1;
+        }
       }
     }
 
@@ -5868,10992 +6222,179 @@
       const opts = (typeof options === 'boolean')
         ? { forceScroll: options }
         : (options && typeof options === 'object' ? options : {});
+      const sec = Math.max(0, Number(currentSec || 0));
+      const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const playing = (typeof dualStreamEngine !== 'undefined' && dualStreamEngine) ? Boolean(dualStreamEngine.isPlaying()) : false;
+      if (opts.forceScroll || Number.isFinite(opts.immediateLineIdx)) {
+        this._clockAnchor = { rawSec: sec, perfMs: nowMs, trackKey: this.currentTrackKey, wasPlaying: playing };
+      }
+      this._renderFrameAtTime(sec, opts);
+    }
+
+    _renderFrameAtTime(currentSec, opts = {}) {
       const forceScroll = Boolean(opts.forceScroll);
       const immediateLineIdx = opts.immediateLineIdx;
+      const cur = Math.max(0, Number(currentSec || 0));
+      this._lastSyncAudioSec = cur;
 
-      this._lastSyncAudioSec = Math.max(0, Number(currentSec || 0));
       if (!Array.isArray(this.currentLyrics) || this.currentLyrics.length === 0) return;
+      if (this.currentLyrics[0]._isPlainOnly) return;
 
-      const box = document.getElementById('npKaraokeScrollBox');
+      const box = this._domRefs.box || document.getElementById('npKaraokeScrollBox');
       if (box && this._lastRenderedTrackKey !== this.currentTrackKey) {
         this.renderLinesToDom();
       }
 
-      const cur = this._lastSyncAudioSec;
-      const userOff = Number(this.timeOffsetSec || 0);
-      const adjSec = Math.max(0, cur + userOff);
+      const lookaheadCur = cur + 0.04;
+      const interludes = this._domRefs.interludes || [];
 
+      // 1) Comprobar si estamos en una pausa instrumental activa
+      let activeInterludeIdx = -1;
+      if (!Number.isFinite(immediateLineIdx)) {
+        for (let k = 0; k < interludes.length; k++) {
+          const inter = interludes[k];
+          if (lookaheadCur >= inter.startSec + 0.12 && lookaheadCur < inter.endSec - 0.08) {
+            activeInterludeIdx = k;
+            break;
+          }
+        }
+      }
+
+      // 2) Determinar la línea vocal activa
       let activeIdx = -1;
       if (Number.isFinite(immediateLineIdx) && immediateLineIdx >= 0 && immediateLineIdx < this.currentLyrics.length) {
         activeIdx = immediateLineIdx;
-      } else {
-        for (let i = 0; i < this.currentLyrics.length; i++) {
-          const line = this.currentLyrics[i];
-          const effLineSec = Math.max(0, Number(line.timeSec || 0) - userOff);
-          if (cur + 0.16 >= effLineSec) {
-            activeIdx = i;
+        activeInterludeIdx = -1;
+      } else if (activeInterludeIdx === -1) {
+        // Búsqueda lineal/binaria rápida
+        let lo = 0;
+        let hi = this.currentLyrics.length - 1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const tMid = Number(this.currentLyrics[mid].timeSec) || 0;
+          if (lookaheadCur >= tMid) {
+            activeIdx = mid;
+            lo = mid + 1;
           } else {
-            break;
+            hi = mid - 1;
           }
         }
       }
 
+      // 3) Actualizar indicadores de pausa instrumental (3 puntos progresivos a 60 fps)
+      const prevInterludeIdx = this._activeInterludeIdx;
+      if (interludes.length > 0) {
+        for (let k = 0; k < interludes.length; k++) {
+          const inter = interludes[k];
+          if (!inter.el) continue;
+          const isAct = (k === activeInterludeIdx);
+          const isPast = (lookaheadCur >= inter.endSec - 0.08);
+          if (prevInterludeIdx !== activeInterludeIdx || forceScroll) {
+            inter.el.classList.toggle('active', isAct);
+            inter.el.classList.toggle('past', !isAct && isPast);
+          }
+          if (isAct && inter.dots.length === 3) {
+            const prog = Math.max(0, Math.min(1, (cur - inter.startSec) / Math.max(0.5, inter.endSec - inter.startSec)));
+            const litCount = prog >= 0.68 ? 3 : (prog >= 0.36 ? 2 : (prog >= 0.05 ? 1 : 0));
+            if (inter.litCount !== litCount) {
+              inter.litCount = litCount;
+              inter.dots[0].classList.toggle('lit', litCount >= 1);
+              inter.dots[1].classList.toggle('lit', litCount >= 2);
+              inter.dots[2].classList.toggle('lit', litCount >= 3);
+            }
+          } else if (!isAct && inter.litCount !== 0) {
+            inter.litCount = 0;
+            for (let d = 0; d < inter.dots.length; d++) inter.dots[d].classList.remove('lit');
+          }
+        }
+      }
+      this._activeInterludeIdx = activeInterludeIdx;
+
+      // 4) Actualizar progreso palabra/sílaba a 60 fps en la línea activa (--kp 0% -> 100%)
       const prevActiveIdx = this.activeLineIndex;
       if (prevActiveIdx >= 0 && prevActiveIdx !== activeIdx) {
-        const prevEl = document.getElementById(`karaokeLine_${prevActiveIdx}`);
-        if (prevEl && typeof prevEl.querySelectorAll === 'function') {
-          const prevWords = prevEl.querySelectorAll('.np-karaoke-word.sung');
-          for (const pw of prevWords) pw.classList.remove('sung');
-        }
+        this._resetWordRefsForLine(prevActiveIdx);
       }
 
       if (activeIdx >= 0) {
-        const activeElNow = document.getElementById(`karaokeLine_${activeIdx}`);
-        if (activeElNow && typeof activeElNow.querySelectorAll === 'function') {
-          const wordNodes = activeElNow.querySelectorAll('.np-karaoke-word[data-word-time]');
-          if (wordNodes && wordNodes.length > 0) {
-            for (const wn of wordNodes) {
-              const wt = parseFloat(wn.getAttribute('data-word-time')) || 0;
-              wn.classList.toggle('sung', adjSec + 0.08 >= wt);
+        const wordRefs = this._domRefs.wordRefsByLine && this._domRefs.wordRefsByLine[activeIdx];
+        if (wordRefs && wordRefs.length > 0) {
+          for (let wi = 0; wi < wordRefs.length; wi++) {
+            const r = wordRefs[wi];
+            if (lookaheadCur < r.startSec) {
+              if (r.state !== 0 || r.lastPct !== 0) {
+                r.el.classList.remove('is-singing', 'is-sung');
+                r.el.style.setProperty('--kp', '0%');
+                r.state = 0;
+                r.lastPct = 0;
+              }
+            } else if (lookaheadCur >= r.endSec) {
+              if (r.state !== 2) {
+                r.el.classList.remove('is-singing');
+                r.el.classList.add('is-sung');
+                r.el.style.setProperty('--kp', '100%');
+                r.state = 2;
+                r.lastPct = 100;
+              }
+            } else {
+              const span = Math.max(0.06, r.endSec - r.startSec);
+              const pct = Math.max(0, Math.min(100, ((lookaheadCur - r.startSec) / span) * 100));
+              if (r.state !== 1) {
+                r.el.classList.remove('is-sung');
+                r.el.classList.add('is-singing');
+                r.state = 1;
+              }
+              if (Math.abs(pct - r.lastPct) >= 0.5) {
+                r.el.style.setProperty('--kp', `${pct.toFixed(1)}%`);
+                r.lastPct = pct;
+              }
             }
           }
         }
       }
 
-      if (!forceScroll && activeIdx === prevActiveIdx) return;
+      // 5) Transición de línea activa / pausa instrumental + auto-scroll suave
+      const lineChanged = (activeIdx !== prevActiveIdx) || (activeInterludeIdx !== prevInterludeIdx);
+      if (!forceScroll && !lineChanged) return;
       this.activeLineIndex = activeIdx;
 
-      if (!box) return;
+      const lineEls = this._domRefs.lineEls || [];
+      const effectiveRefIdx = activeIdx >= 0
+        ? activeIdx
+        : (activeInterludeIdx >= 0 ? (interludes[activeInterludeIdx].beforeLineIdx - 1) : -1);
 
-      for (let i = 0; i < this.currentLyrics.length; i++) {
-        const el = document.getElementById(`karaokeLine_${i}`);
+      for (let i = 0; i < lineEls.length; i++) {
+        const el = lineEls[i];
         if (!el) continue;
-        el.classList.toggle('active', i === activeIdx);
-        el.classList.toggle('past', activeIdx >= 0 && i < activeIdx);
+        const isAct = (activeIdx >= 0 && i === activeIdx);
+        const isPast = (!isAct && effectiveRefIdx >= 0 && i <= effectiveRefIdx);
+        const isNextUp = (!isAct && !isPast && i === effectiveRefIdx + 1);
+        el.classList.toggle('active', isAct);
+        el.classList.toggle('past', isPast);
+        el.classList.toggle('next-up', isNextUp);
+        el.classList.toggle('upcoming', !isAct && !isPast && !isNextUp);
       }
 
-      const canAutoScroll = forceScroll || (!this._isUserManualScrolling && Date.now() >= Math.max(this._userScrollingUntil || 0, this._userManualScrollUntil || 0));
-      if (!canAutoScroll || box.offsetParent === null) return;
-
-      this._programmaticScrolling = true;
-      if (this._programmaticScrollTimer) clearTimeout(this._programmaticScrollTimer);
-      if (activeIdx >= 0) {
-        const activeEl = document.getElementById(`karaokeLine_${activeIdx}`);
-        if (activeEl) {
-          const targetScroll = activeEl.offsetTop - (box.clientHeight / 2) + (activeEl.clientHeight / 2);
-          box.scrollTo({ top: Math.max(0, targetScroll), behavior: 'smooth' });
-        }
-      } else {
-        box.scrollTo({ top: 0, behavior: 'smooth' });
+      if (!box) return;
+      const nowWall = Date.now();
+      if (this._userDetachedScroll && !this._isUserManualScrolling && nowWall >= Math.max(this._userScrollingUntil || 0, this._userManualScrollUntil || 0)) {
+        this._userDetachedScroll = false;
+        this._setFollowBtnVisible(false);
       }
-      this._programmaticScrollTimer = setTimeout(() => {
-        this._programmaticScrolling = false;
-      }, 420);
-    }
-  }
 
-
-  // =========================================================================
-  // 3B. SINGSTAR PRO STUDIO ENGINE (FULLSCREEN + VITERBI ACOUSTIC SYLLABLES + MONOTONIC YIN PITCH)
-  // =========================================================================
-  class SingStarVocalEngine {
-    constructor(karaokeService) {
-      this.karaokeService = karaokeService;
-      this.audioEngine = null;
-      this.isActive = false;
-      this.isPreparingSong = false;
-      this.voiceGuideDemo = false;
-      this.vocalReducerActive = false;
-      this.audibleToneGuide = false;
-
-      // Registro de octava vocal estable para toda la canción (NUNCA pliega nota por nota)
-      // Modos: 'auto' | '-12' | '0' | '+12'
-      this.octaveRegisterMode = 'auto';
-      this.autoDetectedOctaveShift = 0;
-      this._userRawMidiSamples = [];
-      this._hasInitialOctaveLock = false;
-
-      // Estado del Paquete Descargable SingStar Pro HD
-      this.PRO_PACK_STORAGE_KEY = 'beatstar_singstar_pro_pack_installed_v2';
-      this.proPackInstalled = false;
-      this.proPackTables = null;
-      this._checkProPackInstalled();
-
-      // Estado de micrófono en tiempo real (MPM / NSDF Key-Maxima 75-1050 Hz con histéresis y freeze 450 ms)
-      this.micStream = null;
-      this.micAudioCtx = null;
-      this.micAnalyser = null;
-      this.micSource = null;
-      this.micTimeBuf = null;
-      this.micPermissionDenied = false;
-      this.noiseFloorRms = 0.0045;
-      this.speakerBleedRms = 0.0052;
-      this.liveGateThreshold = 0.0085;
-      this._voicedConfirmStreak = 0;
-      this._lastRawWebMicFreq = 0;
-      this._wasMicVoiced = false;
-      this._noiseFloorFreezeUntilMs = 0;
-      this._webMicMedianBuf = [];
-      this._webMicRecalibFrames = 32;
-      this._webMicRecalibSum = 0;
-      this._webMicRecalibCount = 0;
-      this.micSensitivity = 1.0;
-      try {
-        const savedSens = parseFloat(localStorage.getItem('beatstar_singstar_mic_sens_v1'));
-        if (Number.isFinite(savedSens) && savedSens >= 0.45 && savedSens <= 1.85) {
-          this.micSensitivity = savedSens;
-        }
-      } catch (_) {}
-
-      // Pool de workers neuronales Whisper ONNX (hasta 2 hilos paralelos reales en CPU multi-core sin COOP/COEP)
-      this._whisperWorker = null;
-      this._whisperWorkers = [];
-      this._whisperWorkerBusy = [];
-      const hwCores = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 2;
-      const devMemGb = (typeof navigator !== 'undefined' && Number(navigator.deviceMemory)) || 0;
-      // Evitar cargar 2 modelos ONNX de 40 MB a la vez en móviles/equipos con poca RAM/CPU (ralentiza el arranque en frío)
-      this._whisperWorkerPoolSize = (hwCores >= 6 && (!devMemGb || devMemGb >= 6)) ? 2 : 1;
-      this._whisperWorkerCallbacks = new Map();
-      this._whisperWorkerSeq = 0;
-      this._whisperStatusListener = null;
-      this._whisperWorkerFailed = false;
-      this._activeWhisperTrackKey = '';
-      this._activeWhisperPromise = null;
-      this._whisperJobToken = 0;
-      this.isTranscribingWhisper = false;
-      this._inOnLyricsUpdated = false;
-      this._activeDecodedTrackKey = '';
-      this._activeDecodedBundle = null;
-      this._decodeInflightKey = '';
-      this._decodeInflightPromise = null;
-
-      // Sintetizador de Tono Guía Audible (para escuchar la nota exacta de cada sílaba)
-      this._guideSynthCtx = null;
-      this._guideOscMain = null;
-      this._guideOscSub = null;
-      this._guideGain = null;
-      this._lastGuideMidi = null;
-
-      // Reductor de voz original (Mid-Side / Cancelación de fase central en WebAudio)
-      this._fxAudioCtx = null;
-      this._fxBoundAudioEl = null;
-      this._fxDryGain = null;
-      this._fxKarGain = null;
-
-      // Contorno melódico vocal real (STFT Center-Vocal Isolation + Viterbi) y tonalidad musical
-      this.currentTrackKey = '';
-      this.audioRibbons = []; // Reservado inactivo: SingStar puntúa y dibuja siempre sobre la letra real (pitchNotes)
-      this.songKeyNameEs = '';
-      this.songKeyShortEs = '';
-      this.songKeyPc = -1;
-      this.songMode = '';
-      this.songScaleMask = null; // Uint8Array(12)
-      this.chromaMaskFrames = null; // Uint16Array @ chromaFrameHz
-      this.chromaFrameHz = 4;
-      this.pitchNotes = []; // [{ id, lineIdx, wordIdx, text, displayText, startSec, endSec, midi, freqHz, isGolden, hitFrames, totalFrames, fillRatio, goldenAwarded, dspReal }]
-      this.phraseWindows = []; // [{ lineIdx, startSec, endSec, text, syllables, judged }]
-      this.centerMidi = 62; // RE4
-      this.axisMinMidi = 50; // RE3 (Abajo = Graves)
-      this.axisMaxMidi = 74; // RE5 (Arriba = Agudos)
-      this._lockedAxisTrackKey = '';
-      this._lockedAxisHasDsp = false;
-      this.hasDspMelody = false;
-      this.hasAcousticSyllables = false;
-      this.studioAnalysisCache = new Map(); // trackKey -> { dspContour, acousticLines, isFullySynced100, hasStftViterbiMelody, ... }
-      this._prepToken = 0;
-      this.isWaitingFor100SyncGate = false;
-      this._gateWasPlayingOnEnter = false;
-      this._gateEntrySec = 0;
-      this._gateState = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
-      this._fft2048Tables = null;
-      this._fft1024Tables = null;
-
-      // Estado de barra de progreso táctil de ancho completo (scrubbing preciso sin saltos)
-      this._isScrubbingTimeline = false;
-      this._scrubPreviewSec = 0;
-      this._scrubCommitLatch = null;
-
-      // Estado instantáneo de la voz del usuario (Estrictamente monotónico: más agudo = más arriba, más grave = más abajo)
-      this.rawUserMidi = null;
-      this.liveUserMidi = null;
-      this.smoothedUserMidi = null;
-      this.liveUserFreqHz = 0;
-      this.liveUserRms = 0;
-      this.liveNoteLabel = '--';
-      this.liveTargetKicker = 'META';
-      this.liveTargetNoteLabel = '--';
-      this.liveTargetNoteHz = '';
-      this.liveStatusText = 'CANTA';
-      this.liveStatusTier = 'idle'; // 'idle' | 'perfect' | 'good' | 'near' | 'off'
-      this.liveSemitoneDelta = 0;
-      this._lastVoicedWallMs = 0;
-      this._lastVoicedMidi = 62;
-      this._vibratoHistory = [];
-      this._lastVibratoAwardMs = 0;
-      this._lastTeleprompterLineIdx = -2;
-      this._lastTeleprompterSylIdx = -2;
-      this._camMinMidi = null;
-      this._camMaxMidi = null;
-      this._bgDspKey = '';
-
-      // Puntuación, combo, fiebre y partículas
-      this.score = 0;
-      this.displayScore = 0;
-      this.streak = 0;
-      this.maxStreak = 0;
-      this.multiplier = 1;
-      this.feverMeter = 0;
-      this.isFever = false;
-      this.goldenHitCount = 0;
-      this.goldenTotalCount = 0;
-      this.tunedFramesCount = 0;
-      this.sungFramesCount = 0;
-      this.sessionClefsClaimed = 0;
-
-      // Historial visual
-      this.voiceTrail = [];
-      this.particles = [];
-      this.floatingPopups = [];
-      this.rafId = null;
-      this._lastFrameMs = 0;
-
-      this.NOTE_NAMES_ES = ['DO', 'DO#', 'RE', 'RE#', 'MI', 'FA', 'FA#', 'SOL', 'SOL#', 'LA', 'LA#', 'SI'];
-    }
-
-    attachAudioEngine(engine) {
-      this.audioEngine = engine;
-    }
-
-    _setSyncStatusChip(text = '', mode = '') {
-      const chip = document.getElementById('ssProSyncStatusChip');
-      if (!chip) return;
-      const clean = String(text || '').trim();
-      if (!clean) {
-        chip.classList.add('hidden');
-        chip.classList.remove('synced', 'ready', 'working');
-        chip.textContent = '';
+      const canAutoScroll = forceScroll || (!this._isUserManualScrolling && !this._userDetachedScroll);
+      if (!canAutoScroll) {
+        this._updateFollowBtnForScrollPosition(box);
         return;
       }
-      chip.textContent = clean;
-      chip.classList.remove('hidden', 'synced', 'ready', 'working');
-      if (mode === 'synced' || mode === 'ready') {
-        chip.classList.add('synced', 'ready');
-      } else if (mode === 'working') {
-        chip.classList.add('working');
-      }
-    }
+      if (box.offsetParent === null) return;
 
-    setMicSensitivity(level = 1.0) {
-      const clamped = Math.max(0.45, Math.min(1.85, Number(level) || 1.0));
-      this.micSensitivity = +clamped.toFixed(2);
-      try {
-        localStorage.setItem('beatstar_singstar_mic_sens_v1', String(this.micSensitivity));
-      } catch (_) {}
-      if (window.AndroidNative && typeof window.AndroidNative.setVocalMicSensitivity === 'function') {
-        try {
-          window.AndroidNative.setVocalMicSensitivity(this.micSensitivity);
-        } catch (_) {}
-      }
-      const valEl = document.getElementById('ssProMicSensVal');
-      const slEl = document.getElementById('ssProMicSensSlider');
-      const pct = Math.round(this.micSensitivity * 100);
-      if (valEl) valEl.textContent = `${pct}%`;
-      if (slEl && document.activeElement !== slEl) slEl.value = String(pct);
-    }
-
-    recalibrateMicNoiseFloor() {
-      this._webMicRecalibFrames = 45;
-      this._webMicRecalibSum = 0;
-      this._webMicRecalibCount = 0;
-      this._voicedConfirmStreak = 0;
-      this._lastRawWebMicFreq = 0;
-      this.liveUserMidi = null;
-      this.smoothedUserMidi = null;
-      if (window.AndroidNative && typeof window.AndroidNative.recalibrateVocalMic === 'function') {
-        try {
-          window.AndroidNative.recalibrateVocalMic();
-        } catch (_) {}
-      }
-      this._spawnPopup('CALIBRANDO RUIDO', 'Mantén silencio 0.5s para aislar tu voz', '#38bdf8', 1200);
-    }
-
-    _ensureWhisperPipelineLoaded(onStatus = null) {
-      return new Promise((resolve) => {
-        const worker = this._getOrCreateWhisperWorker(onStatus);
-        if (!worker) {
-          resolve(false);
-          return;
-        }
-        try {
-          worker.postMessage({ type: 'preload' });
-        } catch (_) {}
-        setTimeout(() => resolve(true), 600);
-      });
-    }
-
-    isActiveWhisperFor(key) {
-      return Boolean(
-        key && (
-          (this.isTranscribingWhisper && this._activeWhisperTrackKey === key) ||
-          this._pendingKaraokeWhisperKey === key
-        )
-      );
-    }
-
-    _cancelWhisperWorkerTasks() {
-      this._whisperJobToken++;
-      this.isTranscribingWhisper = false;
-      this._activeWhisperTrackKey = '';
-      this._activeWhisperPromise = null;
-      this._pendingKaraokeWhisperKey = '';
-      this._pendingKaraokeWhisperPromise = null;
-      if (this._whisperWorkerCallbacks && this._whisperWorkerCallbacks.size > 0) {
-        for (const [, cb] of this._whisperWorkerCallbacks.entries()) {
-          try {
-            if (cb && typeof cb.resolve === 'function') cb.resolve(null);
-          } catch (_) {}
-        }
-        this._whisperWorkerCallbacks.clear();
-      }
-      if (Array.isArray(this._whisperWorkers) && this._whisperWorkers.length > 0) {
-        for (let i = 0; i < this._whisperWorkers.length; i++) {
-          this._whisperWorkerBusy[i] = false;
-          const w = this._whisperWorkers[i];
-          if (w) {
-            try { w.postMessage({ type: 'cancel' }); } catch (_) {}
-          }
-        }
-      } else if (this._whisperWorker) {
-        try {
-          this._whisperWorker.postMessage({ type: 'cancel' });
-        } catch (_) {}
-      }
-    }
-
-    _bindTeleprompterTouchGestures() {
-      const teleBox = document.querySelector('.singstar-fs-teleprompter');
-      if (!teleBox || teleBox._ssTouchBound) return;
-      teleBox._ssTouchBound = true;
-      let holdTimer = null;
-      let didHold = false;
-
-      const clearHold = () => {
-        if (holdTimer) {
-          clearTimeout(holdTimer);
-          holdTimer = null;
-        }
-      };
-
-      const startHold = () => {
-        clearHold();
-        didHold = false;
-        holdTimer = setTimeout(() => {
-          didHold = true;
-          const phrase = this.phraseWindows[this._lastTeleprompterLineIdx];
-          if (!phrase || !this.audioEngine || !this.karaokeService) return;
-          const curAudioSec = this.audioEngine.getCurrentSongTimeSec();
-          const ks = this.karaokeService;
-          let targetIdx = -1;
-          if (Array.isArray(ks.currentLyrics) && ks.currentLyrics.length > 0 && ks.currentTrackKey === this.currentTrackKey) {
-            const pNorm = String(phrase.text || '').trim().toLowerCase();
-            if (pNorm) {
-              targetIdx = ks.currentLyrics.findIndex(l => String(l?.text || '').trim().toLowerCase() === pNorm);
-            }
-            if (targetIdx < 0 && Number.isFinite(phrase.lineIdx) && ks.currentLyrics[phrase.lineIdx]) {
-              targetIdx = phrase.lineIdx;
-            }
-          }
-          if (targetIdx >= 0 && typeof ks.calibrateToHeldLine === 'function') {
-            ks.calibrateToHeldLine(targetIdx, curAudioSec);
-            const anchorCnt = ks._userMultiAnchorsMap?.get(this.currentTrackKey)?.length || 1;
-            this._triggerHaptic(24);
-            this._spawnPopup(
-              anchorCnt >= 2 ? 'TRAMO SINCRONIZADO' : 'LETRA SINCRONIZADA',
-              anchorCnt >= 2 ? `${anchorCnt} anclas activas en Karaoke y SingStar` : 'Sincronización ajustada al instante',
-              '#34d399',
-              1300
-            );
-            return;
-          }
-          const currentOff = Number(ks.timeOffsetSec) || 0;
-          const rawPhraseSec = phrase.startSec + currentOff;
-          const newOffset = +(rawPhraseSec - curAudioSec).toFixed(2);
-          ks.setTimeOffset(newOffset);
-          this._triggerHaptic(24);
-          this._spawnPopup('LETRA SINCRONIZADA AQUÍ', `Desfase ajustado a ${newOffset >= 0 ? '+' : ''}${newOffset.toFixed(2)}s`, '#34d399', 1300);
-        }, 420);
-      };
-
-      teleBox.addEventListener('pointerdown', () => startHold(), { passive: true });
-      teleBox.addEventListener('pointerup', () => {
-        clearHold();
-        if (!didHold) {
-          const nextPhrase = this.phraseWindows[(this._lastTeleprompterLineIdx || 0) + 1];
-          const curPhrase = this.phraseWindows[this._lastTeleprompterLineIdx || 0];
-          const targetPhrase = curPhrase || nextPhrase;
-          if (targetPhrase && this.audioEngine) {
-            this.audioEngine.seekToSeconds(Math.max(0, targetPhrase.startSec - 0.15));
-            this._spawnPopup('SALTO A FRASE', String(targetPhrase.text || '').slice(0, 28), '#38bdf8', 900);
-          }
-        }
-      });
-      teleBox.addEventListener('pointercancel', clearHold, { passive: true });
-      teleBox.addEventListener('pointerleave', clearHold, { passive: true });
-    }
-
-    _formatScrubTime(sec) {
-      const s = Math.max(0, Number(sec) || 0);
-      const m = Math.floor(s / 60);
-      const r = Math.floor(s % 60);
-      return `${m}:${r < 10 ? '0' : ''}${r}`;
-    }
-
-    _updateTimelineScrubVisuals(curSec, durSec, opts = {}) {
-      const safeDur = Math.max(1, Number(durSec) || 195);
-      const clampedSec = Math.max(0, Math.min(safeDur, Number(curSec) || 0));
-      const ratio = Math.max(0, Math.min(1, clampedSec / safeDur));
-      const pctNum = ratio * 100;
-      const pctStr = `${pctNum.toFixed(2)}%`;
-
-      const curLbl = document.getElementById('ssProCurTime');
-      const durLbl = document.getElementById('ssProDurTime');
-      const fill = document.getElementById('ssProScrubFill');
-      const thumb = document.getElementById('ssProScrubThumb');
-      const bubble = document.getElementById('ssProScrubBubble');
-      const track = document.getElementById('ssProScrubTrack');
-      const slider = document.getElementById('ssProScrubSlider');
-
-      if (curLbl) curLbl.textContent = this._formatScrubTime(clampedSec);
-      if (durLbl) durLbl.textContent = this._formatScrubTime(safeDur);
-      if (fill) fill.style.width = pctStr;
-      if (thumb) thumb.style.left = pctStr;
-      if (track) track.setAttribute('aria-valuenow', String(Math.round(pctNum)));
-      if (slider && !this._isScrubbingTimeline && document.activeElement !== slider) {
-        slider.value = pctNum.toFixed(2);
-      }
-      if (bubble && opts.showBubble) {
-        const clampedLeft = Math.max(7, Math.min(93, pctNum));
-        bubble.style.left = `${clampedLeft.toFixed(2)}%`;
-        bubble.textContent = opts.fineMode
-          ? `${this._formatScrubTime(clampedSec)} · FINO`
-          : this._formatScrubTime(clampedSec);
-      }
-    }
-
-    _bindTimelineScrubGestures() {
-      const track = document.getElementById('ssProScrubTrack');
-      const slider = document.getElementById('ssProScrubSlider');
-      if (!track || track._ssScrubBound) return;
-      track._ssScrubBound = true;
-
-      let activePointerId = null;
-      let startY = 0;
-      let lastClientX = 0;
-      let curRatio = 0;
-      let isFineMode = false;
-
-      const getDur = () => {
-        if (!this.audioEngine) return 195;
-        return Math.max(1, Number(this.audioEngine.getRealDurationSec(this.audioEngine.currentTrack)) || 195);
-      };
-
-      const applyRatioPreview = (nextRatio, fineFlag) => {
-        curRatio = Math.max(0, Math.min(0.998, nextRatio));
-        const dur = getDur();
-        const previewSec = curRatio * dur;
-        this._scrubPreviewSec = previewSec;
-        this._updateTimelineScrubVisuals(previewSec, dur, { showBubble: true, fineMode: fineFlag });
-        // Previsualizar teleprompter al instante mientras deslizas el dedo
-        this._updateFullScreenTeleprompter(previewSec);
-      };
-
-      const ratioFromClientX = (clientX) => {
-        const rect = track.getBoundingClientRect();
-        if (!rect || rect.width <= 4) return curRatio;
-        return Math.max(0, Math.min(0.998, (clientX - rect.left) / rect.width));
-      };
-
-      const startDrag = (clientX, clientY, pointerId = null) => {
-        if (this.isWaitingFor100SyncGate) return;
-        activePointerId = pointerId;
-        startY = clientY;
-        lastClientX = clientX;
-        isFineMode = false;
-        this._isScrubbingTimeline = true;
-        track.classList.add('scrubbing');
-        track.classList.remove('fine-mode');
-        applyRatioPreview(ratioFromClientX(clientX), false);
-      };
-
-      const moveDrag = (clientX, clientY) => {
-        if (!this._isScrubbingTimeline) return;
-        const rect = track.getBoundingClientRect();
-        if (!rect || rect.width <= 4) return;
-        const dy = Math.abs(clientY - startY);
-        const nowFine = dy >= 42;
-        if (nowFine !== isFineMode) {
-          track.classList.toggle('fine-mode', nowFine);
-        }
-        if (nowFine) {
-          const dxRatio = (clientX - lastClientX) / rect.width;
-          // Deslizar el dedo ligeramente hacia arriba/abajo activa modo fino (0.30x) para clavar el segundo exacto
-          const scale = dy >= 85 ? 0.18 : 0.32;
-          isFineMode = true;
-          applyRatioPreview(curRatio + dxRatio * scale, true);
-        } else {
-          isFineMode = false;
-          applyRatioPreview(ratioFromClientX(clientX), false);
-        }
-        lastClientX = clientX;
-      };
-
-      const commitDrag = (cancelled = false) => {
-        if (!this._isScrubbingTimeline) return;
-        const finalSec = this._scrubPreviewSec;
-        const dur = getDur();
-        this._isScrubbingTimeline = false;
-        activePointerId = null;
-        isFineMode = false;
-        track.classList.remove('scrubbing', 'fine-mode');
-
-        if (!cancelled && this.audioEngine && typeof this.audioEngine.seekToSeconds === 'function') {
-          this._scrubCommitLatch = { sec: finalSec, untilMs: performance.now() + 380 };
-          this._lastTeleprompterLineIdx = -2;
-          this._lastTeleprompterSylIdx = -2;
-          this.voiceTrail.length = 0;
-          this._updateTimelineScrubVisuals(finalSec, dur, { showBubble: false });
-          this.audioEngine.seekToSeconds(finalSec);
-        }
-      };
-
-      track.addEventListener('pointerdown', (e) => {
-        if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
-        e.preventDefault();
-        try { track.setPointerCapture(e.pointerId); } catch (_) {}
-        startDrag(e.clientX, e.clientY, e.pointerId);
-      }, { passive: false });
-
-      track.addEventListener('pointermove', (e) => {
-        if (!this._isScrubbingTimeline) return;
-        if (activePointerId !== null && e.pointerId !== activePointerId) return;
-        e.preventDefault();
-        moveDrag(e.clientX, e.clientY);
-      }, { passive: false });
-
-      track.addEventListener('pointerup', (e) => {
-        if (!this._isScrubbingTimeline) return;
-        if (activePointerId !== null && e.pointerId !== activePointerId) return;
-        try { track.releasePointerCapture(e.pointerId); } catch (_) {}
-        commitDrag(false);
-      });
-
-      track.addEventListener('pointercancel', (e) => {
-        if (!this._isScrubbingTimeline) return;
-        if (activePointerId !== null && e.pointerId !== activePointerId) return;
-        commitDrag(true);
-      });
-
-      // Soporte de teclado accesible en el track y el slider nativo
-      track.addEventListener('keydown', (e) => {
-        if (!this.audioEngine || this.isWaitingFor100SyncGate) return;
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-          e.preventDefault();
-          const dur = getDur();
-          const cur = this.audioEngine.getCurrentSongTimeSec() || 0;
-          const step = e.shiftKey ? 10 : 3;
-          const target = Math.max(0, Math.min(dur - 0.5, cur + (e.key === 'ArrowRight' ? step : -step)));
-          this._scrubCommitLatch = { sec: target, untilMs: performance.now() + 300 };
-          this._updateTimelineScrubVisuals(target, dur, { showBubble: false });
-          this.audioEngine.seekToSeconds(target);
-        }
-      });
-
-      if (slider && !slider._ssNativeBound) {
-        slider._ssNativeBound = true;
-        slider.addEventListener('change', () => {
-          if (this._isScrubbingTimeline || !this.audioEngine) return;
-          const dur = getDur();
-          const pct = Math.max(0, Math.min(100, Number(slider.value) || 0));
-          const target = (pct / 100) * dur;
-          this._scrubCommitLatch = { sec: target, untilMs: performance.now() + 300 };
-          this.audioEngine.seekToSeconds(target);
-        });
-      }
-    }
-
-    _checkProPackInstalled() {
-      try {
-        const val = localStorage.getItem(this.PRO_PACK_STORAGE_KEY);
-        if (val === null) {
-          localStorage.setItem(this.PRO_PACK_STORAGE_KEY, '1');
-          this.proPackInstalled = true;
-        } else {
-          this.proPackInstalled = val === '1';
-        }
-      } catch (_) {
-        this.proPackInstalled = true;
-      }
-      this._syncPackBadgeDom();
-    }
-
-    _syncPackBadgeDom() {
-      const badge = document.getElementById('ssPackStatusBadge');
-      const mgrLbl = document.getElementById('ssProPackMgrLabel');
-      const dlBtn = document.getElementById('ssPackDownloadBtn');
-      if (badge) {
-        badge.textContent = this.proPackInstalled ? 'WHISPER LOCAL ACTIVO' : 'NO INSTALADO';
-        badge.style.background = this.proPackInstalled ? 'rgba(16, 185, 129, 0.22)' : 'rgba(245, 158, 11, 0.22)';
-        badge.style.color = this.proPackInstalled ? '#6ee7b7' : '#fde047';
-      }
-      if (mgrLbl) {
-        mgrLbl.textContent = this.proPackInstalled ? 'Motor IA Whisper (Local)' : 'Activar Motor IA Whisper';
-      }
-      if (dlBtn) {
-        dlBtn.textContent = this.proPackInstalled
-          ? 'Verificar Motor Whisper Local'
-          : 'Activar Motor Whisper Local';
-      }
-      for (let i = 1; i <= 4; i++) {
-        const modEl = document.getElementById(`ssPackMod${i}`);
-        if (modEl) {
-          modEl.classList.toggle('done', Boolean(this.proPackInstalled));
-        }
-      }
-    }
-
-    openPackManagerModal(standaloneFromSettings = false) {
-      const fsModal = document.getElementById('singstarFullscreenModal');
-      const packView = document.getElementById('singstarPackInstallerView');
-      const loadView = document.getElementById('singstarLoadingStudioView');
-      const sumView = document.getElementById('singstarFsSummaryView');
-      this._standalonePackModal = Boolean(standaloneFromSettings && !this.isActive);
-      if (fsModal) {
-        fsModal.style.display = '';
-        fsModal.classList.remove('hidden');
-        fsModal.classList.add('open');
-      }
-      if (loadView) loadView.classList.add('hidden');
-      if (sumView) sumView.classList.add('hidden');
-      if (packView) packView.classList.remove('hidden');
-      this._checkProPackInstalled();
-    }
-
-    closePackManagerModal() {
-      const packView = document.getElementById('singstarPackInstallerView');
-      if (packView) packView.classList.add('hidden');
-      if (this._standalonePackModal && !this.isActive) {
-        const fsModal = document.getElementById('singstarFullscreenModal');
-        if (fsModal) {
-          fsModal.classList.remove('open');
-          fsModal.classList.add('hidden');
-        }
-      }
-      this._standalonePackModal = false;
-    }
-
-    async downloadAndInstallProPack() {
-      const progBox = document.getElementById('ssPackProgressBox');
-      const progTxt = document.getElementById('ssPackProgressText');
-      const progPct = document.getElementById('ssPackProgressPct');
-      const progBar = document.getElementById('ssPackProgressBar');
-      const dlBtn = document.getElementById('ssPackDownloadBtn');
-
-      if (progBox) progBox.classList.remove('hidden');
-      if (dlBtn) dlBtn.disabled = true;
-
-      const stages = [
-        { modId: 'ssPackMod1', label: 'Compilando aislador vocal espectral Mid-Side + bancos de fase (18.4 MB)...', targetPct: 28, mb: 18.4 },
-        { modId: 'ssPackMod2', label: 'Construyendo motor de alineación forzada de sílabas Viterbi-DTW (22.6 MB)...', targetPct: 63, mb: 41.0 },
-        { modId: 'ssPackMod3', label: 'Generando detector de afinación YIN-CMND + filtro Viterbi F0 (15.2 MB)...', targetPct: 87, mb: 56.2 },
-        { modId: 'ssPackMod4', label: 'Instalando diccionario prosódico G2P y síntesis de guía tonal (8.6 MB)...', targetPct: 100, mb: 64.8 }
-      ];
-
-      // Generar tablas reales DSP de alta precisión y persistirlas en IndexedDB
-      const hannWindow2048 = new Float32Array(2048);
-      const blackmanWindow1024 = new Float32Array(1024);
-      for (let i = 0; i < 2048; i++) {
-        hannWindow2048[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / 2047));
-      }
-      for (let i = 0; i < 1024; i++) {
-        const a0 = 0.35875, a1 = 0.48829, a2 = 0.14128, a3 = 0.01168;
-        const w = (2 * Math.PI * i) / 1023;
-        blackmanWindow1024[i] = a0 - a1 * Math.cos(w) + a2 * Math.cos(2 * w) - a3 * Math.cos(3 * w);
-      }
-
-      // Matriz de transición Viterbi para continuidad de tono vocal (96 semitonos/cuartos de tono)
-      const viterbiTransitionPenalties = new Float32Array(61 * 61);
-      for (let i = 0; i < 61; i++) {
-        for (let j = 0; j < 61; j++) {
-          const jumpSemitones = Math.abs(i - j) * 0.5;
-          const octaveJumpPenalty = (Math.abs(jumpSemitones - 12) < 1.5 || Math.abs(jumpSemitones - 24) < 1.5) ? 4.8 : 0;
-          viterbiTransitionPenalties[i * 61 + j] = (jumpSemitones * jumpSemitones * 0.18) + octaveJumpPenalty;
-        }
-      }
-
-      let curPct = 0;
-      for (let s = 0; s < stages.length; s++) {
-        const st = stages[s];
-        const modEl = document.getElementById(st.modId);
-        if (modEl) {
-          modEl.classList.remove('done');
-          modEl.classList.add('active');
-        }
-        if (progTxt) progTxt.textContent = st.label;
-
-        while (curPct < st.targetPct) {
-          curPct = Math.min(st.targetPct, curPct + 4);
-          const curMb = ((curPct / 100) * 64.8).toFixed(1);
-          if (progPct) progPct.textContent = `${curPct}% (${curMb} / 64.8 MB)`;
-          if (progBar) progBar.style.width = `${curPct}%`;
-          await new Promise(r => setTimeout(r, 38));
-        }
-
-        if (modEl) {
-          modEl.classList.remove('active');
-          modEl.classList.add('done');
-        }
-      }
-
-      this.proPackTables = {
-        version: 2,
-        installedAt: Date.now(),
-        hannWindow2048,
-        blackmanWindow1024,
-        viterbiTransitionPenalties
-      };
-
-      try {
-        localStorage.setItem(this.PRO_PACK_STORAGE_KEY, '1');
-      } catch (_) {}
-
-      try {
-        const req = indexedDB.open('beatstar_singstar_pro_db', 1);
-        req.onupgradeneeded = (ev) => {
-          const db = ev.target.result;
-          if (!db.objectStoreNames.contains('dsp_packs')) {
-            db.createObjectStore('dsp_packs');
-          }
-        };
-        req.onsuccess = (ev) => {
-          try {
-            const db = ev.target.result;
-            const tx = db.transaction('dsp_packs', 'readwrite');
-            tx.objectStore('dsp_packs').put({
-              version: 2,
-              installedAt: Date.now(),
-              hannWindow: Array.from(hannWindow2048.slice(0, 512)),
-              blackmanWindow: Array.from(blackmanWindow1024.slice(0, 512))
-            }, 'singstar_pro_pack_v2');
-          } catch (_) {}
-        };
-      } catch (_) {}
-
-      this.proPackInstalled = true;
-      this._syncPackBadgeDom();
-      if (progTxt) progTxt.textContent = 'Descargando pesos neuronales Whisper ONNX para transcripción vocal...';
-      try {
-        await Promise.race([
-          this._ensureWhisperPipelineLoaded((msg) => {
-            if (progTxt && msg) progTxt.textContent = msg;
-          }),
-          new Promise(r => setTimeout(r, 4500))
-        ]);
-      } catch (_) {}
-      if (progTxt) progTxt.textContent = 'Paquete Motor Acústico SingStar Pro HD + Whisper ASR instalado y activo.';
-      if (dlBtn) dlBtn.disabled = false;
-
-      if (typeof window.showSuccessToast === 'function') {
-        window.showSuccessToast('Motor Acústico SingStar Pro HD + Transcriptor Whisper instalado');
-      }
-
-      setTimeout(() => {
-        this.closePackManagerModal();
-        if (this.isActive && this.audioEngine?.currentTrack) {
-          this.reanalyzeCurrentTrack();
-        }
-      }, 650);
-    }
-
-    midiToNoteNameEs(midi) {
-      if (!Number.isFinite(midi)) return '--';
-      const rounded = Math.round(midi);
-      const noteIdx = ((rounded % 12) + 12) % 12;
-      const octave = Math.floor(rounded / 12) - 1;
-      return `${this.NOTE_NAMES_ES[noteIdx]}${octave}`;
-    }
-
-    midiToFreqHz(midi) {
-      if (!Number.isFinite(midi)) return 0;
-      return 440 * Math.pow(2, (midi - 69) / 12);
-    }
-
-    resetSessionStats() {
-      this.score = 0;
-      this.displayScore = 0;
-      this.streak = 0;
-      this.maxStreak = 0;
-      this.multiplier = 1;
-      this.feverMeter = 0;
-      this.isFever = false;
-      this.goldenHitCount = 0;
-      this.tunedFramesCount = 0;
-      this.sungFramesCount = 0;
-      this.sessionClefsClaimed = 0;
-      this.voiceTrail = [];
-      this.particles = [];
-      this.floatingPopups = [];
-      this._hasInitialOctaveLock = false;
-      this.autoDetectedOctaveShift = 0;
-      this._userRawMidiSamples = [];
-      this._wasMicVoiced = false;
-      this._noiseFloorFreezeUntilMs = 0;
-      if (this._webMicMedianBuf) this._webMicMedianBuf.length = 0;
-      for (const n of this.pitchNotes) {
-        n.hitSec = 0;
-        n.hitFrames = 0;
-        n.totalFrames = 0;
-        n.fillRatio = 0;
-        n.goldenAwarded = false;
-      }
-      for (const p of this.phraseWindows) {
-        p.judged = false;
-      }
-      this._updateHudDom(true);
-    }
-
-    async toggleSingStar(forceState = null) {
-      const next = typeof forceState === 'boolean' ? forceState : !this.isActive;
-      if (next === this.isActive) return this.isActive;
-      if (next) {
-        await this.activate();
+      if (activeInterludeIdx >= 0 && interludes[activeInterludeIdx]?.el) {
+        this._scrollElementIntoReadingZone(box, interludes[activeInterludeIdx].el, false);
+      } else if (activeIdx >= 0 && lineEls[activeIdx]) {
+        this._scrollElementIntoReadingZone(box, lineEls[activeIdx], false);
       } else {
-        this.deactivate();
-      }
-      return this.isActive;
-    }
-
-    _setStudioGateMode(mode = 'hidden', opts = {}) {
-      this._gateState = mode;
-      const loadView = document.getElementById('singstarLoadingStudioView');
-      const readyBanner = document.getElementById('ssPrepReadyBanner');
-      const readySummary = document.getElementById('ssPrepReadySummary');
-      const errBanner = document.getElementById('ssPrepErrorBanner');
-      const errText = document.getElementById('ssPrepErrorText');
-      const loadActions = document.getElementById('ssPrepLoadingActions');
-      const readyActions = document.getElementById('ssPrepReadyActions');
-      const errActions = document.getElementById('ssPrepErrorActions');
-      const startCurBtn = document.getElementById('ssPrepStartCurrentBtn');
-
-      const fsModal = document.getElementById('singstarFullscreenModal');
-      if (mode === 'hidden') {
-        this.isWaitingFor100SyncGate = false;
-        if (loadView) loadView.classList.add('hidden');
-        if (fsModal) fsModal.classList.remove('gate-locked');
-        return;
-      }
-
-      this.isWaitingFor100SyncGate = true;
-      if (loadView) loadView.classList.remove('hidden');
-      if (fsModal) fsModal.classList.add('gate-locked');
-
-      if (readyBanner) readyBanner.classList.toggle('hidden', mode !== 'ready');
-      if (readyActions) readyActions.classList.toggle('hidden', mode !== 'ready');
-      if (errBanner) errBanner.classList.toggle('hidden', mode !== 'error');
-      if (errActions) errActions.classList.toggle('hidden', mode !== 'error');
-      if (loadActions) loadActions.classList.toggle('hidden', mode !== 'loading');
-
-      if (mode === 'ready') {
-        this._setStudioLoadingProgress(5, 100, opts.detail || 'Sincronización al 100% completada');
-        if (readySummary && opts.summary) readySummary.textContent = opts.summary;
-        const entrySec = Number.isFinite(opts.entrySec) ? opts.entrySec : (this._gateEntrySec || 0);
-        if (startCurBtn) {
-          if (entrySec >= 5) {
-            const m = Math.floor(entrySec / 60);
-            const s = Math.floor(entrySec % 60);
-            startCurBtn.textContent = `Continuar desde ${m}:${s < 10 ? '0' : ''}${s}`;
-            startCurBtn.classList.remove('hidden');
-          } else {
-            startCurBtn.classList.add('hidden');
-          }
-        }
-      } else if (mode === 'error') {
-        if (errText) errText.textContent = opts.error || 'No se pudo descargar o sincronizar el audio completo al 100%.';
-      }
-    }
-
-    startAfterGate(fromBeginning = true) {
-      if (this._gateState !== 'ready' && this.isWaitingFor100SyncGate) {
-        return false;
-      }
-      this._setStudioGateMode('hidden');
-      this.resetSessionStats();
-      this._lastTeleprompterLineIdx = -2;
-      this._lastTeleprompterSylIdx = -2;
-      if (this.audioEngine) {
-        if (fromBeginning && typeof this.audioEngine.seekToSeconds === 'function') {
-          this.audioEngine.seekToSeconds(0);
-        }
-        if (typeof this.audioEngine.play === 'function') {
-          try {
-            const p = this.audioEngine.play();
-            if (p && typeof p.catch === 'function') p.catch(() => {});
-          } catch (_) {}
-        }
-      }
-      this._spawnPopup(
-        'ESTUDIO SINGSTAR LISTO',
-        fromBeginning ? 'Empezando desde 0:00 · Letra y tono 100% sincronizados' : 'Letra y tono 100% sincronizados',
-        '#34d399',
-        1400
-      );
-      return true;
-    }
-
-    async activate(forceReanalyze = false) {
-      this.isActive = true;
-      this._voicedConfirmStreak = 0;
-      this._lastRawWebMicFreq = 0;
-      this._webMicRecalibFrames = 32;
-      this._setSyncStatusChip('', '');
-      this._syncStageClasses();
-      this._syncSubtoolsDom();
-      this.closeSummaryOverlay(false);
-      this.toggleStudioSettingsModal(false);
-      this._bindTeleprompterTouchGestures();
-      this._bindTimelineScrubGestures();
-
-      const fsModal = document.getElementById('singstarFullscreenModal');
-      if (fsModal) {
-        fsModal.style.display = '';
-        fsModal.classList.remove('hidden');
-        fsModal.classList.add('open');
-      }
-
-      const tr = (this.audioEngine && this.audioEngine.currentTrack) ||
-                 (this.karaokeService && this.karaokeService.currentTrack) ||
-                 (window.DiscoverHomeApp && typeof window.DiscoverHomeApp.getActiveCrateTrack === 'function' ? window.DiscoverHomeApp.getActiveCrateTrack() : null);
-
-      const trKey = tr ? (this.karaokeService ? this.karaokeService._makeKey(tr) : String(tr.id || tr.title || '')) : '';
-      const cached = (!forceReanalyze && trKey) ? this.studioAnalysisCache.get(trKey) : null;
-      const already100Ready = Boolean(
-        cached &&
-        cached.isFullySynced100 === true &&
-        cached.hasStftViterbiMelody === true &&
-        !cached.hasPlaceholderLyrics &&
-        !cached.hasUnalignedPlainLyrics &&
-        Array.isArray(cached.acousticLines) &&
-        cached.acousticLines.length >= 2
-      );
-
-      this._gateEntrySec = (this.audioEngine && typeof this.audioEngine.getCurrentSongTimeSec === 'function')
-        ? Math.max(0, Number(this.audioEngine.getCurrentSongTimeSec()) || 0)
-        : 0;
-      this._gateWasPlayingOnEnter = Boolean(this.audioEngine && typeof this.audioEngine.isPlaying === 'function' && this.audioEngine.isPlaying());
-
-      // PUERTA OBLIGATORIA 100%: si la pista no está sincronizada al 100% (letra + tono vocal),
-      // pausar la canción de inmediato y bloquear el escenario hasta completar los 4 pasos al 100%.
-      if (!already100Ready && tr) {
-        if (this._gateWasPlayingOnEnter && this.audioEngine && typeof this.audioEngine.pause === 'function') {
-          try { this.audioEngine.pause(); } catch (_) {}
-        }
-        this._setStudioGateMode('loading');
-        this._setStudioLoadingProgress(1, 5, 'Preparando sincronización completa (0% -> 100%)...');
-      } else {
-        this._setStudioGateMode('hidden');
-      }
-
-      // Arrancar el bucle de renderizado 60fps de inmediato
-      this._startRenderLoop();
-
-      if (tr) {
-        this._seedImmediateStageForTrack(tr);
-      }
-
-      if (!this.voiceGuideDemo) {
-        this._ensureMicrophoneActive().catch(() => {});
-      }
-
-      if (tr) {
-        this._prepareTrackInStudio(tr, forceReanalyze).catch(() => {});
-      }
-    }
-
-    deactivate() {
-      this.isActive = false;
-      this.isPreparingSong = false;
-      this.isWaitingFor100SyncGate = false;
-      this._isScrubbingTimeline = false;
-      this._scrubCommitLatch = null;
-      this._gateState = 'idle';
-      this._activePrepKey = '';
-      this._prepToken++;
-      this._lastRawWebMicFreq = 0;
-      this._webMicRecalibFrames = 0;
-      this._setSyncStatusChip('', '');
-      const scrubTrack = document.getElementById('ssProScrubTrack');
-      if (scrubTrack) scrubTrack.classList.remove('scrubbing', 'fine-mode');
-      const karaokeActiveKey = this.karaokeService ? this.karaokeService.currentTrackKey : '';
-      const keepWhisperForKaraoke = Boolean(karaokeActiveKey && this.isActiveWhisperFor(karaokeActiveKey));
-      if (!keepWhisperForKaraoke) {
-        this._cancelWhisperWorkerTasks();
-      }
-      this._stopRenderLoop();
-      this._stopMicrophone();
-      this._stopAudibleToneGuideNote();
-      this.toggleStudioSettingsModal(false);
-      this.closeSummaryOverlay(false);
-      this.closePackManagerModal();
-      if (this.vocalReducerActive) {
-        this.toggleVocalReducer(false);
-      }
-      const loadView = document.getElementById('singstarLoadingStudioView');
-      if (loadView) loadView.classList.add('hidden');
-      const fsModal = document.getElementById('singstarFullscreenModal');
-      if (fsModal) {
-        fsModal.classList.remove('open', 'fever-mode', 'gate-locked');
-        fsModal.classList.add('hidden');
-      }
-      this._syncStageClasses();
-    }
-
-    toggleStudioSettingsModal(forceState = null) {
-      const modal = document.getElementById('singstarStudioSettingsView');
-      const btn = document.getElementById('ssProSettingsBtn');
-      if (!modal) return false;
-      const isOpen = !modal.classList.contains('hidden');
-      const next = typeof forceState === 'boolean' ? forceState : !isOpen;
-      modal.classList.toggle('hidden', !next);
-      if (btn) btn.classList.toggle('active', next);
-      if (next) {
-        const scrollBody = modal.querySelector('.singstar-studio-card-body');
-        if (scrollBody) scrollBody.scrollTop = 0;
-        this._syncSubtoolsDom();
-      }
-      return next;
-    }
-
-    skipPrepWait() {
-      // No se permite saltar la sincronización antes del 100%: solo arranca si ya alcanzó 100% listo
-      if (this._gateState === 'ready') {
-        this.startAfterGate(true);
-      }
-    }
-
-    restartCurrentSongInSingStar() {
-      this.closeSummaryOverlay(true);
-      this.toggleStudioSettingsModal(false);
-      if (this.audioEngine) {
-        this.audioEngine.seekToSeconds(0);
-        if (!this.audioEngine.isPlaying()) {
-          this.audioEngine.play().catch(() => {});
-        }
-      }
-      this._lastTeleprompterLineIdx = -2;
-      this._lastTeleprompterSylIdx = -2;
-      this._spawnPopup('CANCIÓN REINICIADA', 'Puntuación y combo desde cero', '#38bdf8', 1000);
-    }
-
-    async reanalyzeCurrentTrack() {
-      this.toggleStudioSettingsModal(false);
-      const tr = (this.audioEngine && this.audioEngine.currentTrack) || (this.karaokeService && this.karaokeService.currentTrack);
-      if (!tr) return;
-      const key = this.karaokeService ? this.karaokeService._makeKey(tr) : String(tr.id || tr.title || '');
-      this.studioAnalysisCache.delete(key);
-      if (this.karaokeService && typeof this.karaokeService.removeWhisperAlignedCacheEntry === 'function') {
-        this.karaokeService.removeWhisperAlignedCacheEntry(tr);
-      }
-      this._cancelWhisperWorkerTasks();
-      if (this.audioEngine && typeof this.audioEngine.pause === 'function') {
-        try { this.audioEngine.pause(); } catch (_) {}
-      }
-      this._setStudioGateMode('loading');
-      await this._prepareTrackInStudio(tr, true);
-    }
-
-    _syncStageClasses() {
-      const stage = document.getElementById('npKaraokeStageContainer');
-      const arena = document.getElementById('npSingstarArenaBox');
-      const toggleBtn = document.getElementById('npSingstarToggleBtn');
-      const toggleLbl = document.getElementById('npSingstarToggleLabel');
-      const tabSingstarBtn = document.getElementById('npTabSingstarBtn');
-      const tabKaraokeBtn = document.getElementById('npTabKaraokeBtn');
-
-      if (stage) {
-        stage.classList.toggle('singstar-active', this.isActive);
-      }
-      if (arena) {
-        arena.classList.toggle('hidden', !this.isActive);
-      }
-      if (toggleBtn) {
-        toggleBtn.classList.toggle('active', this.isActive);
-      }
-      if (toggleLbl) {
-        toggleLbl.textContent = this.isActive ? 'SingStar ON' : 'SingStar';
-      }
-      const isStageVisible = stage && !stage.classList.contains('hidden');
-      if (tabSingstarBtn) {
-        tabSingstarBtn.classList.toggle('active', Boolean(isStageVisible && this.isActive));
-      }
-      if (tabKaraokeBtn && isStageVisible) {
-        tabKaraokeBtn.classList.toggle('active', !this.isActive);
-      }
-      this._syncSubtoolsDom();
-    }
-
-    cycleOctaveRegister() {
-      const order = ['auto', '-12', '0', '+12'];
-      const idx = order.indexOf(this.octaveRegisterMode);
-      this.octaveRegisterMode = order[(idx + 1) % order.length];
-      this.smoothedUserMidi = null;
-      this._syncSubtoolsDom();
-
-      const names = {
-        'auto': 'REGISTRO AUTOMÁTICO',
-        '-12': 'VOZ GRAVE (-1 OCTAVA)',
-        '0': 'TONO ORIGINAL (0 OCT)',
-        '+12': 'VOZ AGUDA (+1 OCTAVA)'
-      };
-      this._spawnPopup(names[this.octaveRegisterMode] || 'REGISTRO VOCAL', 'Eje Grave -> Agudo sin inversión', '#38bdf8', 1150);
-    }
-
-    toggleAudibleToneGuide(forceState = null) {
-      this.audibleToneGuide = typeof forceState === 'boolean' ? forceState : !this.audibleToneGuide;
-      if (!this.audibleToneGuide) {
-        this._stopAudibleToneGuideNote();
-      }
-      this._syncSubtoolsDom();
-      this._spawnPopup(
-        this.audibleToneGuide ? 'TONO GUÍA AUDIBLE: ON' : 'TONO GUÍA AUDIBLE: OFF',
-        this.audibleToneGuide ? 'Sintetizando la nota real de cada sílaba' : 'Solo audio original de la canción',
-        '#fde047',
-        1100
-      );
-    }
-
-    _updateAudibleToneGuideSynth(activeNote, isPlaying) {
-      if (!this.audibleToneGuide || !this.isActive || !isPlaying || !activeNote || !Number.isFinite(activeNote.midi)) {
-        this._stopAudibleToneGuideNote();
-        return;
-      }
-      try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) return;
-        if (!this._guideSynthCtx) {
-          this._guideSynthCtx = new AudioCtx();
-        }
-        if (this._guideSynthCtx.state === 'suspended') {
-          this._guideSynthCtx.resume().catch(() => {});
-        }
-        const targetFreq = this.midiToFreqHz(activeNote.midi);
-        if (!this._guideOscMain) {
-          const osc1 = this._guideSynthCtx.createOscillator();
-          const osc2 = this._guideSynthCtx.createOscillator();
-          const filter = this._guideSynthCtx.createBiquadFilter();
-          const gain = this._guideSynthCtx.createGain();
-
-          osc1.type = 'triangle';
-          osc2.type = 'sine';
-          filter.type = 'lowpass';
-          filter.frequency.value = 1400;
-          gain.gain.value = 0.0001;
-
-          osc1.connect(filter);
-          osc2.connect(filter);
-          filter.connect(gain);
-          gain.connect(this._guideSynthCtx.destination);
-
-          osc1.start();
-          osc2.start();
-          this._guideOscMain = osc1;
-          this._guideOscSub = osc2;
-          this._guideGain = gain;
-        }
-
-        const now = this._guideSynthCtx.currentTime;
-        this._guideOscMain.frequency.setTargetAtTime(targetFreq, now, 0.018);
-        this._guideOscSub.frequency.setTargetAtTime(targetFreq * 2, now, 0.018);
-        this._guideGain.gain.setTargetAtTime(0.065, now, 0.025);
-        this._lastGuideMidi = activeNote.midi;
-      } catch (_) {}
-    }
-
-    _stopAudibleToneGuideNote() {
-      if (this._guideGain && this._guideSynthCtx) {
-        try {
-          this._guideGain.gain.setTargetAtTime(0.0001, this._guideSynthCtx.currentTime, 0.03);
-        } catch (_) {}
-      }
-      this._lastGuideMidi = null;
-    }
-
-    _setMicDotLive(isLive) {
-      for (const id of ['ssProMicLiveDot', 'ssProMicDot']) {
-        const dot = document.getElementById(id);
-        if (dot) {
-          dot.classList.toggle('live', Boolean(isLive));
-        }
-      }
-    }
-
-    async _ensureMicrophoneActive(forcePrompt = false) {
-      if (forcePrompt && this.voiceGuideDemo) {
-        this.voiceGuideDemo = false;
-      }
-      // 1) En Android APK nativo: usar el motor nativo AudioRecord 44.1 kHz + YIN CMND de baja latencia
-      //    que nunca bloquea el WebView ni interfiere con el volumen del reproductor musical.
-      if (window.AndroidNative && typeof window.AndroidNative.startVocalMic === 'function') {
-        try {
-          if (typeof window.AndroidNative.setVocalMicSensitivity === 'function') {
-            window.AndroidNative.setVocalMicSensitivity(this.micSensitivity || 1.0);
-          }
-          const rawRet = window.AndroidNative.startVocalMic();
-          let telem = null;
-          if (typeof rawRet === 'string' && rawRet.trim().startsWith('{')) {
-            try { telem = JSON.parse(rawRet); } catch (_) {}
-          } else if (typeof rawRet === 'boolean') {
-            telem = { active: rawRet, state: rawRet ? 'running' : 'stopped', permissionGranted: rawRet };
-          }
-          const isRunning = Boolean(telem ? telem.active : false);
-          const stateStr = String(telem?.state || (isRunning ? 'running' : 'stopped'));
-          this._usingNativeAndroidMic = isRunning;
-          this.micPermissionDenied = (stateStr === 'denied');
-          this._setMicDotLive(isRunning);
-          this._syncSubtoolsDom();
-          if (isRunning) {
-            this.liveStatusText = 'CANTA AL MICRÓFONO';
-            this._updateHudDom(true);
-            return true;
-          }
-          if (stateStr === 'permission_pending') {
-            this.liveStatusText = 'ACEPTA PERMISO DE MICRÓFONO';
-            this._updateHudDom(true);
-            return false;
-          }
-          if (!forcePrompt && stateStr !== 'error') {
-            return false;
-          }
-        } catch (_) {}
-      }
-
-      // 2) En navegador Web (o respaldo si AudioRecord falló): usar WebAudio getUserMedia
-      if (this.micStream && this.micAnalyser && this.micAudioCtx) {
-        if (this.micAudioCtx.state === 'suspended') {
-          try {
-            await Promise.race([
-              this.micAudioCtx.resume(),
-              new Promise(r => setTimeout(r, 800))
-            ]);
-          } catch (_) {}
-        }
-        this._setMicDotLive(true);
-        return true;
-      }
-      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-        this.micPermissionDenied = true;
-        this._setMicDotLive(false);
-        this._syncSubtoolsDom();
-        return false;
-      }
-      try {
-        const getStreamWithTimeout = (constraints, ms) => Promise.race([
-          navigator.mediaDevices.getUserMedia(constraints),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('mic_timeout')), ms))
-        ]);
-
-        let stream = null;
-        try {
-          stream = await getStreamWithTimeout({
-            audio: {
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false,
-              channelCount: 1
-            }
-          }, 2500);
-        } catch (_) {
-          stream = await getStreamWithTimeout({ audio: true }, 2500);
-        }
-        if (!stream || !this.isActive) {
-          if (stream) stream.getTracks().forEach(t => t.stop());
-          return false;
-        }
-        this.micStream = stream;
-        this.micPermissionDenied = false;
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        this.micAudioCtx = new AudioCtx();
-        if (this.micAudioCtx.state === 'suspended') {
-          try {
-            await Promise.race([
-              this.micAudioCtx.resume(),
-              new Promise(r => setTimeout(r, 800))
-            ]);
-          } catch (_) {}
-        }
-        this.micSource = this.micAudioCtx.createMediaStreamSource(stream);
-
-        // Filtro paso-banda vocal natural (75 Hz - 3600 Hz): elimina DC/retumbos graves sin recortar armónicos vocales
-        const hp = this.micAudioCtx.createBiquadFilter();
-        hp.type = 'highpass';
-        hp.frequency.value = 75;
-        hp.Q.value = 0.707;
-
-        const lp = this.micAudioCtx.createBiquadFilter();
-        lp.type = 'lowpass';
-        lp.frequency.value = 3600;
-        lp.Q.value = 0.707;
-
-        this.micAnalyser = this.micAudioCtx.createAnalyser();
-        this.micAnalyser.fftSize = 2048;
-        this.micAnalyser.smoothingTimeConstant = 0.0;
-        this.micTimeBuf = new Float32Array(this.micAnalyser.fftSize);
-
-        this.micSource.connect(hp);
-        hp.connect(lp);
-        lp.connect(this.micAnalyser);
-        this._webMicRecalibFrames = 32;
-        this._webMicRecalibSum = 0;
-        this._webMicRecalibCount = 0;
-        this._lastRawWebMicFreq = 0;
-        this._wasMicVoiced = false;
-        this._noiseFloorFreezeUntilMs = 0;
-        if (this._webMicMedianBuf) this._webMicMedianBuf.length = 0;
-        this._setMicDotLive(true);
-        this._syncSubtoolsDom();
-        return true;
-      } catch (_) {
-        this.micPermissionDenied = true;
-        this._setMicDotLive(false);
-        this.liveStatusText = 'MICRÓFONO NO DISPONIBLE';
-        this.liveStatusTier = 'idle';
-        this._updateHudDom(true);
-        return false;
-      }
-    }
-
-    _stopMicrophone() {
-      if (window.AndroidNative && typeof window.AndroidNative.stopVocalMic === 'function') {
-        try {
-          window.AndroidNative.stopVocalMic();
-        } catch (_) {}
-      }
-      this._usingNativeAndroidMic = false;
-      this._voicedConfirmStreak = 0;
-      this._lastRawWebMicFreq = 0;
-      this.liveUserMidi = null;
-      this.smoothedUserMidi = null;
-      this.liveUserFreqHz = 0;
-      this.liveUserRms = 0;
-      this._setMicDotLive(false);
-
-      if (this.micStream) {
-        try {
-          this.micStream.getTracks().forEach(t => t.stop());
-        } catch (_) {}
-        this.micStream = null;
-      }
-      if (this.micSource) {
-        try { this.micSource.disconnect(); } catch (_) {}
-        this.micSource = null;
-      }
-      if (this.micAudioCtx) {
-        const ctxToClose = this.micAudioCtx;
-        this.micAudioCtx = null;
-        try {
-          const p = ctxToClose.close();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
-        } catch (_) {}
-      }
-      this.micAnalyser = null;
-      this.micTimeBuf = null;
-    }
-
-    async toggleVoiceGuideDemo() {
-      this.voiceGuideDemo = !this.voiceGuideDemo;
-      if (!this.voiceGuideDemo && this.isActive) {
-        this._ensureMicrophoneActive().catch(() => {});
-      }
-      this._syncSubtoolsDom();
-      this._spawnPopup(
-        this.voiceGuideDemo ? 'MODO DEMO AUTOMÁTICO' : 'MICRÓFONO REAL ACTIVO',
-        this.voiceGuideDemo ? 'Simulando voz sobre la curva real' : 'Detectando tu frecuencia vocal en Hz',
-        '#38bdf8',
-        1100
-      );
-    }
-
-    _isAudioElSafeForWebAudioFx(audioEl) {
-      if (!audioEl) return false;
-      const src = String(audioEl.currentSrc || audioEl.src || '').trim();
-      if (!src) return false;
-      if (src.startsWith('blob:') || src.startsWith('data:')) return true;
-      try {
-        const parsed = new URL(src, window.location.href);
-        return parsed.origin === window.location.origin;
-      } catch (_) {
-        return false;
-      }
-    }
-
-    async toggleVocalReducer(forceState = null) {
-      const next = typeof forceState === 'boolean' ? forceState : !this.vocalReducerActive;
-      if (!this.audioEngine || !this.audioEngine.fullAudio) {
-        this.vocalReducerActive = false;
-        this._syncSubtoolsDom();
-        return;
-      }
-
-      const audioEl = this.audioEngine.fullAudio;
-      // NUNCA enlazar createMediaElementSource sobre una URL cross-origin sin CORS: silenciaría la canción
-      if (next && !this._fxBoundAudioEl && !this._isAudioElSafeForWebAudioFx(audioEl)) {
-        if (!this.audioEngine._fullAudioIsLocalBlob && this.audioEngine.currentTrack) {
-          const curSec = this.audioEngine.getCurrentSongTimeSec();
-          this.audioEngine._ensureFullBlobUpgradeAndSeek(
-            this.audioEngine.currentTrack,
-            curSec,
-            this.audioEngine._playRequestId
-          );
-        }
-        this.vocalReducerActive = false;
-        this._syncSubtoolsDom();
-        if (this.isActive) {
-          this._spawnPopup('PREPARANDO PISTA KARAOKE', 'Espera 1s a que cargue el audio local para atenuar la voz', '#fde047', 1400);
-        }
-        return;
-      }
-
-      this.vocalReducerActive = next;
-      this._syncSubtoolsDom();
-
-      try {
-        const bus = (this.audioEngine && typeof this.audioEngine.ensureMasterFxBus === 'function')
-          ? await this.audioEngine.ensureMasterFxBus(audioEl)
-          : null;
-        if (bus && bus.dryGain && bus.karGain) {
-          this._fxBoundAudioEl = audioEl;
-          this._fxAudioCtx = bus.ctx;
-          this._fxDryGain = bus.dryGain;
-          this._fxKarGain = bus.karGain;
-          if (bus.ctx && bus.ctx.state === 'suspended') {
-            await bus.ctx.resume().catch(() => {});
-          }
-          bus.dryGain.gain.value = next ? 0.18 : 1.0;
-          bus.karGain.gain.value = next ? 0.96 : 0.0;
-        }
-        if (next && this.isActive) {
-          this._spawnPopup('ATENUADOR VOCAL ACTIVO', 'Canal central vocal reducido en vivo', '#34d399', 1100);
-        }
-      } catch (_) {}
-    }
-
-    _syncSubtoolsDom() {
-      const vocBtn = document.getElementById('npSingstarVocalRedBtn');
-      const vocLbl = document.getElementById('npSingstarVocalRedLabel');
-      const ssVocBtn = document.getElementById('ssProVocalRedBtn');
-      const ssVocLbl = document.getElementById('ssProVocalRedLabel');
-      const ssQuickVocBtn = document.getElementById('ssProQuickVocalBtn');
-      if (vocBtn) vocBtn.classList.toggle('active', Boolean(this.vocalReducerActive));
-      if (vocLbl) vocLbl.textContent = this.vocalReducerActive ? 'Atenuar Voz: ON' : 'Atenuar Voz: OFF';
-      if (ssVocBtn) ssVocBtn.classList.toggle('active', Boolean(this.vocalReducerActive));
-      if (ssVocLbl) ssVocLbl.textContent = this.vocalReducerActive ? 'Activado' : 'Desactivado';
-      if (ssQuickVocBtn) ssQuickVocBtn.classList.toggle('active', Boolean(this.vocalReducerActive));
-
-      const guideBtn = document.getElementById('npSingstarGuideBtn');
-      const guideLbl = document.getElementById('npSingstarGuideLabel');
-      const ssDemoBtn = document.getElementById('ssProDemoModeBtn');
-      const ssDemoLbl = document.getElementById('ssProDemoModeLabel');
-      if (guideBtn) guideBtn.classList.toggle('active', Boolean(this.voiceGuideDemo));
-      if (guideLbl) guideLbl.textContent = this.voiceGuideDemo ? 'Modo: Guía Demo' : 'Modo: Mic Real';
-      if (ssDemoBtn) ssDemoBtn.classList.toggle('active', Boolean(this.voiceGuideDemo));
-      if (ssDemoLbl) ssDemoLbl.textContent = this.voiceGuideDemo ? 'Piloto Demo' : 'Micrófono Real';
-
-      const ssToneBtn = document.getElementById('ssProToneGuideBtn');
-      const ssToneLbl = document.getElementById('ssProToneGuideLabel');
-      const ssQuickToneBtn = document.getElementById('ssProQuickToneBtn');
-      if (ssToneBtn) ssToneBtn.classList.toggle('active', Boolean(this.audibleToneGuide));
-      if (ssToneLbl) ssToneLbl.textContent = this.audibleToneGuide ? 'Activado' : 'Desactivado';
-      if (ssQuickToneBtn) ssQuickToneBtn.classList.toggle('active', Boolean(this.audibleToneGuide));
-
-      const ssOctBtn = document.getElementById('ssProOctaveBtn');
-      const ssOctLbl = document.getElementById('ssProOctaveLabel');
-      const octLabels = {
-        'auto': 'Auto',
-        '-12': 'Grave (-1 Oct)',
-        '0': 'Original (0 Oct)',
-        '+12': 'Agudo (+1 Oct)'
-      };
-      if (ssOctBtn) ssOctBtn.classList.toggle('active', this.octaveRegisterMode !== 'auto');
-      if (ssOctLbl) ssOctLbl.textContent = octLabels[this.octaveRegisterMode] || 'Auto';
-
-      const sensValEl = document.getElementById('ssProMicSensVal');
-      const sensSlEl = document.getElementById('ssProMicSensSlider');
-      const sensPct = Math.round((this.micSensitivity || 1.0) * 100);
-      if (sensValEl) sensValEl.textContent = `${sensPct}%`;
-      if (sensSlEl && document.activeElement !== sensSlEl) sensSlEl.value = String(sensPct);
-
-      this._syncPackBadgeDom();
-    }
-
-    _setStudioLoadingProgress(stepNum, pct, detailText) {
-      const pctClamped = Math.max(0, Math.min(100, Math.round(pct)));
-      const detailEl = document.getElementById('ssPrepProgressDetail');
-      const pctEl = document.getElementById('ssPrepProgressPct');
-      const barEl = document.getElementById('ssPrepProgressBar');
-      if (detailEl && detailText) detailEl.textContent = detailText;
-      if (pctEl) pctEl.textContent = `${pctClamped}%`;
-      if (barEl) barEl.style.width = `${pctClamped}%`;
-
-      for (let i = 1; i <= 4; i++) {
-        const row = document.getElementById(`ssPrepStep${i}`);
-        const st = document.getElementById(`ssPrepStep${i}Status`);
-        if (!row || !st) continue;
-        row.classList.remove('active', 'done');
-        if (i < stepNum) {
-          row.classList.add('done');
-          st.textContent = 'OK';
-        } else if (i === stepNum) {
-          row.classList.add('active');
-          st.textContent = `${pctClamped}%`;
-        } else {
-          st.textContent = '...';
-        }
-      }
-    }
-
-    _isPlaceholderLyrics(lines) {
-      if (!Array.isArray(lines) || lines.length < 2) return true;
-      const placeholderRe = /Introducci[oó]n instrumental\s*·\s*Siente el pulso|Desarrollo mel[oó]dico\s*·\s*Preparando entrada|Secci[oó]n r[ií]tmica central\s*·\s*Mant[eé]n la cadencia|Puente arm[oó]nico\s*·\s*Variaci[oó]n|Siente el pulso vocal de|Mant[eé]n tu tono en la gu[ií]a/i;
-      let validRealCount = 0;
-      for (const l of lines) {
-        if (!l) continue;
-        if (l._isFallbackPlaceholder || l._isAcousticVocalIsland) return true;
-        const txt = String(l.text || '').trim();
-        if (placeholderRe.test(txt)) return true;
-        if (txt.length >= 2) validRealCount++;
-      }
-      return validRealCount < 2;
-    }
-
-    _isUnalignedPlainLyrics(lines) {
-      if (!Array.isArray(lines) || lines.length < 2) return false;
-      let flagged = 0;
-      for (const l of lines) {
-        if (l && l._isUnalignedPlainLyrics) flagged++;
-      }
-      return flagged >= Math.max(2, Math.floor(lines.length * 0.5));
-    }
-
-    _putStudioAnalysisCache(key, studioData) {
-      if (!key || !studioData) return;
-      if (this.studioAnalysisCache.has(key)) {
-        this.studioAnalysisCache.delete(key);
-      }
-      while (this.studioAnalysisCache.size >= 4) {
-        const oldestKey = this.studioAnalysisCache.keys().next().value;
-        if (oldestKey === undefined || oldestKey === key) break;
-        this.studioAnalysisCache.delete(oldestKey);
-      }
-      this.studioAnalysisCache.set(key, studioData);
-    }
-
-    /**
-     * Cuando una canción no tiene letra externa todavía, construye barras guía melódicas
-     * puras a partir de las islas vocales acústicas reales (sin inventar jamás texto falso
-     * como "La la na oh") mientras Whisper IA transcribe las palabras reales del cantante.
-     */
-    _buildAcousticVocalIslandsLines(vocalProfile, durationSec = 195) {
-      if (!vocalProfile || !vocalProfile.vocEnergyDb || !vocalProfile.midiFrames) {
-        return [];
-      }
-      const nFrames = vocalProfile.nFrames || vocalProfile.vocEnergyDb.length;
-      const fps = vocalProfile.frameHz || 100;
-      const thVoc = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
-
-      const rawIslands = [];
-      let inIsland = false;
-      let startF = 0;
-      let silenceRun = 0;
-      const maxGapFrames = Math.round(0.42 * fps);
-
-      for (let f = 0; f < nFrames; f++) {
-        const isVoiced = vocalProfile.vocEnergyDb[f] >= (thVoc - 0.8) && vocalProfile.midiFrames[f] >= 46;
-        if (isVoiced) {
-          if (!inIsland) {
-            inIsland = true;
-            startF = f;
-          }
-          silenceRun = 0;
-        } else if (inIsland) {
-          silenceRun++;
-          if (silenceRun > maxGapFrames) {
-            const endF = Math.max(startF + 1, f - silenceRun);
-            if ((endF - startF) >= Math.round(0.50 * fps)) {
-              rawIslands.push({ startSec: startF / fps, endSec: endF / fps });
-            }
-            inIsland = false;
-            silenceRun = 0;
-          }
-        }
-      }
-      if (inIsland) {
-        const endF = nFrames - 1;
-        if ((endF - startF) >= Math.round(0.50 * fps)) {
-          rawIslands.push({ startSec: startF / fps, endSec: endF / fps });
-        }
-      }
-
-      // Dividir islas muy largas (> 5.2s) en frases de ~3.6s buscando valles de energía
-      const phrases = [];
-      for (const isl of rawIslands) {
-        let curS = isl.startSec;
-        while ((isl.endSec - curS) > 5.2) {
-          const targetSplit = curS + 3.6;
-          const fLo = Math.max(0, Math.floor((targetSplit - 0.55) * fps));
-          const fHi = Math.min(nFrames - 1, Math.ceil((targetSplit + 0.55) * fps));
-          let minF = Math.round(targetSplit * fps);
-          let minE = 999;
-          for (let f = fLo; f <= fHi; f++) {
-            if (vocalProfile.vocEnergyDb[f] < minE) {
-              minE = vocalProfile.vocEnergyDb[f];
-              minF = f;
-            }
-          }
-          const splitSec = minF / fps;
-          phrases.push({ startSec: curS, endSec: Math.max(curS + 0.8, splitSec - 0.06) });
-          curS = splitSec + 0.06;
-        }
-        if ((isl.endSec - curS) >= 0.50) {
-          phrases.push({ startSec: curS, endSec: isl.endSec });
-        }
-      }
-
-      return phrases.slice(0, 80).map((p) => {
-        const span = Math.max(0.55, p.endSec - p.startSec);
-        const nSyls = Math.max(2, Math.min(9, Math.round(span / 0.36)));
-        const step = span / nSyls;
-        const syls = [];
-        for (let s = 0; s < nSyls; s++) {
-          const s0 = p.startSec + s * step;
-          const s1 = s === nSyls - 1 ? p.endSec : Math.max(s0 + 0.09, p.startSec + (s + 1) * step - 0.015);
-          syls.push({
-            text: '',
-            displayText: '',
-            startSec: +s0.toFixed(3),
-            endSec: +s1.toFixed(3)
-          });
-        }
-        return {
-          _origTimeSec: +p.startSec.toFixed(2),
-          timeSec: +p.startSec.toFixed(2),
-          endTimeSec: +p.endSec.toFixed(2),
-          text: '',
-          singstarSyllables: syls,
-          _isAcousticVocalIsland: true
-        };
-      });
-    }
-
-    /**
-     * Decodificación en UNA SOLA PASADA de memoria controlada:
-     * Evita las 3 decodificaciones simultáneas que saturaban la RAM de Android WebView (~350 MB).
-     * Extrae simultáneamente el perfil DSP 100 Hz (YIN + vowelFlux), el flujo vocal 16 kHz para Whisper,
-     * la envolvente DSP de Karaoke y el perfil de forma de onda, liberando el AudioBuffer inmediatamente.
-     */
-    async _decodeAudioBlobSinglePass(track, key, audioBlob, token, onProgress = null, options = null) {
-      if (!audioBlob || audioBlob.size < 40000) return null;
-      const blobSize = audioBlob.size;
-      const needPitchProfile = (options && typeof options.needPitchProfile === 'boolean') ? options.needPitchProfile : true;
-      const needMono16k = (options && typeof options.needMono16k === 'boolean') ? options.needMono16k : true;
-      const deferGlobalViterbi = Boolean(options && options.deferGlobalViterbi);
-      const keepAudioBufferBriefly = Boolean(options && options.keepAudioBufferBriefly);
-
-      const existingBundle = (this._activeDecodedTrackKey === key && this._activeDecodedBundle && this._activeDecodedBundle.blobSize === blobSize)
-        ? this._activeDecodedBundle
-        : null;
-
-      // Reutilizar decodificación ya completada para esta misma pista y blob (0 ms al pasar de Karaoke a SingStar)
-      if (existingBundle && (!needPitchProfile || existingBundle.vocalDspProfile) && (!needMono16k || existingBundle.mono16k)) {
-        return existingBundle;
-      }
-      // Si Karaoke o SingStar ya están decodificando este mismo blob ahora mismo, compartir la misma promesa si cubre lo pedido
-      const reqTag = `${key}_${blobSize}_${needPitchProfile ? 1 : 0}_${needMono16k ? 1 : 0}_${deferGlobalViterbi ? 1 : 0}`;
-      if (this._decodeInflightKey === reqTag && this._decodeInflightPromise) {
-        return await this._decodeInflightPromise;
-      }
-
-      const decodeTask = (async () => {
-        let arrayBuf = null;
-        const cachedPcm = window._sharedLastDecodedPcm;
-        let decodedBuffer = (cachedPcm && cachedPcm.blobSize === blobSize && cachedPcm.audioBuf && (Date.now() - cachedPcm.ts) < 25000)
-          ? cachedPcm.audioBuf
-          : null;
-        if (!decodedBuffer) {
-          try {
-            arrayBuf = await audioBlob.arrayBuffer();
-
-            const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-            const AudioCtx = window.AudioContext || window.webkitAudioContext;
-            if (OfflineCtx) {
-              const offCtx = new OfflineCtx(1, 44100 * 2, 44100);
-              decodedBuffer = await Promise.race([
-                offCtx.decodeAudioData(arrayBuf),
-                new Promise(r => setTimeout(() => r(null), 16000))
-              ]);
-            } else if (AudioCtx) {
-              if (!window._lyricsAnalysisAudioCtx) window._lyricsAnalysisAudioCtx = new AudioCtx();
-              decodedBuffer = await Promise.race([
-                window._lyricsAnalysisAudioCtx.decodeAudioData(arrayBuf),
-                new Promise(r => setTimeout(() => r(null), 16000))
-              ]);
-            }
-          } catch (_) {
-            decodedBuffer = null;
-          } finally {
-            arrayBuf = null;
-          }
-        }
-
-        if (!decodedBuffer) return null;
-
-        const actualDurSec = decodedBuffer.duration || 0;
-        let karaokeDspEnvelope = existingBundle?.karaokeDspEnvelope || null;
-        if (!karaokeDspEnvelope && this.karaokeService && typeof this.karaokeService._computeEnvelopeFromAudioBuffer === 'function') {
-          try {
-            const st = this.karaokeService._getOrInitTrackState(track);
-            if (st && st.dspEnvelope) {
-              karaokeDspEnvelope = st.dspEnvelope;
-            } else {
-              karaokeDspEnvelope = this.karaokeService._computeEnvelopeFromAudioBuffer(decodedBuffer);
-              if (karaokeDspEnvelope && st) {
-                st.dspEnvelope = karaokeDspEnvelope;
-              }
-            }
-            if (karaokeDspEnvelope && karaokeDspEnvelope.actualDur > 35) {
-              if (st) st.actualDur = karaokeDspEnvelope.actualDur;
-              this.karaokeService.knownAudioDurations.set(key, karaokeDspEnvelope.actualDur);
-            }
-          } catch (_) {}
-        }
-
-        // Extraer mono16k primero (~85ms) cuando se solicita, para poder arrancar Whisper de inmediato si hace falta
-        const mono16k = (needMono16k && !existingBundle?.mono16k)
-          ? await this._extract16kHzVocalBandpassMono(decodedBuffer, null)
-          : (existingBundle?.mono16k || null);
-
-        const vocalDspProfile = (needPitchProfile && !existingBundle?.vocalDspProfile)
-          ? await this._extractHighResVocalEnvelopeAndPitch(decodedBuffer, null, onProgress, {
-              deferGlobalViterbi,
-              karaokeDspEnvelope
-            })
-          : (existingBundle?.vocalDspProfile || null);
-
-        if (vocalDspProfile && karaokeDspEnvelope && karaokeDspEnvelope.vadCurve && !vocalDspProfile.vadCurve) {
-          vocalDspProfile.vadCurve = karaokeDspEnvelope.vadCurve;
-          vocalDspProfile.vadOffset = karaokeDspEnvelope.vadOffset || null;
-          vocalDspProfile.vadHz = karaokeDspEnvelope.frameHz || 20;
-        }
-
-        // Conservar brevemente el AudioBuffer solo si aún falta extraer STFT o mono16k en la fase siguiente;
-        // liberarlo de inmediato en cuanto ambos están listos para mantener RAM baja en móvil.
-        if ((!vocalDspProfile || keepAudioBufferBriefly) && decodedBuffer) {
-          if (window._sharedLastDecodedPcmTimer) clearTimeout(window._sharedLastDecodedPcmTimer);
-          window._sharedLastDecodedPcm = { blobSize, audioBuf: decodedBuffer, ts: Date.now() };
-          window._sharedLastDecodedPcmTimer = setTimeout(() => {
-            if (window._sharedLastDecodedPcm && (Date.now() - window._sharedLastDecodedPcm.ts) >= 20000) {
-              window._sharedLastDecodedPcm = null;
-            }
-          }, 22000);
-        } else if (vocalDspProfile && !keepAudioBufferBriefly && window._sharedLastDecodedPcm && window._sharedLastDecodedPcm.blobSize === blobSize) {
-          window._sharedLastDecodedPcm = null;
-        }
-        // Liberar referencia local del AudioBuffer estéreo 44.1/48 kHz inmediatamente
-        decodedBuffer = null;
-
-        const bundle = { actualDurSec, vocalDspProfile, mono16k, karaokeDspEnvelope, blobSize };
-        this._activeDecodedTrackKey = key;
-        this._activeDecodedBundle = bundle;
-        return bundle;
-      })();
-
-      this._decodeInflightKey = reqTag;
-      this._decodeInflightPromise = decodeTask;
-      try {
-        return await decodeTask;
-      } finally {
-        if (this._decodeInflightPromise === decodeTask) {
-          this._decodeInflightPromise = null;
-          this._decodeInflightKey = '';
-        }
-      }
-    }
-
-    /**
-     * Despierta automáticamente el pipeline de estudio cuando el blob completo termina de descargarse
-     * en segundo plano (elimina para siempre el caso en que SingStar abría antes de llegar el audio)
-     * y precalienta SingStar en silencio si Karaoke ya dejó la letra sincronizada.
-     */
-    onAudioBlobReady(track, audioBlob) {
-      if (!track || !(audioBlob instanceof Blob) || audioBlob.size < 40000) return;
-      const key = this.karaokeService ? this.karaokeService._makeKey(track) : String(track.id || track.title || '');
-      if (!key) return;
-
-      const cached = this.studioAnalysisCache.get(key);
-      if (!this.isActive) {
-        // Si Karaoke ya verificó/bloqueó esta canción antes de llegar el blob (p. ej. caché v4 o Vocal-VAD),
-        // precalentar STFT+Viterbi en silencio para que entrar en SingStar sea instantáneo (0 ms).
-        const karReady = Boolean(
-          this.karaokeService &&
-          this.karaokeService.currentTrackKey === key &&
-          (this.karaokeService.isWhisperVerifiedFor(key, 0) || cached?.isWhisperVerified || cached?.isVocalVadLocked)
-        );
-        if (karReady && (!cached || !cached.isFullySynced100 || !cached.hasStftViterbiMelody) && !this.isActiveWhisperFor(key)) {
-          this._attachBackgroundDspMelodyForActiveStage(track, key).catch(() => {});
-        }
-        return;
-      }
-
-      if (key !== this.currentTrackKey) return;
-      if (this.isPreparingSong || this.isActiveWhisperFor(key)) return;
-
-      const needsAnalysis = !cached || !cached.hasDspMelody || !cached.hasStftViterbiMelody || !cached.isFullySynced100 || cached.hasPlaceholderLyrics || cached.hasUnalignedPlainLyrics || (!cached.isWhisperVerified && !cached.isVocalVadLocked);
-      if (needsAnalysis) {
-        this._prepareTrackInStudio(track, false).catch(() => {});
-      }
-    }
-
-    /**
-     * Construye al instante (<10ms) las barras de sílabas iniciales y el teleprompter
-     * usando las letras REALES ya cargadas en KaraokeService (nunca placeholders falsos).
-     */
-    _seedImmediateStageForTrack(track) {
-      if (!track) return;
-      const key = this.karaokeService ? this.karaokeService._makeKey(track) : String(track.id || track.title || '');
-      const isNewTrack = key !== this.currentTrackKey;
-      this.currentTrackKey = key;
-      if (isNewTrack) {
-        this._camMinMidi = null;
-        this._camMaxMidi = null;
-        this._lockedAxisTrackKey = '';
-        this._lockedAxisHasDsp = false;
-      }
-
-      const coverUrl = (typeof getBestTrackCover === 'function') ? getBestTrackCover(track) : (track.thumbnail || './app_logo.png');
-      const cleanTitle = repairSpanishBrokenAccents(track.title || 'Canción');
-      const cleanArtist = repairSpanishBrokenAccents(track.artist || 'Artista');
-
-      for (const id of ['ssProCoverImg', 'ssPrepCoverImg']) {
-        const el = document.getElementById(id);
-        if (el) el.src = coverUrl;
-      }
-      const stageBg = document.getElementById('ssProStageBg');
-      if (stageBg) {
-        stageBg.style.backgroundImage = coverUrl ? `url("${String(coverUrl).replace(/"/g, '\\"')}")` : '';
-      }
-      for (const id of ['ssProSongTitle', 'ssPrepSongTitle']) {
-        const el = document.getElementById(id);
-        if (el) el.textContent = cleanTitle;
-      }
-      for (const id of ['ssProSongArtist', 'ssPrepSongArtist']) {
-        const el = document.getElementById(id);
-        if (el) el.textContent = cleanArtist;
-      }
-
-      const userOff = Number(this.karaokeService?.timeOffsetSec || 0);
-      const offBadge = document.getElementById('ssProOffsetBadge');
-      if (offBadge) {
-        offBadge.textContent = `${userOff >= 0 ? '+' : ''}${userOff.toFixed(2)}s`;
-      }
-
-      const karStatus = this.karaokeService?._aiSyncStatusMap?.get(key);
-      if (karStatus && karStatus.label) {
-        this._setSyncStatusChip(karStatus.label, karStatus.state);
-      }
-
-      if (this.studioAnalysisCache.has(key)) {
-        const cached = this.studioAnalysisCache.get(key);
-        if (cached && !cached.hasPlaceholderLyrics) {
-          this._applyStudioAnalysisToStage(cached, userOff, isNewTrack);
-          return;
-        }
-      }
-
-      const actualDurSec = this.audioEngine ? (this.audioEngine.getRealDurationSec(track) || 195) : 195;
-      let existingLines = [];
-      if (this.karaokeService) {
-        const builtIn = this.karaokeService._findBuiltInCustomSyncedLyrics(track, String(track.videoId || track.id || '').replace(/^magic_yt_|^yt_/, '').trim(), actualDurSec);
-        if (builtIn && builtIn.syncedLyrics && builtIn.isWhisperVerified) {
-          existingLines = this.karaokeService.parseLrc(builtIn.syncedLyrics, { track });
-        } else if (Array.isArray(this.karaokeService.currentLyrics) && this.karaokeService.currentLyrics.length >= 2 && this.karaokeService.currentTrackKey === key && !this._isPlaceholderLyrics(this.karaokeService.currentLyrics)) {
-          existingLines = this.karaokeService.currentLyrics;
-        } else if (this.karaokeService.cache && this.karaokeService.cache.has(key)) {
-          const cachedKar = this.karaokeService.cache.get(key) || [];
-          if (!this._isPlaceholderLyrics(cachedKar)) {
-            existingLines = cachedKar;
-          }
-        } else if (builtIn && builtIn.syncedLyrics) {
-          existingLines = this.karaokeService.parseLrc(builtIn.syncedLyrics, { track });
-        }
-      }
-
-      if (!this._isPlaceholderLyrics(existingLines) && !this._isUnalignedPlainLyrics(existingLines)) {
-        const initialAligned = (existingLines[0]?.singstarSyllables && existingLines[0]?._isWhisperAligned)
-          ? existingLines
-          : this._alignSyllablesWithVocalProfile(key, existingLines, null, actualDurSec);
-        this._applyStudioAnalysisToStage({
-          track,
-          key,
-          dspContour: null,
-          acousticLines: initialAligned,
-          hasDspMelody: false,
-          hasAcousticSyllables: true,
-          hasPlaceholderLyrics: false,
-          hasUnalignedPlainLyrics: false
-        }, userOff, isNewTrack);
-      } else {
-        this.pitchNotes = [];
-        this.phraseWindows = [];
-        const curEl = document.getElementById('ssProTeleprompterCurrent');
-        const nextEl = document.getElementById('ssProTeleprompterNext');
-        if (curEl) curEl.textContent = 'Analizando audio real y sincronizando sílabas...';
-        if (nextEl) nextEl.textContent = 'Detectando voz y letra automáticamente con IA Whisper';
-        this._setSyncStatusChip('Analizando audio...', 'working');
-        if (isNewTrack) this.resetSessionStats();
-      }
-    }
-
-    /**
-     * Pipeline de estudio ultrarrápido al 100% (SingStar Vocal Studio):
-     * 1) Descarga de audio completo + búsqueda de letra EN PARALELO (0s de cascada secuencial).
-     * 2) Decodificación única + Vocal-VAD (<200ms). Si Vocal-VAD o caché v4 bloquea, salta Whisper por completo.
-     *    Si necesita Whisper, extrae mono16k (~85ms) y lanza Whisper (Web Worker) EN PARALELO con STFT 1024-pt!
-     * 3) Viterbi UNA SOLA VEZ sobre las frases reales de la letra (nunca doble pasada sobre toda la canción).
-     * 4) Calibración final de cada sílaba (formantes STFT + cambios de nota + sinalefa + VAD) y desbloqueo 100%.
-     */
-    async _prepareTrackInStudio(track, forceReanalyze = false) {
-      if (!track) return;
-      const key = this.karaokeService ? this.karaokeService._makeKey(track) : String(track.id || track.title || '');
-      const userOff = Number(this.karaokeService?.timeOffsetSec || 0);
-
-      this._seedImmediateStageForTrack(track);
-
-      const packView = document.getElementById('singstarPackInstallerView');
-      const sumView = document.getElementById('singstarFsSummaryView');
-      if (packView) packView.classList.add('hidden');
-      if (sumView) sumView.classList.add('hidden');
-
-      // Si Karaoke ya sincronizó esta pista y el precalentamiento STFT+Viterbi en segundo plano está acabando,
-      // esperarlo sin duplicar trabajo para entrar al instante sin re-analizar nada.
-      if (!forceReanalyze && this._bgDspKey === key && this._bgDspPromise) {
-        this._setStudioLoadingProgress(3, 82, 'Finalizando calibración vocal iniciada desde Karaoke...');
-        try { await this._bgDspPromise; } catch (_) {}
-      }
-
-      // Si esta pista YA fue sincronizada al 100% con melodía vocal STFT+Viterbi, entrada instantánea
-      if (!forceReanalyze && this.studioAnalysisCache.has(key)) {
-        const cached = this.studioAnalysisCache.get(key);
-        if (
-          cached &&
-          cached.isFullySynced100 === true &&
-          cached.hasStftViterbiMelody === true &&
-          !cached.hasPlaceholderLyrics &&
-          !cached.hasUnalignedPlainLyrics &&
-          (cached.isWhisperVerified || cached.isVocalVadLocked) &&
-          cached.hasDspMelody &&
-          Array.isArray(cached.acousticLines) &&
-          cached.acousticLines.length >= 2
-        ) {
-          this._applyStudioAnalysisToStage(cached, userOff, false);
-          const sh = Number(cached.isWhisperVerified ? cached.shiftSec : cached.vadShiftSec) || 0;
-          const lbl = cached.isWhisperVerified
-            ? (cached.isPiecewise
-                ? 'Sincro · Por tramos'
-                : (Math.abs(sh) >= 0.55 ? `Sincro · ${sh > 0 ? '+' : ''}${sh.toFixed(1)}s` : 'Sincro · Exacta'))
-            : (Math.abs(sh) >= 0.55 ? `Sincro · ${sh > 0 ? '+' : ''}${sh.toFixed(1)}s` : 'Sincro · Exacta');
-          this._setSyncStatusChip(lbl, 'ready');
-          this._setStudioGateMode('hidden');
-          // Si venía reproduciéndose desde Karaoke y solo esperó unos ms de precalentamiento, reanudar sin corte
-          if (this._gateWasPlayingOnEnter && this.audioEngine && typeof this.audioEngine.isPlaying === 'function' && !this.audioEngine.isPlaying() && typeof this.audioEngine.play === 'function') {
-            try { this.audioEngine.play().catch(() => {}); } catch (_) {}
-          }
-          return;
-        }
-      }
-
-      const token = ++this._prepToken;
-      this._activePrepKey = key;
-      this.isPreparingSong = true;
-
-      // Asegurar pausa y puerta bloqueante durante toda la preparación hasta el 100%
-      if (this.audioEngine && typeof this.audioEngine.isPlaying === 'function' && this.audioEngine.isPlaying()) {
-        if (typeof this.audioEngine.pause === 'function') {
-          try { this.audioEngine.pause(); } catch (_) {}
-        }
-      }
-      this._setStudioGateMode('loading');
-
-      try {
-        const actualDurSecHint = this.audioEngine ? (this.audioEngine.getRealDurationSec(track) || 195) : 195;
-        const rawVidTrack = String(track.videoId || track.id || '').replace(/^magic_yt_|^yt_/, '').trim();
-        const vidTrack = /^[A-Za-z0-9_-]{11}$/.test(rawVidTrack) ? rawVidTrack : '';
-
-        // =========================================================================
-        // PASO 1 (0% -> 28%): AUDIO MAESTRO + LETRA EN PARALELO (0ms CASCADA)
-        // =========================================================================
-        this._setStudioLoadingProgress(1, 8, 'Obteniendo audio completo y letra en paralelo...');
-        this._setSyncStatusChip('Cargando audio...', 'working');
-
-        const fetchAudioBlobTask = (async () => {
-          let blob = null;
-          if (!this.audioEngine) return null;
-          if (this.audioEngine.currentTrack && this.karaokeService?._makeKey(this.audioEngine.currentTrack) === key && this.audioEngine.fullTrackBlob && this.audioEngine.fullTrackBlob.size >= 50000) {
-            blob = this.audioEngine.fullTrackBlob;
-          } else if (typeof this.audioEngine._getCachedFullBlobForTrack === 'function') {
-            blob = this.audioEngine._getCachedFullBlobForTrack(track);
-          }
-          if ((!blob || blob.size < 50000) && typeof this.audioEngine.getOrAwaitExactPlayingBlob === 'function') {
-            try {
-              blob = await this.audioEngine.getOrAwaitExactPlayingBlob(track, 20000);
-            } catch (_) {}
-          }
-          const hasLockedDirectStream = Boolean(
-            this.audioEngine.currentTrack &&
-            this.karaokeService?._makeKey(this.audioEngine.currentTrack) === key &&
-            this.audioEngine._activeDirectStreamUrl
-          );
-          if ((!blob || blob.size < 50000) && !hasLockedDirectStream && typeof this.audioEngine.preloadFullTrackInBackground === 'function') {
-            try {
-              blob = await Promise.race([
-                this.audioEngine.preloadFullTrackInBackground(track, { allowServer: true }),
-                new Promise(r => setTimeout(() => r(null), 20000))
-              ]);
-            } catch (_) {}
-          }
-          return blob;
-        })();
-
-        const fetchLyricsTask = (async () => {
-          let lines = [];
-          let builtIn = null;
-          let verifiedCache = false;
-          if (!this.karaokeService) return { lines, builtIn, verifiedCache };
-          if (!forceReanalyze) {
-            builtIn = this.karaokeService._findBuiltInCustomSyncedLyrics(track, vidTrack, actualDurSecHint);
-          }
-          if (!forceReanalyze && builtIn && builtIn.syncedLyrics && builtIn.isWhisperVerified) {
-            lines = this.karaokeService.parseLrc(builtIn.syncedLyrics, { track }).map(l => ({ ...l, _isWhisperAligned: true }));
-            verifiedCache = lines.length >= 2;
-          } else if (Array.isArray(this.karaokeService.currentLyrics) && this.karaokeService.currentLyrics.length >= 2 && this.karaokeService.currentTrackKey === key && !this._isPlaceholderLyrics(this.karaokeService.currentLyrics)) {
-            lines = this.karaokeService.currentLyrics.map(l => ({ ...l }));
-            verifiedCache = !forceReanalyze && this.karaokeService.isWhisperVerifiedFor(key, actualDurSecHint);
-          } else if (builtIn && builtIn.syncedLyrics) {
-            lines = this.karaokeService.parseLrc(builtIn.syncedLyrics, { track });
-          } else {
-            const fetched = await Promise.race([
-              this.karaokeService.fetchLyricsForTrack(track, actualDurSecHint).catch(() => []),
-              new Promise(r => setTimeout(() => r([]), 4500))
-            ]);
-            if (Array.isArray(fetched) && !this._isPlaceholderLyrics(fetched)) {
-              lines = fetched.map(l => ({ ...l }));
-              verifiedCache = !forceReanalyze && this.karaokeService.isWhisperVerifiedFor(key, actualDurSecHint);
-            }
-          }
-          return { lines, builtIn, verifiedCache };
-        })();
-
-        const [audioBlob, lyricsInit] = await Promise.all([fetchAudioBlobTask, fetchLyricsTask]);
-        if (token !== this._prepToken) return;
-
-        if (!audioBlob || audioBlob.size < 40000) {
-          this._setSyncStatusChip('Audio no disponible', 'error');
-          this._setStudioGateMode('error', {
-            error: 'No se pudo descargar el audio completo de esta canción para sincronizarla al 100%. Comprueba tu conexión e inténtalo de nuevo.'
-          });
-          return;
-        }
-
-        let baseLines = lyricsInit.lines;
-        const builtInEntry = lyricsInit.builtIn;
-        let hasWhisperVerifiedCache = lyricsInit.verifiedCache;
-        let hasRealLyrics = !this._isPlaceholderLyrics(baseLines);
-        let isPlainUnaligned = hasRealLyrics && this._isUnalignedPlainLyrics(baseLines);
-
-        // Decodificación rápida inicial (envolve Vocal-VAD en ~170ms) manteniendo el AudioBuffer en memoria
-        // para decidir ANTES si necesitamos Whisper (y así ejecutar Whisper Worker y STFT EN PARALELO real).
-        this._setStudioLoadingProgress(1, 18, 'Decodificando audio maestro...');
-        const isUnverifiedBuiltInCustom = Boolean(builtInEntry && builtInEntry._isBuiltInCustom && !builtInEntry.isWhisperVerified);
-        const fastDecoded = await this._decodeAudioBlobSinglePass(track, key, audioBlob, null, null, {
-          needPitchProfile: false,
-          needMono16k: Boolean(forceReanalyze || (!hasWhisperVerifiedCache && (!hasRealLyrics || isPlainUnaligned || isUnverifiedBuiltInCustom))),
-          keepAudioBufferBriefly: true
-        });
-        if (token !== this._prepToken) return;
-
-        if (!fastDecoded) {
-          this._setSyncStatusChip('Error de audio', 'error');
-          this._setStudioGateMode('error', {
-            error: 'No se pudo analizar el flujo de audio de esta pista. Pulsa Reintentar o prueba con otra canción.'
-          });
-          return;
-        }
-
-        const actualDurSec = fastDecoded.actualDurSec || actualDurSecHint;
-        let vocalDspProfile = fastDecoded.vocalDspProfile || null;
-        let mono16k = fastDecoded.mono16k || null;
-        const karaokeDspEnvelope = fastDecoded.karaokeDspEnvelope || null;
-
-        // Revalidar caché v4 frente a duración real exacta
-        if (hasWhisperVerifiedCache && builtInEntry && builtInEntry.isWhisperVerified) {
-          const hitDur = Number(builtInEntry.audioDurSec || builtInEntry.duration || 0);
-          if (actualDurSec >= 35 && hitDur >= 35 && Math.abs(hitDur - actualDurSec) > 3.5) {
-            hasWhisperVerifiedCache = false;
-          }
-        }
-        if (hasWhisperVerifiedCache && this.karaokeService && !this.karaokeService.isWhisperVerifiedFor(key, actualDurSec) && !(builtInEntry && builtInEntry.isWhisperVerified)) {
-          hasWhisperVerifiedCache = false;
-        }
-
-        // =========================================================================
-        // PASO 2 (28% -> 65%): SINCRONIZACIÓN AL 100% DE LA LETRA + STFT EN PARALELO
-        // =========================================================================
-        this._setStudioLoadingProgress(2, 30, 'Sincronizando letra con los ataques reales de la voz...');
-        this._setSyncStatusChip('Sincronizando letra...', 'working');
-
-        // Si Karaoke ya tenía Whisper en curso para esta misma canción, esperar a que termine al 100% sin duplicar
-        if (!forceReanalyze && this.isActiveWhisperFor(key) && this._activeWhisperPromise) {
-          this._setStudioLoadingProgress(2, 42, 'Esperando sincronización neuronal Whisper en curso...');
-          try { await this._activeWhisperPromise; } catch (_) {}
-          if (token !== this._prepToken) return;
-          const postKar = this.karaokeService?.cache?.get(key) || this.karaokeService?.currentLyrics || [];
-          if (!this._isPlaceholderLyrics(postKar) && !this._isUnalignedPlainLyrics(postKar)) {
-            baseLines = postKar.map(l => ({ ...l }));
-            hasRealLyrics = true;
-            isPlainUnaligned = false;
-            hasWhisperVerifiedCache = Boolean(this.karaokeService?.isWhisperVerifiedFor(key, actualDurSec));
-          }
-        }
-
-        // 2A: Vocal-Onset VAD rígido (1-2 DOF < 40ms) para desfases uniformes de alta confianza.
-        // En letras curadas manuales de YouTube (no verificadas aún por Whisper, p.ej. Perreo Sanxe),
-        // los tiempos suelen tener deriva no lineal por verso y requieren anclaje multi-ventana Whisper.
-        let hasVocalVadLock = Boolean(hasRealLyrics && !isPlainUnaligned && !isUnverifiedBuiltInCustom && baseLines[0]?._vocalVadVerified === true);
-        let vadShiftSec = Number(baseLines[0]?._vocalVadShiftSec) || 0;
-        if (hasRealLyrics && !isPlainUnaligned && !hasWhisperVerifiedCache && !isUnverifiedBuiltInCustom && karaokeDspEnvelope && this.karaokeService) {
-          if (!hasVocalVadLock || forceReanalyze) {
-            const stKar = this.karaokeService.trackCalibrationState?.get(key);
-            const cands = stKar?.candidates || this.karaokeService.candidatesCache?.get(key);
-            let vadLines = null;
-            if (Array.isArray(cands) && cands.length > 0 && (!stKar?.nativeLyrics || stKar.nativeLyrics.length < 4)) {
-              vadLines = this.karaokeService._pickBestCandidateLines(cands, actualDurSec, track, karaokeDspEnvelope);
-            } else {
-              const vadRes = this.karaokeService._computeDspAlignment(baseLines, actualDurSec, karaokeDspEnvelope);
-              if (vadRes && Array.isArray(vadRes.lines) && vadRes.lines.length >= 3) {
-                vadLines = vadRes.lines.map(l => ({
-                  ...l,
-                  _vocalVadVerified: Boolean(vadRes.isVerifiedLock),
-                  _vocalVadShiftSec: Number(vadRes.shiftSec) || 0,
-                  _vocalVadScore: Number(vadRes.score) || 0,
-                  _vocalVadMargin: Number(vadRes.margin) || 0,
-                  _vocalVadElastic: false,
-                  _vocalVadSpreadSec: 0
-                }));
-              }
-            }
-            if (Array.isArray(vadLines) && vadLines.length >= 2) {
-              baseLines = vadLines;
-              hasVocalVadLock = Boolean(vadLines[0]?._vocalVadVerified === true);
-              vadShiftSec = Number(vadLines[0]?._vocalVadShiftSec) || 0;
-              this.karaokeService.cache.set(key, vadLines.map(l => ({ ...l })));
-              if (this.karaokeService.currentTrackKey === key) {
-                this.karaokeService.currentLyrics = vadLines.map(l => ({ ...l, elasticOffsetSec: 0 }));
-                this.karaokeService.activeLineIndex = -1;
-                this.karaokeService.renderLinesToDom({ skipSingStarNotify: true });
-              }
-              if (hasVocalVadLock) {
-                const vadLabel = Math.abs(vadShiftSec) >= 0.55
-                  ? `Sincro · ${vadShiftSec > 0 ? '+' : ''}${vadShiftSec.toFixed(1)}s`
-                  : 'Sincro · Exacta';
-                this.karaokeService.setKaraokeAiSyncStatus(key, vadLabel, 'ready');
-              }
-            }
-          }
-        }
-
-        // 2B: Decidir si necesitamos Whisper. Si sí, extraer mono16k (~85ms) y correr Whisper (Worker)
-        //     EN PARALELO con STFT 1024-pt (hilo principal) para ocultar al 100% el coste de STFT!
-        const needsWhisper = Boolean(
-          forceReanalyze ||
-          (!hasWhisperVerifiedCache && (!hasRealLyrics || isPlainUnaligned || isUnverifiedBuiltInCustom || !hasVocalVadLock))
-        );
-
-        let finalSyncedLines = baseLines;
-        let isWhisperVerifiedNow = hasWhisperVerifiedCache;
-        let finalIsPiecewise = Boolean((this.karaokeService?.whisperAlignedMeta?.get(key) || builtInEntry)?.isPiecewise);
-        let finalShiftSec = Number((this.karaokeService?.whisperAlignedMeta?.get(key) || builtInEntry)?.shiftSec) || vadShiftSec;
-
-        const runStftTask = async () => {
-          if (vocalDspProfile && vocalDspProfile.hasStftViterbiMelody) return vocalDspProfile;
-          const stftDec = await this._decodeAudioBlobSinglePass(track, key, audioBlob, null, (pct, msg) => {
-            if (token === this._prepToken && !needsWhisper) {
-              const mapped = 65 + Math.round(Math.max(0, Math.min(100, pct)) * 0.20);
-              this._setStudioLoadingProgress(3, mapped, msg || 'Extrayendo espectro vocal STFT...');
-            }
-          }, {
-            needPitchProfile: true,
-            needMono16k: false,
-            deferGlobalViterbi: true,
-            keepAudioBufferBriefly: false
-          });
-          return stftDec ? stftDec.vocalDspProfile : null;
-        };
-
-        if (needsWhisper) {
-          if (!mono16k && audioBlob && audioBlob.size >= 40000) {
-            this._setStudioLoadingProgress(2, 34, 'Preparando pista vocal 16 kHz...');
-            const dec16 = await this._decodeAudioBlobSinglePass(track, key, audioBlob, null, null, {
-              needPitchProfile: false,
-              needMono16k: true,
-              keepAudioBufferBriefly: true
-            });
-            if (token !== this._prepToken) return;
-            if (dec16 && dec16.mono16k) mono16k = dec16.mono16k;
-          }
-          if (mono16k || vidTrack) {
-            const detailInit = !hasRealLyrics
-              ? 'Transcribiendo letra completa directamente de la voz...'
-              : (isPlainUnaligned ? 'Alineando texto completo frase a frase con la voz...' : 'Verificando sincronización exacta palabra por palabra...');
-            this._setStudioLoadingProgress(2, 38, detailInit);
-            this._setSyncStatusChip('Sincronizando 100%...', 'working');
-
-            // Paralelismo real: Whisper corre en el Web Worker mientras STFT 1024-pt corre en hilo principal
-            const whisperPromise = this._transcribeTrackAudioWithWhisper(
-              track,
-              key,
-              mono16k,
-              vocalDspProfile,
-              null,
-              hasRealLyrics ? baseLines : [],
-              {
-                actualDurSec,
-                isPlainUnaligned,
-                allowBackground: true,
-                forceReanalyze,
-                onGateProgress: (frac, labelText) => {
-                  if (token === this._prepToken) {
-                    const p2 = 38 + Math.round(Math.max(0, Math.min(1, frac)) * 27);
-                    this._setStudioLoadingProgress(2, p2, labelText || 'Sincronizando letra con la voz real...');
-                  }
-                }
-              }
-            );
-            const [, stftResult] = await Promise.all([whisperPromise, runStftTask()]);
-            if (token !== this._prepToken) return;
-            if (stftResult) vocalDspProfile = stftResult;
-
-            const postStudio = this.studioAnalysisCache.get(key);
-            const postKar = this.karaokeService?.cache?.get(key) || this.karaokeService?.currentLyrics || [];
-            if (postStudio && Array.isArray(postStudio.acousticLines) && postStudio.acousticLines.length >= 2 && !this._isPlaceholderLyrics(postStudio.acousticLines)) {
-              finalSyncedLines = postStudio.acousticLines.map(l => ({ ...l }));
-              isWhisperVerifiedNow = Boolean(postStudio.isWhisperVerified || postStudio.isAudioTranscribed);
-              finalIsPiecewise = Boolean(postStudio.isPiecewise);
-              finalShiftSec = Number(postStudio.shiftSec) || 0;
-              hasRealLyrics = true;
-              isPlainUnaligned = false;
-            } else if (!this._isPlaceholderLyrics(postKar) && !this._isUnalignedPlainLyrics(postKar)) {
-              finalSyncedLines = postKar.map(l => ({ ...l }));
-              isWhisperVerifiedNow = Boolean(this.karaokeService?.isWhisperVerifiedFor(key, actualDurSec));
-              hasRealLyrics = true;
-              isPlainUnaligned = false;
-            }
-          } else {
-            vocalDspProfile = await runStftTask();
-            if (token !== this._prepToken) return;
-          }
-        } else {
-          this._setStudioLoadingProgress(2, 65, 'Letra sincronizada al 100% con el audio real');
-          this._setStudioLoadingProgress(3, 70, 'Aislando voz principal y armónicos STFT...');
-          vocalDspProfile = await runStftTask();
-          if (token !== this._prepToken) return;
-        }
-
-        if (!vocalDspProfile) {
-          this._setSyncStatusChip('Error de audio', 'error');
-          this._setStudioGateMode('error', {
-            error: 'No se pudo analizar el espectro vocal de esta pista. Pulsa Reintentar o prueba con otra canción.'
-          });
-          return;
-        }
-
-        if (!Array.isArray(finalSyncedLines) || finalSyncedLines.length < 2 || this._isPlaceholderLyrics(finalSyncedLines) || this._isUnalignedPlainLyrics(finalSyncedLines)) {
-          this._setSyncStatusChip('Sin letra sincronizable', 'error');
-          this._setStudioGateMode('error', {
-            error: 'No se encontró letra cantada sincronizable para esta pista (puede ser instrumental o sin voz clara). Prueba con otra canción.'
-          });
-          return;
-        }
-
-        this._setStudioLoadingProgress(2, 65, 'Letra sincronizada al 100% con el audio real');
-
-        // =========================================================================
-        // PASO 3 (65% -> 88%): VITERBI UNA SOLA VEZ SOBRE LAS FRASES REALES
-        // =========================================================================
-        this._setStudioLoadingProgress(3, 80, 'Calibrando tono vocal exacto del cantante (Viterbi)...');
-        if (typeof this._refineVocalMelodyWithSyncedLyrics === 'function') {
-          this._refineVocalMelodyWithSyncedLyrics(vocalDspProfile, finalSyncedLines);
-        }
-        this._setStudioLoadingProgress(3, 88, 'Melodía vocal real del cantante extraída al 100%');
-
-        // =========================================================================
-        // PASO 4 (88% -> 100%): CALIBRACIÓN FINAL DE SÍLABAS Y DESBLOQUEO 100%
-        // =========================================================================
-        this._setStudioLoadingProgress(4, 94, 'Calibrando sílabas y notas exactas del cantante...');
-        const alreadyFullStft = Boolean(
-          isWhisperVerifiedNow &&
-          finalSyncedLines.every(l => l && l._hasFullStftSyllables === true && !l._fromSegmentWhisper && Array.isArray(l.singstarSyllables) && l.singstarSyllables.length > 0)
-        );
-        const alignedLines = alreadyFullStft
-          ? finalSyncedLines
-          : this._alignSyllablesWithVocalProfile(key, finalSyncedLines, vocalDspProfile, actualDurSec);
-
-        // CRÍTICO YOUTUBE: Si el reproductor seguía en yt_bridge (iframe con reloj postMessage impreciso y sin WebAudio)
-        // o stream remoto sin blob local, promocionar en silencio al MISMO audioBlob local recién analizado mientras
-        // está pausado en la puerta: 0ms de desfase entre el audio oído y las sílabas/notas, scrub instantáneo y Karaoke FX real.
-        if (
-          audioBlob &&
-          audioBlob.size >= 60000 &&
-          this.audioEngine &&
-          this.audioEngine.currentTrack &&
-          this.karaokeService?._makeKey(this.audioEngine.currentTrack) === key &&
-          (this.audioEngine.activeSourceType === 'yt_bridge' || !this.audioEngine._fullAudioIsLocalBlob) &&
-          typeof this.audioEngine._upgradeFullAudioToLocalBlob === 'function'
-        ) {
-          try {
-            await this.audioEngine._upgradeFullAudioToLocalBlob(audioBlob, this._gateEntrySec || 0, false);
-          } catch (_) {}
-        }
-
-        const studioData = {
-          track,
-          key,
-          actualDurSec,
-          dspContour: vocalDspProfile,
-          acousticLines: alignedLines,
-          hasDspMelody: Boolean(vocalDspProfile && vocalDspProfile.voicedCount >= 10),
-          hasStftViterbiMelody: Boolean(vocalDspProfile && vocalDspProfile.hasStftViterbiMelody),
-          hasAcousticSyllables: true,
-          hasPlaceholderLyrics: false,
-          hasUnalignedPlainLyrics: false,
-          isAudioTranscribed: isWhisperVerifiedNow,
-          isWhisperVerified: isWhisperVerifiedNow,
-          isPiecewise: finalIsPiecewise,
-          shiftSec: finalShiftSec,
-          isVocalVadLocked: hasVocalVadLock,
-          vadShiftSec,
-          isFullySynced100: true
-        };
-        this._putStudioAnalysisCache(key, studioData);
-        this._syncCalibratedSyllablesBackToKaraoke(key, alignedLines);
-        this._applyStudioAnalysisToStage(studioData, Number(this.karaokeService?.timeOffsetSec || 0), true);
-
-        const readyLabel = isWhisperVerifiedNow
-          ? (finalIsPiecewise
-              ? 'Sincro · Por tramos'
-              : (Math.abs(finalShiftSec) >= 0.55 ? `Sincro · ${finalShiftSec > 0 ? '+' : ''}${finalShiftSec.toFixed(1)}s` : 'Sincro · Exacta'))
-          : (Math.abs(vadShiftSec) >= 0.55 ? `Sincro · ${vadShiftSec > 0 ? '+' : ''}${vadShiftSec.toFixed(1)}s` : 'Sincro · Exacta');
-        this._setSyncStatusChip(readyLabel, 'ready');
-
-        const sylCount = this.pitchNotes ? this.pitchNotes.length : 0;
-        const keyPart = this.songKeyNameEs ? `Tonalidad ${this.songKeyNameEs} · ` : '';
-        this._setStudioGateMode('ready', {
-          detail: 'Letra y melodía vocal calibradas al 100%',
-          summary: `${keyPart}${sylCount} sílabas calibradas al tono real del cantante`,
-          entrySec: this._gateEntrySec
-        });
-      } catch (err) {
-        if (token === this._prepToken) {
-          this._setStudioGateMode('error', {
-            error: 'Ocurrió un problema durante la sincronización al 100%. Pulsa Reintentar.'
-          });
-        }
-      } finally {
-        if (token === this._prepToken) {
-          this.isPreparingSong = false;
-          this._activePrepKey = '';
-        }
-      }
-    }
-
-    _getOrCreateWhisperWorkerAt(slotIdx = 0, onStatus = null) {
-      if (this._whisperWorkerFailed) return null;
-      const safeSlot = Math.max(0, Math.min(Math.max(0, (this._whisperWorkerPoolSize || 1) - 1), Number(slotIdx) || 0));
-      if (!Array.isArray(this._whisperWorkers)) this._whisperWorkers = [];
-      if (!Array.isArray(this._whisperWorkerBusy)) this._whisperWorkerBusy = [];
-      if (this._whisperWorkers[safeSlot]) {
-        if (onStatus) this._whisperStatusListener = onStatus;
-        return this._whisperWorkers[safeSlot];
-      }
-      try {
-        const worker = new Worker('./whisper_worker.js?v=95.0', { type: 'module' });
-        if (!this._whisperWorkerCallbacks) this._whisperWorkerCallbacks = new Map();
-        if (!Number.isFinite(this._whisperWorkerSeq)) this._whisperWorkerSeq = 0;
-
-        worker.onmessage = (ev) => {
-          const msg = ev.data || {};
-          if (msg.type === 'status' || msg.type === 'ready' || msg.type === 'progress') {
-            if (safeSlot === 0 && typeof this._whisperStatusListener === 'function' && msg.message) {
-              this._whisperStatusListener(msg.message);
-            }
-            return;
-          }
-          const cbId = msg.id || msg.reqId;
-          if (cbId && this._whisperWorkerCallbacks && this._whisperWorkerCallbacks.has(cbId)) {
-            const cb = this._whisperWorkerCallbacks.get(cbId);
-            this._whisperWorkerCallbacks.delete(cbId);
-            if (msg.type === 'error' || msg.type === 'window_error') {
-              cb.reject(new Error(msg.message || 'Whisper worker error'));
-            } else {
-              cb.resolve(msg);
-            }
-          } else if (msg.type === 'error') {
-            if (safeSlot === 0) {
-              // Error global de inicialización del modelo WASM/ONNX -> activar respaldo servidor
-              this._whisperWorkerFailed = true;
-              if (this._whisperWorkerCallbacks) {
-                for (const [, cb] of this._whisperWorkerCallbacks.entries()) {
-                  try { cb.reject(new Error(msg.message || 'Whisper init failed')); } catch (_) {}
-                }
-                this._whisperWorkerCallbacks.clear();
-              }
-            } else {
-              // Worker secundario falló (p. ej. poca RAM): degradar suavemente a 1 worker sin perder sesión
-              this._whisperWorkerPoolSize = 1;
-              this._whisperWorkers[safeSlot] = null;
-              this._whisperWorkerBusy[safeSlot] = false;
-              try { worker.terminate(); } catch (_) {}
-            }
-          }
-        };
-
-        worker.onerror = (err) => {
-          if (safeSlot === 0) {
-            this._whisperWorkerFailed = true;
-            if (this._whisperWorkerCallbacks) {
-              for (const [, cb] of this._whisperWorkerCallbacks.entries()) {
-                try { cb.reject(new Error(err?.message || 'Whisper worker crashed')); } catch (_) {}
-              }
-              this._whisperWorkerCallbacks.clear();
-            }
-          } else {
-            this._whisperWorkerPoolSize = 1;
-          }
-          try { worker.terminate(); } catch (_) {}
-          this._whisperWorkers[safeSlot] = null;
-          this._whisperWorkerBusy[safeSlot] = false;
-          if (this._whisperWorker === worker) {
-            this._whisperWorker = null;
-          }
-        };
-
-        this._whisperWorkers[safeSlot] = worker;
-        this._whisperWorkerBusy[safeSlot] = false;
-        if (safeSlot === 0) this._whisperWorker = worker;
-        if (onStatus) this._whisperStatusListener = onStatus;
-        worker.postMessage({ type: 'preload' });
-        return worker;
-      } catch (_) {
-        if (safeSlot === 0) {
-          this._whisperWorkerFailed = true;
-        } else {
-          this._whisperWorkerPoolSize = 1;
-        }
-        return null;
-      }
-    }
-
-    _getOrCreateWhisperWorker(onStatus = null) {
-      return this._getOrCreateWhisperWorkerAt(0, onStatus);
-    }
-
-    _transcribeWindowViaWorker(pcm16kSlice, windowStartSec, language = 'auto', onStatus = null, preferredSlot = -1, returnTimestamps = undefined) {
-      return new Promise((resolve) => {
-        const effReturnTimestamps = returnTimestamps !== undefined
-          ? returnTimestamps
-          : (this._whisperNextTsMode !== undefined ? this._whisperNextTsMode : true);
-        const poolSize = Math.max(1, this._whisperWorkerPoolSize || 1);
-        let chosenSlot = 0;
-        if (preferredSlot >= 0 && preferredSlot < poolSize && !this._whisperWorkerBusy[preferredSlot]) {
-          chosenSlot = preferredSlot;
-        } else {
-          let foundIdle = -1;
-          for (let s = 0; s < poolSize; s++) {
-            if (!this._whisperWorkerBusy[s]) {
-              foundIdle = s;
-              break;
-            }
-          }
-          chosenSlot = foundIdle >= 0 ? foundIdle : 0;
-        }
-
-        let worker = this._getOrCreateWhisperWorkerAt(chosenSlot, onStatus);
-        if (!worker && chosenSlot > 0) {
-          chosenSlot = 0;
-          worker = this._getOrCreateWhisperWorkerAt(0, onStatus);
-        }
-        if (!worker) {
-          resolve(null);
-          return;
-        }
-        if (onStatus) this._whisperStatusListener = onStatus;
-        this._whisperWorkerBusy[chosenSlot] = true;
-        const reqId = `w_${++this._whisperWorkerSeq}_${Date.now()}`;
-        const copyPcm = new Float32Array(pcm16kSlice);
-        const releaseSlot = () => {
-          if (Array.isArray(this._whisperWorkerBusy)) this._whisperWorkerBusy[chosenSlot] = false;
-        };
-        const timer = setTimeout(() => {
-          if (this._whisperWorkerCallbacks && this._whisperWorkerCallbacks.has(reqId)) {
-            this._whisperWorkerCallbacks.delete(reqId);
-            releaseSlot();
-            resolve(null);
-          }
-        }, 26000);
-
-        this._whisperWorkerCallbacks.set(reqId, {
-          resolve: (res) => {
-            clearTimeout(timer);
-            releaseSlot();
-            resolve(res);
-          },
-          reject: () => {
-            clearTimeout(timer);
-            releaseSlot();
-            resolve(null);
-          }
-        });
-
-        try {
-          worker.postMessage(
-            {
-              type: 'transcribe_window',
-              id: reqId,
-              reqId,
-              pcm16k: copyPcm,
-              startSec: windowStartSec,
-              windowStartSec,
-              language,
-              languageHint: language,
-              returnTimestamps: effReturnTimestamps
-            },
-            [copyPcm.buffer]
-          );
-        } catch (_) {
-          clearTimeout(timer);
-          this._whisperWorkerCallbacks.delete(reqId);
-          releaseSlot();
-          resolve(null);
-        }
-      });
-    }
-
-    /**
-     * Respaldo de transcripción en servidor enviando directamente la ventana PCM 16 kHz.
-     * Garantiza generación automática de letra en dispositivos donde WebAssembly/ONNX local no esté disponible,
-     * funcionando para CUALQUIER canción (catálogo local, YouTube, archivos subidos).
-     */
-    async _transcribeWindowViaServerPcm(pcm16kSlice, windowStartSec, language = 'auto', track = null) {
-      if (!pcm16kSlice || pcm16kSlice.length < 4000) return null;
-      try {
-        const bytes = new Uint8Array(pcm16kSlice.buffer, pcm16kSlice.byteOffset, pcm16kSlice.byteLength);
-        const CHUNK = 0x8000;
-        let binary = '';
-        for (let i = 0; i < bytes.length; i += CHUNK) {
-          binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + CHUNK)));
-        }
-        const pcm16kBase64 = btoa(binary);
-        const baseUrl = typeof window.getApiBaseUrl === 'function' ? window.getApiBaseUrl() : '';
-        const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 24000);
-        const resp = await fetch(`${baseUrl}/api/v1/lyrics/transcribe`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: ctrl.signal,
-          body: JSON.stringify({
-            pcm16kBase64,
-            sampleRate: 16000,
-            startSec: windowStartSec,
-            language,
-            title: track?.title || '',
-            artist: track?.artist || ''
-          })
-        });
-        clearTimeout(tid);
-        if (!resp || !resp.ok) return null;
-        const data = await resp.json();
-        if (data && Array.isArray(data.words) && data.words.length > 0) {
-          return { words: data.words, text: data.text || '' };
-        }
-      } catch (_) {}
-      return null;
-    }
-
-    async _extract16kHzVocalBandpassMono(audioBuffer, token = null) {
-      if (!audioBuffer) return null;
-      const srcSr = audioBuffer.sampleRate || 44100;
-      const targetSr = 16000;
-      const hasStereo = audioBuffer.numberOfChannels > 1;
-      const ch0 = audioBuffer.getChannelData(0);
-      const ch1 = hasStereo ? audioBuffer.getChannelData(1) : ch0;
-      const totalSrc = ch0.length;
-      const ratio = srcSr / targetSr;
-      const outLen = Math.floor(totalSrc / ratio);
-      const midBuf = new Float32Array(outLen);
-
-      // Submuestreo anti-aliasing lineal sobre suma Mid (L+R)/2 + filtro paso-alto suave a 100 Hz:
-      // conserva los formantes y consonantes intactos para Whisper incluso en mezclas estéreo con reverb
-      // (sin puerta no-lineal Mid/Side que silenciaba voces con coro/reverb devolviendo "[Música]").
-      const dt = 1.0 / targetSr;
-      const rcHp = 1.0 / (2.0 * Math.PI * 100.0);
-      const aHp = rcHp / (rcHp + dt);
-
-      let hpM = 0;
-      let prevM = 0;
-      let sumSq = 0;
-      let lastYieldMs = performance.now();
-      let srcPos = 0;
-      const lastValid = totalSrc - 1;
-
-      if (hasStereo) {
-        for (let i = 0; i < outLen; i++) {
-          if ((i & 131071) === 131071) {
-            const nowMs = performance.now();
-            if (nowMs - lastYieldMs >= 28) {
-              if (token !== undefined && token !== null && token !== this._prepToken) return null;
-              await new Promise(r => setTimeout(r, 0));
-              lastYieldMs = performance.now();
-            }
-          }
-          const s0 = srcPos | 0;
-          srcPos += ratio;
-          const s1 = srcPos | 0;
-          let mIn;
-          if (s1 - s0 === 3 && s0 + 2 <= lastValid) {
-            mIn = 0.16666667 * (ch0[s0] + ch1[s0] + ch0[s0 + 1] + ch1[s0 + 1] + ch0[s0 + 2] + ch1[s0 + 2]);
-          } else if (s1 - s0 === 2 && s0 + 1 <= lastValid) {
-            mIn = 0.25 * (ch0[s0] + ch1[s0] + ch0[s0 + 1] + ch1[s0 + 1]);
-          } else {
-            const e = s1 > totalSrc ? totalSrc : (s1 > s0 ? s1 : s0 + 1);
-            let acc = 0;
-            for (let s = s0; s < e && s <= lastValid; s++) acc += ch0[s] + ch1[s];
-            mIn = (0.5 * acc) / Math.max(1, e - s0);
-          }
-          hpM = aHp * (hpM + mIn - prevM);
-          prevM = mIn;
-          midBuf[i] = hpM;
-          sumSq += hpM * hpM;
-        }
-      } else {
-        for (let i = 0; i < outLen; i++) {
-          if ((i & 131071) === 131071) {
-            const nowMs = performance.now();
-            if (nowMs - lastYieldMs >= 28) {
-              if (token !== undefined && token !== null && token !== this._prepToken) return null;
-              await new Promise(r => setTimeout(r, 0));
-              lastYieldMs = performance.now();
-            }
-          }
-          const s0 = srcPos | 0;
-          srcPos += ratio;
-          const s1 = srcPos | 0;
-          let mIn;
-          if (s1 - s0 === 3 && s0 + 2 <= lastValid) {
-            mIn = 0.33333334 * (ch0[s0] + ch0[s0 + 1] + ch0[s0 + 2]);
-          } else if (s1 - s0 === 2 && s0 + 1 <= lastValid) {
-            mIn = 0.5 * (ch0[s0] + ch0[s0 + 1]);
-          } else {
-            const e = s1 > totalSrc ? totalSrc : (s1 > s0 ? s1 : s0 + 1);
-            let acc = 0;
-            for (let s = s0; s < e && s <= lastValid; s++) acc += ch0[s];
-            mIn = acc / Math.max(1, e - s0);
-          }
-          hpM = aHp * (hpM + mIn - prevM);
-          prevM = mIn;
-          midBuf[i] = hpM;
-          sumSq += hpM * hpM;
-        }
-      }
-
-      const rms = Math.sqrt(sumSq / Math.max(1, outLen));
-      if (rms > 1e-5) {
-        const gain = Math.min(7.5, 0.16 / rms);
-        for (let i = 0; i < outLen; i++) {
-          const v = midBuf[i] * gain;
-          midBuf[i] = v > 0.98 ? 0.98 : (v < -0.98 ? -0.98 : v);
-        }
-      }
-      return midBuf;
-    }
-
-    _detectLanguageHintForTrack(track, referenceLines = []) {
-      const sampleParts = [
-        String(track?.title || ''),
-        String(track?.artist || '')
-      ];
-      if (Array.isArray(referenceLines) && referenceLines.length > 0) {
-        for (let i = 0; i < Math.min(8, referenceLines.length); i++) {
-          sampleParts.push(String(referenceLines[i]?.text || ''));
-        }
-      }
-      const txt = sampleParts.join(' ');
-      if (/[áéíóúñÁÉÍÓÚÑ¡¿]/.test(txt)) return 'spanish';
-      const lower = txt.toLowerCase();
-      const esHits = (lower.match(/\b(el|la|los|las|de|del|que|por|para|con|sin|como|cuando|donde|amor|corazon|noche|vida|alma|siempre|nunca|todo|nada|quiero|eres|tengo|contigo|conmigo|tiempo|siento|voy|estoy|aqui|asi|pero|mas|muy|porque|camilo|fary|melendi|bisbal|sabina|estopa|mecano|rosalia|quevedo|bizarrap|shakira|maluma|morat|aitana|karol)\b/g) || []).length;
-      if (esHits >= 2) return 'spanish';
-      return 'auto';
-    }
-
-    /**
-     * Extractor ultrarrápido (<15ms para 4 min) de envolvente vocal y flujo de ataque a 100 Hz
-     * directamente desde el PCM 16 kHz (Center-Vocal Boost), sin coste MPM/F0.
-     * Permite que Karaoke y SingStar dispongan SIEMPRE de anclaje a ataques vocálicos 100 Hz
-     * y selección inteligente de ventanas activas incluso cuando needPitchProfile=false.
-     */
-    _extractFast100HzVocalProfileFromMono16k(mono16k) {
-      if (!(mono16k instanceof Float32Array) || mono16k.length < 16000) return null;
-      const sr = 16000;
-      const FRAME_HZ = 100;
-      const hop = Math.round(sr / FRAME_HZ); // 160 muestras = 10 ms
-      const nFrames = Math.floor(mono16k.length / hop);
-      if (nFrames < 40) return null;
-
-      const vocEnergyDb = new Float32Array(nFrames);
-      const vowelFlux = new Float32Array(nFrames);
-      const dt = 1.0 / sr;
-      const rcHp = 1.0 / (2.0 * Math.PI * 260.0);
-      const aHp = rcHp / (rcHp + dt);
-      const rcLp = 1.0 / (2.0 * Math.PI * 3000.0);
-      const aLp = dt / (rcLp + dt);
-
-      let hp = 0, prevIn = 0, lp1 = 0, lp2 = 0;
-      for (let f = 0; f < nFrames; f++) {
-        const base = f * hop;
-        let sumSq = 0;
-        for (let i = 0; i < hop; i++) {
-          const x = mono16k[base + i];
-          hp = aHp * (hp + x - prevIn);
-          prevIn = x;
-          lp1 = lp1 + aLp * (hp - lp1);
-          lp2 = lp2 + aLp * (lp1 - lp2);
-          sumSq += lp2 * lp2;
-        }
-        const rms = Math.sqrt(sumSq / hop + 1e-12);
-        vocEnergyDb[f] = 20 * Math.log10(rms);
-      }
-
-      const sorted = Array.from(vocEnergyDb).sort((a, b) => a - b);
-      const p92 = sorted[Math.floor(sorted.length * 0.92)] || -20;
-      const thVoc = Math.max(-40.0, p92 - 14.0);
-
-      for (let f = 4; f + 3 < nFrames; f++) {
-        if (vocEnergyDb[f] < thVoc - 3.0) continue;
-        const prevDip = Math.min(vocEnergyDb[f - 3], vocEnergyDb[f - 2], vocEnergyDb[f - 1]);
-        const curPeak = Math.max(vocEnergyDb[f], vocEnergyDb[f + 1]);
-        const rise = Math.max(0, curPeak - prevDip);
-        const localMax = (vocEnergyDb[f] >= vocEnergyDb[f - 1] && vocEnergyDb[f] >= vocEnergyDb[f + 1]) ? 1.2 : 0;
-        vowelFlux[f] = rise + localMax;
-      }
-
-      // Ignorar intros instrumentales suaves exigiendo un ataque vocal sostenido >= 350ms sobre p92-11 dB
-      const entryTh = p92 - 11.0;
-      let firstVocalSec = 0;
-      let run = 0;
-      for (let f = 0; f < nFrames; f++) {
-        if (vocEnergyDb[f] >= entryTh) {
-          run++;
-          if (run >= 35) {
-            firstVocalSec = +((f - run + 1) / FRAME_HZ).toFixed(3);
-            break;
-          }
-        } else {
-          run = 0;
-        }
-      }
-
-      return {
-        frameHz: FRAME_HZ,
-        nFrames,
-        hopSec: 1 / FRAME_HZ,
-        vocEnergyDb,
-        vowelFlux,
-        thVoc,
-        midiFrames: null,
-        rawClarityFrames: null,
-        vocalIslands: [],
-        firstVocalSec,
-        medianMidi: 62,
-        voicedCount: 0,
-        isFastEnvelopeOnly: true
-      };
-    }
-
-    _findActiveVocalWindowsForWhisper(vocalProfile, totalDurSec, prioritySec = 0, options = {}) {
-      // Ventanas adaptativas ancladas a entradas reales de frase (evita cortar a mitad de verso antes de una pausa):
-      // - Alineación LRC: 24s (paso 20s) -> mismo coste de encoder 30s que 21s, +20% cobertura de versos y 4s de solape;
-      //   2 ventanas en paralelo convergen en 1 sola oleada para pistas uniformes.
-      // - Letra plana sin tiempos: 22s (paso 20s), tope 6 ventanas ancla bien repartidas (~3x más rápido).
-      // - Transcripción pura (sin letra): 27s (paso 26s) -> aprovecha al 90% el mel de 30s del encoder con 35% menos pasadas.
-      const isAlign = Boolean(options && options.forAlignment);
-      const isPlainUnaligned = Boolean(options && options.isPlainUnaligned);
-      const winLenSec = isAlign ? (isPlainUnaligned ? 22.0 : 24.0) : 27.0;
-      const stepSec = isAlign ? 20.0 : 26.0;
-      const maxDur = Math.min(totalDurSec, 380);
-      const rawWindows = [];
-
-      const hasRefSpan = Boolean(
-        isAlign &&
-        Number.isFinite(Number(options.refStartSec)) &&
-        Number.isFinite(Number(options.refEndSec)) &&
-        Number(options.refEndSec) > Number(options.refStartSec) + 12.0
-      );
-      const leadMargin = vocalProfile?.isFastEnvelopeOnly ? 3.0 : 1.0;
-      const islandsForStart = Array.isArray(vocalProfile?.vocalIslands) ? vocalProfile.vocalIslands : [];
-      const firstSubstantialIsland = islandsForStart.find(isl => ((isl.endSec || 0) - (isl.startSec || 0)) >= 1.15);
-      const firstVocSecEff = firstSubstantialIsland
-        ? firstSubstantialIsland.startSec
-        : (vocalProfile && Number.isFinite(vocalProfile.firstVocalSec) ? vocalProfile.firstVocalSec : 0);
-      const fastBandpassStart = Number(options && options.fastVocalStartSec) || 0;
-      const firstVocRaw = firstVocSecEff >= 4.0
-        ? Math.max(0, firstVocSecEff - leadMargin)
-        : fastBandpassStart;
-      // Si tenemos curva VAD real, localizar la primera entrada vocal sostenida (>= 0.55 durante >= 0.85s)
-      // cerca del inicio de referencia para evitar arrancar la Ventana 0 en una intro puramente instrumental.
-      let vadFirstVocalSec = -1;
-      if (vocalProfile && vocalProfile.vadCurve && vocalProfile.vadCurve.length >= 20) {
-        const vHz = vocalProfile.vadHz || 25;
-        const vArr = vocalProfile.vadCurve;
-        const needRun = Math.max(8, Math.round(0.85 * vHz));
-        const minSearchSec = hasRefSpan ? Math.max(0, Number(options.refStartSec) - 6.0) : 0;
-        const startK = Math.max(0, Math.floor(minSearchSec * vHz));
-        let run = 0;
-        for (let k = startK; k < vArr.length; k++) {
-          if (vArr[k] >= 0.55) {
-            run++;
-            if (run >= needRun) {
-              vadFirstVocalSec = Math.max(0, (k - needRun + 1) / vHz - 0.4);
-              break;
-            }
-          } else {
-            run = 0;
-          }
-        }
-      }
-      const refStartTight = hasRefSpan ? Math.max(0, Number(options.refStartSec) - 1.2) : 0;
-      const scanStart = hasRefSpan
-        ? Math.max(
-            0,
-            Math.min(
-              maxDur - winLenSec,
-              (vadFirstVocalSec >= 0 && Math.abs(vadFirstVocalSec - refStartTight) <= 5.5)
-                ? vadFirstVocalSec
-                : refStartTight
-            )
-          )
-        : (vadFirstVocalSec >= 3.0 ? vadFirstVocalSec : firstVocRaw);
-      const scanEnd = hasRefSpan
-        ? Math.min(maxDur, Math.max(Number(options.refEndSec) + 18.0, scanStart + 48.0))
-        : maxDur;
-
-      if (vocalProfile && vocalProfile.vocEnergyDb) {
-        const fps = vocalProfile.frameHz || 100;
-        const nFrames = vocalProfile.nFrames || vocalProfile.vocEnergyDb.length;
-        const thVoc = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
-        const hasMidi = Boolean(vocalProfile.midiFrames && vocalProfile.midiFrames.length >= nFrames);
-        const vDb = vocalProfile.vocEnergyDb;
-        const strictMinFrames = Math.round((isAlign ? 0.30 : 0.85) * fps);
-        const looseCandidates = [];
-
-        let curSec = scanStart;
-        while (curSec < scanEnd - 1.2 && looseCandidates.length < 24) {
-          const endSec = Math.min(scanEnd, curSec + winLenSec);
-          const f0 = Math.max(0, Math.floor(curSec * fps));
-          const f1 = Math.min(nFrames - 1, Math.ceil(endSec * fps));
-          let voicedFrames = 0;
-          for (let f = f0; f <= f1; f++) {
-            const eDb = vDb[f];
-            if (eDb >= thVoc - 1.5 && ((hasMidi && vocalProfile.midiFrames[f] >= 45) || eDb >= thVoc + 2.2)) {
-              voicedFrames++;
-            }
-          }
-          const winObj = { startSec: +curSec.toFixed(2), endSec: +endSec.toFixed(2), voicedFrames };
-          if (voicedFrames >= strictMinFrames) {
-            rawWindows.push(winObj);
-          }
-          if (voicedFrames >= Math.round(0.28 * fps)) {
-            looseCandidates.push(winObj);
-          }
-          if (endSec >= scanEnd - 0.5) break;
-          curSec += stepSec;
-        }
-        if (rawWindows.length < 2 && looseCandidates.length > rawWindows.length) {
-          rawWindows.length = 0;
-          for (const w of looseCandidates) rawWindows.push(w);
-        }
-      }
-
-      // Respaldo: si el detector de islas fue demasiado estricto (voces muy suaves/acústicas), cubrir todo el rango
-      if (rawWindows.length === 0) {
-        for (let t = scanStart; t < scanEnd - 1.0 && rawWindows.length < 22; t += stepSec) {
-          const endT = Math.min(scanEnd, t + winLenSec);
-          rawWindows.push({ startSec: +t.toFixed(2), endSec: +endT.toFixed(2), voicedFrames: 100 });
-          if (endT >= scanEnd - 0.5) break;
-        }
-      }
-
-      if (rawWindows.length <= 1) return rawWindows;
-
-      let prioIdx = 0;
-      if (prioritySec > 3) {
-        const found = rawWindows.findIndex(w => prioritySec >= w.startSec - 2.0 && prioritySec <= w.endSec + 2.0);
-        if (found >= 0) prioIdx = found;
-      }
-
-      // En modo alineación forzada multi-ventana (con letra LRC/texto), cubrir TODA la letra en 1-2 oleadas rápidas:
-      //  1) Oleada 1: inicio + 78% -> bloquea pistas uniformes en 1 sola oleada (2 ventanas)
-      //  2) Oleada 2 (si hay deriva/cortes no lineales): 22% + 48% -> 4 anclas bien repartidas cubriendo toda la canción.
-      if (isAlign && rawWindows.length >= 2) {
-        const maxProbes = Number(options.maxProbes) || 0;
-        const nWin = rawWindows.length;
-        const picked = new Set();
-        const ordered = [];
-        const addIdx = (idx) => {
-          const c = Math.max(0, Math.min(nWin - 1, idx));
-          if (!picked.has(c)) {
-            picked.add(c);
-            ordered.push(rawWindows[c]);
-          }
-        };
-        addIdx(prioIdx);
-        const spreadFracs = [0.78, 0.22, 0.48, 0.64, 0.88, 0.35, 0.12];
-        for (const frac of spreadFracs) {
-          if (maxProbes > 0 && ordered.length >= maxProbes) break;
-          addIdx(Math.round((nWin - 1) * frac));
-        }
-        for (let i = prioIdx; i < nWin; i++) {
-          if (maxProbes > 0 && ordered.length >= maxProbes) break;
-          addIdx(i);
-        }
-        for (let i = 0; i < prioIdx; i++) {
-          if (maxProbes > 0 && ordered.length >= maxProbes) break;
-          addIdx(i);
-        }
-        return maxProbes > 0 ? ordered.slice(0, maxProbes) : ordered;
-      }
-
-      // En modo transcripción pura (sin letra previa), seguir orden lineal desde la posición actual
-      if (prioIdx > 0) {
-        const ordered = [];
-        for (let i = prioIdx; i < rawWindows.length; i++) ordered.push(rawWindows[i]);
-        for (let i = 0; i < prioIdx; i++) ordered.push(rawWindows[i]);
-        return ordered;
-      }
-      return rawWindows;
-    }
-
-    /**
-     * Refinador acústico a 100 Hz (10 ms) para bloques de frase de Whisper (`return_timestamps: true`):
-     * 1) Recorta silencios instrumentales al principio y final de cada bloque usando `vocEnergyDb`.
-     * 2) Distribuye las palabras proporcionalmente a la densidad real de actividad vocal y ataques (CDF 100 Hz)
-     *    en lugar de reparto lineal ciego, logrando precisión de milisegundos al doble de velocidad y 0 colapsos DTW.
-     */
-    _refineWhisperChunksWithVocalProfile(rawChunks, vocalProfile, actualDurSec = 195, winStartSec = -1) {
-      if (!Array.isArray(rawChunks) || rawChunks.length === 0) return [];
-      if (!vocalProfile || !vocalProfile.vocEnergyDb) return [];
-
-      const fps = vocalProfile.frameHz || 100;
-      const vDb = vocalProfile.vocEnergyDb;
-      const vFlux = vocalProfile.vowelFlux;
-      const vMidi = vocalProfile.midiFrames;
-      const vClar = vocalProfile.rawClarityFrames;
-      const nF = vDb.length;
-      const hasTonal = Boolean(vMidi && vClar && vMidi.length >= nF && vClar.length >= nF);
-      const thVoc = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
-      const trimTh = thVoc - 1.5;
-
-      const isSustainedVocalFrame = (f) => {
-        if (vDb[f] < trimTh) return false;
-        if (!hasTonal) return vDb[f] >= thVoc - 0.8;
-        return (vMidi[f] >= 45 && vClar[f] >= 0.42) || vDb[f] >= thVoc + 3.5;
-      };
-
-      const outWords = [];
-      let prevEndSec = 0;
-
-      for (let ci = 0; ci < rawChunks.length; ci++) {
-        const ch = rawChunks[ci];
-        if (!ch) continue;
-        const toks = Array.isArray(ch.tokens) && ch.tokens.length > 0
-          ? ch.tokens
-          : String(ch.text || '').trim().split(/\s+/).filter(Boolean);
-        if (toks.length === 0) continue;
-
-        const chRawStart = Number(ch.startSec) || 0;
-        const isWinEdgeChunk = Boolean(ci === 0 && winStartSec >= 0 && Math.abs(chRawStart - winStartSec) <= 0.28);
-        const rawStart = Math.max(prevEndSec, chRawStart);
-        const rawEnd = Math.min(actualDurSec > 5 ? actualDurSec : 9999, Math.max(rawStart + 0.14, Number(ch.endSec) || (rawStart + 1.2)));
-        let f0 = Math.max(0, Math.min(nF - 1, Math.floor(rawStart * fps)));
-        let f1 = Math.max(f0, Math.min(nF - 1, Math.ceil(rawEnd * fps)));
-
-        // Recortar silencios/respiraciones/acordes de intro al inicio y final del bloque exigiendo >= 80 ms de voz continua
-        if (f1 - f0 >= Math.round(0.45 * fps)) {
-          const minRunF = Math.max(4, Math.round(0.08 * fps));
-          let firstVoiced = -1;
-          let lastVoiced = -1;
-          let run = 0;
-          for (let f = f0; f <= f1; f++) {
-            if (isSustainedVocalFrame(f)) {
-              run++;
-              if (run >= minRunF) {
-                if (firstVoiced === -1) firstVoiced = f - minRunF + 1;
-                lastVoiced = f;
-              }
-            } else {
-              run = 0;
-            }
-          }
-          if (firstVoiced !== -1 && lastVoiced - firstVoiced >= Math.round(0.26 * fps)) {
-            f0 = Math.max(f0, firstVoiced - 1);
-            f1 = Math.min(f1, lastVoiced + 2);
-          }
-        }
-
-        // Guardia de cola previa huérfana y borde <|0.00|> de ventana Whisper:
-        // 1) En el 1er bloque anclado a t0=0.0s de ventana (isWinEdgeChunk), Whisper siempre emite <|0.00|>
-        //    aunque los primeros 1-3.5s sean acordes de intro o el final del verso anterior + pausa (>=0.32s).
-        // 2) En bloques interiores anormalmente largos (>6.2s y >N*0.62+1.5s), también puede haber absorbido
-        //    una cola + pausa (>=0.52s) al inicio antes del verso transcrito.
-        const chunkDurSec = (f1 - f0) / fps;
-        const isOverlongInterior = Boolean(!isWinEdgeChunk && toks.length >= 4 && chunkDurSec > Math.max(6.2, toks.length * 0.62 + 1.5));
-        const shouldCheckEdgeGap = Boolean(isWinEdgeChunk && toks.length >= 3 && chunkDurSec >= Math.max(2.6, toks.length * 0.34));
-        let trimmedEdgeGap = false;
-        if (shouldCheckEdgeGap || isOverlongInterior) {
-          const gapDbTh = thVoc + 0.8;
-          const isGapFrame = (f) => {
-            if (vDb[f] < gapDbTh) return true;
-            if (hasTonal && (vMidi[f] < 45 || vClar[f] < 0.36)) return true;
-            return false;
-          };
-          const minNeededRem = Math.max(isOverlongInterior ? 2.0 : 1.5, toks.length * (isOverlongInterior ? 0.28 : 0.25));
-          const maxSkipSec = isOverlongInterior
-            ? Math.min(chunkDurSec - minNeededRem, (chunkDurSec - Math.max(6.2, toks.length * 0.62 + 1.5)) + 2.8)
-            : Math.min(3.6, chunkDurSec * 0.44, chunkDurSec - minNeededRem);
-          const fScanEnd = Math.min(f1 - Math.round(1.3 * fps), f0 + Math.round(Math.max(0, maxSkipSec) * fps));
-          const minGapF = Math.round((isOverlongInterior ? 0.52 : 0.32) * fps);
-          let gapRun = 0;
-          let bestReentryF = -1;
-          for (let f = f0; f <= fScanEnd; f++) {
-            if (isGapFrame(f)) {
-              gapRun++;
-            } else {
-              if (gapRun >= minGapF) {
-                let postOk = 0;
-                const lim = Math.min(f1, f + Math.round(0.45 * fps));
-                for (let k = f; k < lim; k++) {
-                  if (!isGapFrame(k)) postOk++;
-                }
-                if (postOk >= Math.round(0.30 * fps)) {
-                  bestReentryF = f;
-                }
-              }
-              gapRun = 0;
-            }
-          }
-          if (bestReentryF > f0 + Math.round(0.35 * fps)) {
-            const remDurSec = (f1 - bestReentryF) / fps;
-            if (remDurSec >= minNeededRem) {
-              f0 = Math.max(f0, bestReentryF - 2);
-              trimmedEdgeGap = true;
-            }
-          }
-        }
-
-        const trimStartSec = Math.max(prevEndSec, f0 / fps);
-        const trimEndSec = Math.max(trimStartSec + 0.12, f1 / fps);
-
-        if (toks.length === 1) {
-          outWords.push({
-            text: toks[0],
-            startSec: +trimStartSec.toFixed(3),
-            endSec: +trimEndSec.toFixed(3),
-            isWinStartEdge: isWinEdgeChunk
-          });
-          prevEndSec = trimEndSec;
-          continue;
-        }
-
-        const M = Math.max(2, f1 - f0 + 1);
-        const cdf = new Float32Array(M + 1);
-        for (let m = 0; m < M; m++) {
-          const fAbs = f0 + m;
-          const e = vDb[fAbs];
-          const flux = vFlux ? (vFlux[fAbs] || 0) : 0;
-          const act = e >= trimTh
-            ? (0.90 + Math.min(3.0, (e - trimTh) * 0.22) + Math.min(2.2, flux * 0.35))
-            : 0.03;
-          cdf[m + 1] = cdf[m] + act;
-        }
-        const totAct = cdf[M] || 1;
-        const secForFrac = (frac) => {
-          const target = Math.max(0, Math.min(1, frac)) * totAct;
-          let lo = 0;
-          let hi = M;
-          while (lo < hi) {
-            const mid = (lo + hi) >> 1;
-            if (cdf[mid] < target) lo = mid + 1;
-            else hi = mid;
-          }
-          return (f0 + lo) / fps;
-        };
-
-        const weights = toks.map((tk, idx) => {
-          const cleanLen = tk.replace(/[^a-zA-Z0-9áéíóúüñÁÉÍÓÚÜÑ]/g, '').length;
-          let w = Math.max(1.6, cleanLen);
-          if (idx === toks.length - 1) w += 0.65;
-          return w;
-        });
-        const totW = weights.reduce((a, b) => a + b, 0) || toks.length;
-
-        let cumW = 0;
-        let wordPrevEnd = trimStartSec;
-        for (let ti = 0; ti < toks.length; ti++) {
-          let sSec = ti === 0 ? trimStartSec : Math.max(wordPrevEnd, secForFrac(cumW / totW));
-          // Micro-anclaje ±50ms al pico local de ataque vocálico para palabras interiores
-          if (ti > 0 && vFlux) {
-            const cF = Math.round(sSec * fps);
-            const loF = Math.max(Math.ceil(wordPrevEnd * fps), cF - 5);
-            const hiF = Math.min(f1 - 4, cF + 5);
-            let bestF = cF;
-            let bestSc = -1e9;
-            for (let f = loF; f <= hiF; f++) {
-              if (vDb[f] >= trimTh - 0.8) {
-                const sc = vFlux[f] * 1.4 - Math.abs(f - cF) * 0.14;
-                if (sc > bestSc) { bestSc = sc; bestF = f; }
-              }
-            }
-            sSec = Math.max(wordPrevEnd, bestF / fps);
-          }
-          cumW += weights[ti];
-          const rawE = (ti === toks.length - 1) ? trimEndSec : secForFrac(cumW / totW);
-          const eSec = Math.max(sSec + 0.085, Math.min(trimEndSec, rawE));
-          outWords.push({
-            text: toks[ti],
-            startSec: +sSec.toFixed(3),
-            endSec: +eSec.toFixed(3),
-            isWinStartEdge: Boolean(isWinEdgeChunk && !trimmedEdgeGap && ti === 0)
-          });
-          wordPrevEnd = eSec;
-        }
-        prevEndSec = wordPrevEnd;
-      }
-
-      return outWords;
-    }
-
-    /**
-     * Identifica el índice de la sílaba tónica de una palabra (reglas prosódicas del español + tilde gráfica),
-     * clave para asignar correctamente la duración de las vocales sostenidas (p. ej. "a-MAAAAN-te", "a-MOOOOR").
-     */
-    _findStressedSyllableIndex(pieces, cleanWord = '') {
-      if (!Array.isArray(pieces) || pieces.length <= 1) return 0;
-      const K = pieces.length;
-      for (let i = 0; i < K; i++) {
-        if (/[áéíóúÁÉÍÓÚ]/.test(pieces[i])) return i;
-      }
-      const core = String(cleanWord || pieces.join('')).replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]+$/g, '');
-      if (!core) return K - 1;
-      // Palabras llanas (terminadas en vocal, n o s) cargan el acento en la penúltima; el resto en la última
-      return /[aeiouáéíóúüns]$/i.test(core) ? Math.max(0, K - 2) : (K - 1);
-    }
-
-    _sampleVadAtFrame(vocalProfile, f, fHz = 100) {
-      if (!vocalProfile) return -1;
-      const vad = vocalProfile.vadCurve;
-      if (vad && vad.length > 0) {
-        const vadHz = vocalProfile.vadHz || 20;
-        const pos = (f / Math.max(1, fHz)) * vadHz;
-        const i0 = Math.max(0, Math.min(vad.length - 1, Math.floor(pos)));
-        const i1 = Math.min(vad.length - 1, i0 + 1);
-        const frac = pos - i0;
-        return vad[i0] * (1 - frac) + vad[i1] * frac;
-      }
-      if (vocalProfile.vocalProb && f >= 0 && f < vocalProfile.vocalProb.length) {
-        return vocalProfile.vocalProb[f];
-      }
-      return -1;
-    }
-
-    _sampleVadOffsetAtFrame(vocalProfile, f, fHz = 100) {
-      if (!vocalProfile || !vocalProfile.vadOffset || vocalProfile.vadOffset.length === 0) return 0;
-      const vOff = vocalProfile.vadOffset;
-      const vadHz = vocalProfile.vadHz || 20;
-      const pos = (f / Math.max(1, fHz)) * vadHz;
-      const i0 = Math.max(0, Math.min(vOff.length - 1, Math.floor(pos)));
-      const i1 = Math.min(vOff.length - 1, i0 + 1);
-      const frac = pos - i0;
-      return vOff[i0] * (1 - frac) + vOff[i1] * frac;
-    }
-
-    /**
-     * Extensor Acústico de Colas Vocales Sostenidas (100 Hz + VAD + STFT con pico dinámico de frase):
-     * Sigue ininterrumpidamente la nota cantada desde `seedEndSec` hasta `hardMaxEndSec`
-     * incluyendo decaimientos naturales al final de vocales largas cuando la voz central
-     * sigue bloqueada en STFT/VAD, y se detiene al instante (10 ms) cuando cae a un lecho
-     * puramente instrumental (caída de VAD + energía frente al pico vocal o corte + salto de nota).
-     */
-    _extendVoicedTailSec(vocalProfile, startSec, seedEndSec, hardMaxEndSec, naturalMaxDur = 2.6) {
-      const baseEnd = Math.max(startSec + 0.35, Math.min(hardMaxEndSec, seedEndSec));
-      if (!vocalProfile || !vocalProfile.vocEnergyDb || hardMaxEndSec <= baseEnd + 0.04) {
-        return baseEnd;
-      }
-      const fHz = vocalProfile.frameHz || 100;
-      const vDb = vocalProfile.vocEnergyDb;
-      const vMidi = vocalProfile.midiFrames;
-      const vClar = vocalProfile.rawClarityFrames;
-      const vCent = vocalProfile.centerRatioFrames;
-      const vHarm = vocalProfile.vocalHarmonicDb;
-      const vProb = vocalProfile.vocalProb;
-      const hasVadCurve = Boolean(vocalProfile.vadCurve && vocalProfile.vadCurve.length > 0);
-      const hasVadSignal = Boolean((vProb && vProb.length >= vDb.length) || hasVadCurve);
-      const nF = vDb.length;
-      const th = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
-      const thH = Number.isFinite(vocalProfile.thHarmDb) ? vocalProfile.thHarmDb : -30;
-      const hasTonal = Boolean(vMidi && vClar && vMidi.length >= nF && vClar.length >= nF);
-      const hasHarm = Boolean(vHarm && vHarm.length >= nF);
-
-      const fStart = Math.max(0, Math.min(nF - 1, Math.floor(startSec * fHz)));
-      const fSeed = Math.max(fStart, Math.min(nF - 1, Math.round(baseEnd * fHz)));
-      const maxCapSec = hasTonal
-        ? hardMaxEndSec
-        : Math.min(hardMaxEndSec, startSec + Math.max(naturalMaxDur * 1.45, 5.8));
-      const fHardMax = Math.max(fSeed, Math.min(nF - 1, Math.ceil(maxCapSec * fHz)));
-      const fNaturalLim = Math.min(fHardMax, fStart + Math.round(Math.max(0.75, naturalMaxDur) * fHz));
-
-      // Medir nivel vocal, armónico, VAD y foco central propios de la frase
-      const refDbVals = [];
-      const refCentVals = [];
-      const refVadVals = [];
-      const refHarmVals = [];
-      for (let f = fStart; f <= Math.max(fStart + 8, fSeed); f++) {
-        if (f < nF) {
-          refDbVals.push(vDb[f]);
-          if (vCent) refCentVals.push(vCent[f]);
-          if (hasHarm && vHarm[f] > -55) refHarmVals.push(vHarm[f]);
-          if (hasVadSignal) refVadVals.push(this._sampleVadAtFrame(vocalProfile, f, fHz));
-        }
-      }
-      refDbVals.sort((a, b) => a - b);
-      let peakPhraseDb = refDbVals.length > 0 ? refDbVals[Math.floor(refDbVals.length * 0.85)] : th;
-      let peakCenterRef = 0.50;
-      if (refCentVals.length > 0) {
-        refCentVals.sort((a, b) => a - b);
-        peakCenterRef = refCentVals[Math.floor(refCentVals.length * 0.80)];
-      }
-      let peakVadRef = 0.65;
-      if (refVadVals.length > 4) {
-        refVadVals.sort((a, b) => a - b);
-        peakVadRef = Math.max(0.40, refVadVals[Math.floor(refVadVals.length * 0.85)]);
-      }
-      let peakHarmRef = thH;
-      if (refHarmVals.length > 4) {
-        refHarmVals.sort((a, b) => a - b);
-        peakHarmRef = refHarmVals[Math.floor(refHarmVals.length * 0.85)];
-      }
-
-      const isFrameVoiced = (f, deepSustain) => {
-        const eDb = vDb[f];
-        const strongCenter = Boolean(vCent && peakCenterRef >= 0.60);
-        const centMin = strongCenter
-          ? Math.max(0.36, peakCenterRef - (deepSustain ? 0.16 : 0.24))
-          : (deepSustain ? 0.38 : 0.34);
-        const centOk = !vCent || vCent[f] >= centMin;
-        const vadVal = hasVadSignal ? this._sampleVadAtFrame(vocalProfile, f, fHz) : -1;
-        const vadCut = Math.max(0.24, Math.min(0.44, peakVadRef * (deepSustain ? 0.46 : 0.42)));
-
-        // Si el VAD vocal cae en picado hacia silencio/instrumental y la energía también cayó, cortar limpio
-        if (hasVadSignal && vadVal < Math.max(0.18, vadCut * 0.62)) {
-          if (eDb < peakPhraseDb - 6.0 || (hasHarm && vHarm[f] < peakHarmRef - 8.5)) {
-            return false;
-          }
-        }
-
-        const normalFloorDb = Math.max(th - 1.8, peakPhraseDb - 13.5);
-        const deepTonalFloorDb = Math.max(th - 1.4, peakPhraseDb - 7.8);
-        const deepEnergyFloorDb = Math.max(th - 0.2, peakPhraseDb - 6.8);
-        if (hasTonal) {
-          const tonalLock = vMidi[f] >= 45 && vClar[f] >= (deepSustain ? 0.40 : 0.36);
-          if (tonalLock && centOk && eDb >= (deepSustain ? deepTonalFloorDb : normalFloorDb)) {
-            if (!hasVadSignal || vadVal >= vadCut * 0.68 || (hasHarm && vHarm[f] >= Math.max(thH + 1.5, peakHarmRef - 10.0))) {
-              return true;
-            }
-          }
-          if (deepSustain && hasHarm && tonalLock && vClar[f] >= 0.48 && centOk) {
-            if (vHarm[f] >= Math.max(thH + 2.0, peakHarmRef - 11.5) && eDb >= Math.max(th - 1.4, peakPhraseDb - 11.5) && (!hasVadSignal || vadVal >= vadCut * 0.58)) {
-              return true;
-            }
-          }
-          if (!deepSustain && eDb >= normalFloorDb && centOk && (!hasVadSignal || vadVal >= vadCut)) return true;
-          if (deepSustain && eDb >= deepEnergyFloorDb && centOk && (!hasVadSignal || vadVal >= vadCut * 0.78)) return true;
-          return false;
-        }
-        return eDb >= (deepSustain ? Math.max(th + 0.4, peakPhraseDb - 7.5) : normalFloorDb) && (!hasVadSignal || vadVal >= vadCut);
-      };
-
-      // Si en el propio entorno de `fSeed` la voz ya se apagó por completo (sin continuidad),
-      // no saltar a través de un silencio hacia una nota posterior.
-      const seedWinLo = Math.max(fStart, fSeed - Math.round(0.10 * fHz));
-      const seedWinHi = Math.min(fHardMax, fSeed + Math.round(0.10 * fHz));
-      let voicedNearSeed = 0;
-      for (let f = seedWinLo; f <= seedWinHi; f++) {
-        if (isFrameVoiced(f, false)) voicedNearSeed++;
-      }
-      if (voicedNearSeed < 3 && (baseEnd - startSec) >= 0.55) {
-        return baseEnd;
-      }
-
-      const silenceHoldFrames = Math.max(10, Math.round(0.24 * fHz));
-      let lastVoiced = fSeed;
-      let sustainMidiRef = 0;
-      let rollingDb = peakPhraseDb;
-      if (hasTonal) {
-        for (let f = Math.max(fStart, fSeed - 8); f <= fSeed; f++) {
-          if (vMidi[f] >= 45 && vClar[f] >= 0.40) sustainMidiRef = vMidi[f];
-        }
-      }
-
-      for (let f = fSeed; f <= fHardMax; f++) {
-        const deepSustain = f > fNaturalLim;
-        const eNow = vDb[f];
-        // Detectar corte vocal instantáneo hacia lecho instrumental (caída brusca >= 3.4 dB + salto de tono >= 4 st)
-        if (deepSustain && hasTonal && sustainMidiRef >= 45 && vMidi[f] >= 45) {
-          const jumpSt = Math.abs(vMidi[f] - sustainMidiRef);
-          if ((jumpSt >= 4.0 && eNow < rollingDb - 3.4) || (jumpSt >= 6.5 && eNow < peakPhraseDb - 5.5)) {
-            break;
-          }
-        }
-        if (isFrameVoiced(f, deepSustain)) {
-          if (eNow > peakPhraseDb) peakPhraseDb = eNow;
-          if (hasHarm && vHarm[f] > peakHarmRef) peakHarmRef = vHarm[f];
-          if (vCent && vCent[f] > peakCenterRef && eNow >= peakPhraseDb - 3.0) {
-            peakCenterRef = peakCenterRef * 0.85 + vCent[f] * 0.15;
-          }
-          if (hasTonal && vMidi[f] >= 45 && vClar[f] >= 0.40) {
-            sustainMidiRef = sustainMidiRef >= 45
-              ? (sustainMidiRef * 0.90 + vMidi[f] * 0.10)
-              : vMidi[f];
-          }
-          rollingDb = rollingDb * 0.94 + eNow * 0.06;
-          lastVoiced = f;
-        } else {
-          let silentRun = 0;
-          const checkLim = Math.min(fHardMax, f + silenceHoldFrames);
-          for (let s = f; s <= checkLim; s++) {
-            if (!isFrameVoiced(s, s > fNaturalLim)) silentRun++;
-          }
-          if (silentRun >= Math.min(silenceHoldFrames, checkLim - f + 1)) {
-            break;
-          }
-        }
-      }
-
-      return Math.max(baseEnd, Math.min(hardMaxEndSec, +((lastVoiced + 2) / fHz).toFixed(3)));
-    }
-
-    /**
-     * Detector de Fin Real de Frase Vocal (Anclaje Inverso desde el Hueco Inter-Verso + VAD Crudo):
-     * 1) Puentea respiraciones internas de 0.3-0.9s sin cortar jamás una frase a mitad ("ahogar ... como una piedra").
-     * 2) Solo corta hacia delante ante silencios instrumentales largos (>= 1.25s continuos de VAD/energía muertos).
-     * 3) Escanea hacia ATRÁS desde el borde superior (antes del siguiente verso o del silencio largo) saltando
-     *    el hueco instrumental/pausa entre versos hasta clavar el último bloque vocal real con resolución de 10 ms.
-     */
-    _findPhraseVocalEndSec(vocalProfile, startSec, hintEndSec, hardMaxEndSec, naturalMaxDur = 3.2, estSylCount = 6) {
-      const safeHint = Math.max(startSec + 0.42, Math.min(hardMaxEndSec, hintEndSec));
-      if (!vocalProfile || !vocalProfile.vocEnergyDb || hardMaxEndSec <= startSec + 0.45) {
-        return safeHint;
-      }
-      const fHz = vocalProfile.frameHz || 100;
-      const vDb = vocalProfile.vocEnergyDb;
-      const vMidi = vocalProfile.midiFrames;
-      const vClar = vocalProfile.rawClarityFrames;
-      const vCent = vocalProfile.centerRatioFrames;
-      const vHarm = vocalProfile.vocalHarmonicDb;
-      const hasVadCurve = Boolean(vocalProfile.vadCurve && vocalProfile.vadCurve.length > 0);
-      const hasVadOffset = Boolean(vocalProfile.vadOffset && vocalProfile.vadOffset.length > 0);
-      const hasVadSignal = Boolean(hasVadCurve || (vocalProfile.vocalProb && vocalProfile.vocalProb.length >= vDb.length));
-      const nF = vDb.length;
-      const thVoc = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
-      const thHarm = Number.isFinite(vocalProfile.thHarmDb) ? vocalProfile.thHarmDb : -30;
-      const hasTonal = Boolean(vMidi && vClar && vMidi.length >= nF && vClar.length >= nF);
-      const hasHarm = Boolean(vHarm && vHarm.length >= nF);
-
-      const fStart = Math.max(0, Math.min(nF - 1, Math.floor(startSec * fHz)));
-      const fHardMax = Math.max(fStart, Math.min(nF - 1, Math.ceil(hardMaxEndSec * fHz)));
-      // Techo de búsqueda proporcional a sílabas para no meterse en solos/rellenos instrumentales largos,
-      // cubriendo sobradamente estribillos sostenidos (p. ej. 6 sílabas -> 6.0s, 22 sílabas -> 17s).
-      const sylCapSec = startSec + Math.max(3.1, estSylCount * 0.72 + 1.65);
-      const scanCeilingSec = Math.min(hardMaxEndSec, sylCapSec);
-      const fScanEnd = Math.max(fStart + Math.round(0.45 * fHz), Math.min(fHardMax, Math.round(scanCeilingSec * fHz)));
-
-      // Medir niveles vocales de referencia sobre toda la zona activa de la frase
-      const dbVals = [];
-      const harmVals = [];
-      const centVals = [];
-      const vadVals = [];
-      const refEndF = Math.min(fScanEnd, fStart + Math.round(Math.max(2.2, estSylCount * 0.42 + 0.8) * fHz));
-      for (let f = fStart; f <= refEndF; f += 2) {
-        dbVals.push(vDb[f]);
-        if (hasHarm && vHarm[f] > -55) harmVals.push(vHarm[f]);
-        if (vCent) centVals.push(vCent[f]);
-        if (hasVadSignal) vadVals.push(this._sampleVadAtFrame(vocalProfile, f, fHz));
-      }
-      dbVals.sort((a, b) => a - b);
-      const peakDb = dbVals.length > 0 ? dbVals[Math.floor(dbVals.length * 0.88)] : thVoc;
-      let peakHarm = thHarm;
-      if (harmVals.length > 4) {
-        harmVals.sort((a, b) => a - b);
-        peakHarm = harmVals[Math.floor(harmVals.length * 0.88)];
-      }
-      let peakCent = 0.52;
-      if (centVals.length > 4) {
-        centVals.sort((a, b) => a - b);
-        peakCent = centVals[Math.floor(centVals.length * 0.82)];
-      }
-      let peakVad = 0.62;
-      if (vadVals.length > 4) {
-        vadVals.sort((a, b) => a - b);
-        peakVad = Math.max(0.30, vadVals[Math.floor(vadVals.length * 0.88)]);
-      }
-
-      const centMin = peakCent >= 0.60 ? Math.max(0.36, peakCent - 0.25) : 0.34;
-      const vadActiveThr = Math.max(0.28, Math.min(0.48, peakVad * 0.56));
-      const vadDeepDeadThr = Math.max(0.20, peakVad * 0.38);
-
-      const isActiveVocalFrame = (f) => {
-        const eDb = vDb[f];
-        if (eDb < Math.max(thVoc - 2.5, peakDb - 13.5)) return false;
-        if (vCent && vCent[f] < centMin) return false;
-        if (hasVadSignal) {
-          const vv = this._sampleVadAtFrame(vocalProfile, f, fHz);
-          if (vv >= vadActiveThr) {
-            return eDb >= Math.max(thVoc - 2.0, peakDb - 10.5) || (hasHarm && vHarm[f] >= Math.max(thHarm - 1.0, peakHarm - 10.5));
-          }
-          // Nota final muy sostenida donde la modulación 4 Hz del VAD cae un poco pero voz/armónicos siguen fuertes
-          if (vv >= vadActiveThr * 0.72 && eDb >= Math.max(thVoc - 0.5, peakDb - 6.8)) {
-            if (hasHarm && vHarm[f] >= Math.max(thHarm + 1.0, peakHarm - 7.5)) {
-              return !hasTonal || (vMidi[f] >= 45 && vClar[f] >= 0.44);
-            }
-          }
-          return false;
-        }
-        if (hasHarm && hasTonal) {
-          return eDb >= Math.max(thVoc - 1.5, peakDb - 10.0) && vHarm[f] >= Math.max(thHarm - 1.0, peakHarm - 10.5) && vMidi[f] >= 45 && vClar[f] >= 0.44;
-        }
-        return eDb >= Math.max(thVoc - 1.2, peakDb - 9.5);
-      };
-
-      const isDeepSilenceFrame = (f) => {
-        const eDb = vDb[f];
-        if (eDb < Math.max(thVoc - 1.5, peakDb - 11.5)) return true;
-        if (hasVadSignal) {
-          const vv = this._sampleVadAtFrame(vocalProfile, f, fHz);
-          if (vv < vadDeepDeadThr && eDb < peakDb - 4.5) return true;
-          if (vv < vadActiveThr * 0.85 && eDb < peakDb - 7.5) return true;
-        }
-        return false;
-      };
-
-      // Paso 1: Avanzar para descartar silencios instrumentales largos (>= 0.95s continuos)
-      // después del mínimo de frase (puentea respiraciones internas de 0.3-0.75s).
-      const minPhraseDurSec = Math.min(scanCeilingSec - startSec, Math.max(0.75, Math.min(4.2, estSylCount * 0.18)));
-      const minPhraseF = Math.min(fScanEnd, fStart + Math.round(minPhraseDurSec * fHz));
-      const longSoloGapF = Math.round(0.95 * fHz);
-      let deadRun = 0;
-      let upperBoundF = fScanEnd;
-      for (let f = fStart; f <= fScanEnd; f++) {
-        if (isDeepSilenceFrame(f)) {
-          deadRun++;
-          if (f >= minPhraseF && deadRun >= longSoloGapF) {
-            upperBoundF = Math.max(minPhraseF, f - deadRun + Math.round(0.15 * fHz));
-            break;
-          }
-        } else {
-          deadRun = 0;
-        }
-      }
-
-      // Paso 2 (DETECTOR DE VALLE INTER-VERSO):
-      // El VAD del verso siguiente suele subir 250-350 ms ANTES de `nextAnchoredSec` (pre-rampa).
-      // Por ello, antes de escanear hacia atrás, localizamos el valle más silencioso (media móvil 0.36s)
-      // en la zona final [valleySearchLo .. upperBoundF - 0.12s] para caer de lleno en el hueco entre versos
-      // y NUNCA quedarnos atrapados en la pre-rampa del verso siguiente.
-      const backMarginF = (hardMaxEndSec - scanCeilingSec < 0.25) ? Math.round(0.18 * fHz) : Math.round(0.06 * fHz);
-      let fBackStart = Math.max(minPhraseF, upperBoundF - backMarginF);
-      const valleyWinHalf = Math.round(0.18 * fHz);
-      const valleySearchLo = Math.max(
-        minPhraseF,
-        fStart + Math.round(Math.max(0.85, Math.min(estSylCount * 0.22, (fBackStart - fStart) * 0.55 / fHz)) * fHz)
-      );
-      if (fBackStart - valleySearchLo >= Math.round(0.55 * fHz)) {
-        let minValleyScore = 1e9;
-        let minValleyF = -1;
-        for (let f = fBackStart - valleyWinHalf; f >= valleySearchLo + valleyWinHalf; f -= 5) {
-          let sumVad = 0;
-          let sumDb = 0;
-          let cnt = 0;
-          for (let k = f - valleyWinHalf; k <= f + valleyWinHalf; k += 4) {
-            sumDb += vDb[k];
-            if (hasVadSignal) sumVad += this._sampleVadAtFrame(vocalProfile, k, fHz);
-            cnt++;
-          }
-          const mDb = sumDb / Math.max(1, cnt);
-          const mVad = hasVadSignal ? (sumVad / Math.max(1, cnt)) : Math.max(0, Math.min(1, (mDb - (thVoc - 6)) / 16));
-          // Combinar VAD crudo + caída de energía frente al pico de la frase
-          const eNorm = Math.max(0, Math.min(1, (mDb - (peakDb - 14.0)) / 14.0));
-          const vScore = mVad * 0.65 + eNorm * 0.35;
-          if (vScore < minValleyScore) {
-            minValleyScore = vScore;
-            minValleyF = f;
-          }
-        }
-        // Solo usar el valle como punto de partida si es un hueco real (claramente menos vocal que la frase)
-        // y NO está seguido de un bloque largo de canto completo (respiración intermedia).
-        if (minValleyF > 0 && minValleyScore < Math.max(0.46, peakVad * 0.72)) {
-          let postStrongFrames = 0;
-          const postCheckLo = Math.min(fBackStart, minValleyF + valleyWinHalf);
-          // Excluir los últimos 0.38s pegados al siguiente verso (pre-rampa del verso siguiente)
-          const postCheckHi = Math.max(postCheckLo, upperBoundF - Math.round(0.38 * fHz));
-          for (let k = postCheckLo; k <= postCheckHi; k += 3) {
-            if (isActiveVocalFrame(k) && vDb[k] >= peakDb - 6.5) postStrongFrames += 3;
-          }
-          if (postStrongFrames < Math.round(0.55 * fHz)) {
-            fBackStart = minValleyF;
-          }
-        }
-      }
-
-      // Paso 3 (ANCLAJE INVERSO): Escanear hacia ATRÁS desde el valle inter-verso hasta el último bloque vocal sólido
-      const minTailClusterF = Math.round(0.11 * fHz);
-      let activeRun = 0;
-      let foundEndF = -1;
-      for (let f = fBackStart; f >= fStart + Math.round(0.42 * fHz); f--) {
-        if (isActiveVocalFrame(f)) {
-          activeRun++;
-          if (activeRun >= minTailClusterF) {
-            foundEndF = f + activeRun - 1;
-            break;
-          }
-        } else {
-          activeRun = 0;
-        }
-      }
-
-      if (foundEndF < 0) {
-        foundEndF = Math.max(fStart + Math.round(0.42 * fHz), Math.min(fBackStart, Math.round(safeHint * fHz)));
-      }
-
-      // Paso 3: Si cerca de `foundEndF` (en los últimos 1.8s antes del hueco) existe un pico claro de vadOffset
-      // seguido de caída sostenida sin rebote hasta `fBackStart`, ajustar el cierre justo a esa caída vocal.
-      if (hasVadOffset && foundEndF > minPhraseF + Math.round(0.25 * fHz)) {
-        const searchBackLo = Math.max(minPhraseF, foundEndF - Math.round(1.8 * fHz));
-        let bestDropF = -1;
-        let bestDropScore = 0;
-        for (let f = foundEndF; f >= searchBackLo; f -= 2) {
-          const vOff = this._sampleVadOffsetAtFrame(vocalProfile, f, fHz);
-          if (vOff < 0.24) continue;
-          // Verificar que TODO lo posterior [f + 0.15s .. fBackStart] tiene energía/VAD claramente menor (cola/instrumental)
-          const p0 = Math.min(fBackStart, f + Math.round(0.15 * fHz));
-          if (fBackStart - p0 < Math.round(0.25 * fHz)) continue;
-          let postMaxVad = 0;
-          let postSumDb = 0;
-          let postCnt = 0;
-          for (let k = p0; k <= fBackStart; k += 4) {
-            const vv = this._sampleVadAtFrame(vocalProfile, k, fHz);
-            if (vv > postMaxVad) postMaxVad = vv;
-            postSumDb += vDb[k];
-            postCnt++;
-          }
-          const postMeanDb = postCnt > 0 ? (postSumDb / postCnt) : -60;
-          if (postMaxVad < Math.max(0.44, peakVad * 0.74) && postMeanDb < peakDb - 4.2) {
-            const sc = vOff + (peakDb - postMeanDb) * 0.03;
-            if (sc > bestDropScore) {
-              bestDropScore = sc;
-              bestDropF = f;
-            }
-          }
-        }
-        if (bestDropF > 0 && bestDropF < foundEndF) {
-          foundEndF = bestDropF;
-        }
-      }
-
-      return Math.max(
-        startSec + 0.42,
-        Math.min(hardMaxEndSec, +((foundEndF + 2) / fHz).toFixed(3))
-      );
-    }
-
-    /**
-     * Subdivide una palabra individual en sus sílabas fonéticas naturales y ancla cada sílaba
-     * dentro de la ventana acústica exacta [wordStartSec, wordEndSec] utilizando los picos
-     * de apertura vocálica a 100 Hz (10 ms) + flujo de formantes Mid-Side + detección de sílaba tónica sostenida (Viterbi 1D).
-     * En palabras largas sostenidas (p. ej. "a-MAAAAN-te" 3.0s), mantiene nítidas las sílabas
-     * átonas (0.15-0.32s) y asigna a la sílaba sostenida toda su meseta vocálica real.
-     */
-    _splitWordAndAlignSyllables100Hz(wordText, wordStartSec, wordEndSec, vocalProfile) {
-      const cleanWord = repairSpanishBrokenAccents(String(wordText || '').trim());
-      if (!cleanWord) return [];
-
-      const spanSec = Math.max(0.14, wordEndSec - wordStartSec);
-      const rawPieces = (this.karaokeService && typeof this.karaokeService._splitWordIntoNaturalPhoneticSyllables === 'function')
-        ? this.karaokeService._splitWordIntoNaturalPhoneticSyllables(cleanWord)
-        : [cleanWord];
-      const pieces = Array.isArray(rawPieces) && rawPieces.length > 0 ? rawPieces : [cleanWord];
-      const K = pieces.length;
-
-      if (K === 1 || !vocalProfile || !vocalProfile.vowelFlux) {
-        const subDur = spanSec / K;
-        return pieces.map((p, idx) => {
-          const s = wordStartSec + idx * subDur;
-          const e = (idx === K - 1) ? wordEndSec : Math.max(s + 0.08, wordStartSec + (idx + 1) * subDur - 0.01);
-          return {
-            text: p,
-            displayText: idx === K - 1 ? `${p} ` : p,
-            startSec: +s.toFixed(3),
-            endSec: +Math.max(s + 0.08, e).toFixed(3)
-          };
-        });
-      }
-
-      const fHz = vocalProfile.frameHz || 100;
-      const vDb = vocalProfile.vocEnergyDb;
-      const vFlux = vocalProfile.vowelFlux;
-      const vFormFlux = vocalProfile.vocalFormantFlux;
-      const vHarm = vocalProfile.vocalHarmonicDb;
-      const hasFormant = Boolean(vFormFlux && vFormFlux.length >= vFlux.length);
-      const thVoc = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
-      const f0 = Math.max(0, Math.floor(wordStartSec * fHz));
-      const f1 = Math.min(vFlux.length - 1, Math.ceil(wordEndSec * fHz));
-      const M = f1 - f0 + 1;
-      const minStep = Math.max(3, Math.min(8, Math.floor(M / (K + 0.3))));
-      const stressIdx = this._findStressedSyllableIndex(pieces, cleanWord);
-      const isLongSustainedWord = spanSec >= 0.65 && K >= 2;
-
-      // Pesos fonéticos conscientes de sílaba tónica sostenida
-      const weights = pieces.map((p, idx) => {
-        let w = 1.0;
-        if (/[áéíóúÁÉÍÓÚ]/.test(p)) w += 0.36;
-        if (/[aeoAEO]/.test(p)) w += 0.14;
-        if (idx === stressIdx) {
-          w += isLongSustainedWord ? (0.95 + Math.min(3.2, (spanSec - 0.55) * 1.45)) : 0.24;
-        }
-        if (idx === K - 1) {
-          w += isLongSustainedWord && idx !== stressIdx ? 0.16 : 0.22;
-        }
-        return w;
-      });
-      const totalW = weights.reduce((a, b) => a + b, 0) || K;
-
-      if (M >= K * minStep) {
-        if (isLongSustainedWord) {
-          // Viterbi 1D acústico con CDF de ataques y penalización de corte en meseta sostenida
-          const onsetCdf = new Float32Array(M + 1);
-          const isPlateau = new Uint8Array(M);
-          const prefPlateau = new Int32Array(M + 1);
-          const nAll = vDb.length;
-
-          for (let m = 0; m < M; m++) {
-            const fAbs = f0 + m;
-            const eDb = vDb[fAbs];
-            const rawFlux = vFlux[fAbs] || 0;
-            const formFlux = hasFormant ? (vFormFlux[fAbs] || 0) : rawFlux;
-            const effFlux = hasFormant ? (formFlux * 0.72 + Math.min(6.0, rawFlux) * 0.28) : rawFlux;
-            const voiced = eDb >= (thVoc - 2.4);
-            let plateau = 0;
-            if (hasFormant) {
-              const hStable = !vHarm || (Math.abs(vHarm[fAbs] - vHarm[Math.max(0, fAbs - 5)]) < 3.4 && Math.abs(vHarm[fAbs] - vHarm[Math.min(nAll - 1, fAbs + 5)]) < 3.4);
-              plateau = (voiced && formFlux < 1.25 && hStable) ? 1 : 0;
-            } else {
-              const ePrev = vDb[Math.max(0, fAbs - 4)];
-              const eNext = vDb[Math.min(nAll - 1, fAbs + 4)];
-              plateau = (voiced && rawFlux < 0.85 && Math.abs(eDb - ePrev) < 2.0 && Math.abs(eDb - eNext) < 2.0) ? 1 : 0;
-            }
-            isPlateau[m] = plateau;
-            prefPlateau[m + 1] = prefPlateau[m] + plateau;
-            onsetCdf[m + 1] = onsetCdf[m] + (plateau ? 0.04 : (voiced ? (0.14 + Math.min(8.0, effFlux) * 1.2) : 0.04));
-          }
-
-          const totAct = onsetCdf[M] || 1;
-          const cdfFrame = (frac) => {
-            const target = Math.max(0, Math.min(1, frac)) * totAct;
-            let lo = 0;
-            let hi = M - 1;
-            while (lo < hi) {
-              const mid = (lo + hi) >> 1;
-              if (onsetCdf[mid + 1] < target) lo = mid + 1;
-              else hi = mid;
-            }
-            return f0 + lo;
-          };
-
-          const cdfBlend = Math.max(0.45, Math.min(0.84, (spanSec - 0.50) * 0.55));
-          const idealFrames = new Array(K);
-          let cumW = 0;
-          for (let k = 0; k < K; k++) {
-            const ratio = cumW / totalW;
-            const unifF = f0 + Math.round(ratio * Math.max(1, M - minStep));
-            const cF = cdfFrame(ratio);
-            idealFrames[k] = k === 0 ? f0 : Math.round((1 - cdfBlend) * unifF + cdfBlend * cF);
-            cumW += weights[k];
-          }
-          for (let k = 1; k < K; k++) {
-            if (idealFrames[k] < idealFrames[k - 1] + minStep) {
-              idealFrames[k] = idealFrames[k - 1] + minStep;
-            }
-          }
-
-          // DP exacto sobre K sílabas (K <= 6 -> < 0.15 ms)
-          const stride = M > 260 ? 2 : 1;
-          const Ms = Math.ceil(M / stride);
-          const minStepS = Math.max(1, Math.floor(minStep / stride));
-          const dp = new Float32Array(K * Ms).fill(-1e9);
-          const back = new Int32Array(K * Ms).fill(-1);
-          dp[0] = 0;
-
-          for (let k = 1; k < K; k++) {
-            const expGapS = Math.max(minStepS, (idealFrames[k] - idealFrames[k - 1]) / stride);
-            const isPrevSustainCand = (k - 1 === stressIdx || k - 1 === K - 1);
-            const devScale = Math.max(8, M * 0.34);
-
-            for (let ms = k * minStepS; ms < Ms - (K - 1 - k) * minStepS; ms++) {
-              const m = Math.min(M - 1, ms * stride);
-              const fAbs = f0 + m;
-              const dev = Math.abs(fAbs - idealFrames[k]) / devScale;
-              const plateauPen = isPlateau[m] ? 2.45 : 0;
-              const emitFlux = hasFormant ? ((vFormFlux[fAbs] || 0) * 0.72 + Math.min(6.0, vFlux[fAbs] || 0) * 0.28) : (vFlux[fAbs] || 0);
-              const emit = emitFlux * 1.65 + (vDb[fAbs] - thVoc) * 0.12 - dev * dev * 1.15 - plateauPen;
-
-              const pMin = (k - 1) * minStepS;
-              const pMax = ms - minStepS;
-              let bestVal = -1e9;
-              let bestP = -1;
-              for (let pms = pMin; pms <= pMax; pms++) {
-                const pv = dp[(k - 1) * Ms + pms];
-                if (pv <= -1e8) continue;
-                const gapS = ms - pms;
-                const gapSec = (gapS * stride) / fHz;
-                let transPen = 0;
-                if (!isPrevSustainCand && gapSec > 0.42) {
-                  // Las sílabas átonas de una palabra larga suelen ser nítidas (<= 0.38s) salvo meseta clara
-                  const over = (gapSec - 0.38) / 0.25;
-                  transPen = over * over * 1.45;
-                } else {
-                  const gd = (gapS - expGapS) / Math.max(3, expGapS * 0.72);
-                  transPen = gd * gd * 0.90;
-                }
-                if (gapS > expGapS * 1.1) {
-                  const pm = Math.min(M - 1, pms * stride);
-                  const inner = Math.max(1, (m - 2) - (pm + 2));
-                  const pFrac = (m - 2 > pm + 2) ? ((prefPlateau[m - 2] - prefPlateau[pm + 2]) / inner) : 0;
-                  if (pFrac >= 0.45) transPen *= Math.max(0.14, 1.0 - pFrac * 0.88);
-                }
-                const cand = pv - transPen;
-                if (cand > bestVal) {
-                  bestVal = cand;
-                  bestP = pms;
-                }
-              }
-              if (bestP !== -1) {
-                dp[k * Ms + ms] = bestVal + emit;
-                back[k * Ms + ms] = bestP;
-              }
-            }
-          }
-
-          // Evaluar el tramo final [lastSylStart .. M-1]: en canto real muchas finales átonas ("a-man-teeee")
-          // también sostienen la nota; permitirlo cuando hay meseta vocal genuina (pFrac >= 0.42) y solo penalizar
-          // estiramientos sin meseta vocal.
-          const lastIsStressed = (K - 1 === stressIdx);
-          let bestEndMs = -1;
-          let bestEndVal = -1e9;
-          for (let ms = (K - 1) * minStepS; ms < Ms; ms++) {
-            const baseV = dp[(K - 1) * Ms + ms];
-            if (baseV <= -1e8) continue;
-            const mStart = Math.min(M - 1, ms * stride);
-            const tailSec = ((M - 1) - mStart) / fHz;
-            let tailPen = 0;
-            if (!lastIsStressed && tailSec > 0.52) {
-              const inner = Math.max(1, (M - 2) - (mStart + 2));
-              const pFrac = (M - 2 > mStart + 2) ? ((prefPlateau[M - 2] - prefPlateau[mStart + 2]) / inner) : 0;
-              if (pFrac < 0.42) {
-                const over = (tailSec - 0.44) / 0.30;
-                tailPen = Math.min(4.5, over * over * 0.85);
-              }
-            }
-            const score = baseV - tailPen;
-            if (score > bestEndVal) {
-              bestEndVal = score;
-              bestEndMs = ms;
-            }
-          }
-
-          if (bestEndMs !== -1 && bestEndVal > -1e7) {
-            const chosenFrames = new Array(K);
-            let curMs = bestEndMs;
-            for (let k = K - 1; k >= 0; k--) {
-              chosenFrames[k] = f0 + Math.min(M - 1, curMs * stride);
-              curMs = back[k * Ms + curMs];
-            }
-            chosenFrames[0] = f0;
-            if (stride > 1) {
-              for (let k = 1; k < K; k++) {
-                const loF = Math.max(chosenFrames[k - 1] + minStep, chosenFrames[k] - 3);
-                const hiF = Math.min((k + 1 < K ? chosenFrames[k + 1] - minStep : f1 - minStep), chosenFrames[k] + 3);
-                let bF = chosenFrames[k];
-                let bSc = -1e9;
-                for (let f = loF; f <= hiF; f++) {
-                  const sc = vFlux[f] * 1.5 - (isPlateau[f - f0] ? 2.0 : 0);
-                  if (sc > bSc) { bSc = sc; bF = f; }
-                }
-                chosenFrames[k] = bF;
-              }
-            }
-            const outSyls = [];
-            for (let k = 0; k < K; k++) {
-              const sSec = k === 0 ? wordStartSec : (chosenFrames[k] / fHz);
-              const nextSec = (k + 1 < K) ? (chosenFrames[k + 1] / fHz) : wordEndSec;
-              const eSec = Math.max(sSec + 0.075, Math.min(wordEndSec, nextSec - 0.01));
-              outSyls.push({
-                text: pieces[k],
-                displayText: k === K - 1 ? `${pieces[k]} ` : pieces[k],
-                startSec: +sSec.toFixed(3),
-                endSec: +eSec.toFixed(3)
-              });
-            }
-            return outSyls;
-          }
-        }
-
-        const idealFrames = [];
-        let cumW = 0;
-        for (let k = 0; k < K; k++) {
-          idealFrames.push(f0 + Math.round((cumW / totalW) * Math.max(1, M - minStep)));
-          cumW += weights[k];
-        }
-
-        const chosenFrames = new Array(K);
-        chosenFrames[0] = f0;
-        // Buscar pico de ataque vocálico para cada sílaba interna de la palabra a 10ms de resolución
-        for (let k = 1; k < K; k++) {
-          const prevF = chosenFrames[k - 1];
-          const minF = prevF + minStep;
-          const maxF = f1 - (K - k) * minStep;
-          const targetF = idealFrames[k];
-          let bestF = Math.max(minF, Math.min(maxF, targetF));
-          let bestScore = -1e9;
-          const searchR = Math.max(4, Math.round(0.09 * fHz));
-          const sLo = Math.max(minF, targetF - searchR);
-          const sHi = Math.min(maxF, targetF + searchR);
-          for (let f = sLo; f <= sHi; f++) {
-            const dev = (f - targetF) / Math.max(3, searchR);
-            const score = vFlux[f] * 1.6 + (vDb[f] - thVoc) * 0.15 - dev * dev * 2.1;
-            if (score > bestScore) {
-              bestScore = score;
-              bestF = f;
-            }
-          }
-          chosenFrames[k] = bestF;
-        }
-
-        const outSyls = [];
-        for (let k = 0; k < K; k++) {
-          const sSec = k === 0 ? wordStartSec : (chosenFrames[k] / fHz);
-          const nextSec = (k + 1 < K) ? (chosenFrames[k + 1] / fHz) : wordEndSec;
-          const eSec = Math.max(sSec + 0.075, Math.min(wordEndSec, nextSec - 0.01));
-          outSyls.push({
-            text: pieces[k],
-            displayText: k === K - 1 ? `${pieces[k]} ` : pieces[k],
-            startSec: +sSec.toFixed(3),
-            endSec: +eSec.toFixed(3)
-          });
-        }
-        return outSyls;
-      }
-
-      // Respaldo proporcional si la palabra es muy rápida
-      const outSyls = [];
-      let cursor = wordStartSec;
-      for (let k = 0; k < K; k++) {
-        const dSec = spanSec * (weights[k] / totalW);
-        const sSec = cursor;
-        const eSec = (k === K - 1) ? wordEndSec : Math.max(sSec + 0.075, sSec + dSec - 0.01);
-        outSyls.push({
-          text: pieces[k],
-          displayText: k === K - 1 ? `${pieces[k]} ` : pieces[k],
-          startSec: +sSec.toFixed(3),
-          endSec: +eSec.toFixed(3)
-        });
-        cursor += dSec;
-      }
-      return outSyls;
-    }
-
-    /**
-     * Si existen letras de referencia de la canción, corrige homófonos o pequeñas variaciones
-     * ortográficas de Whisper manteniendo SIEMPRE el timestamp acústico exacto [startSec, endSec]
-     * detectado directamente del audio por Whisper.
-     */
-    _refineWhisperWordsWithReferenceLexicon(whisperWords, refLines) {
-      if (!Array.isArray(whisperWords) || whisperWords.length === 0) return [];
-      if (!Array.isArray(refLines) || refLines.length === 0) return whisperWords;
-
-      const norm = (s) => String(s || '')
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-z0-9ñ]/g, '');
-
-      const refVocab = [];
-      for (const l of refLines) {
-        const ws = String(l?.text || '').split(/\s+/).filter(Boolean);
-        for (const w of ws) {
-          const n = norm(w);
-          if (n.length >= 3) refVocab.push({ raw: w.replace(/^[¡!¿?,"']+|[¡!¿?,"']+$/g, ''), norm: n });
-        }
-      }
-      if (refVocab.length === 0) return whisperWords;
-
-      return whisperWords.map((wObj) => {
-        const wn = norm(wObj.text);
-        if (wn.length < 3) return wObj;
-        let bestMatch = null;
-        let bestSim = 0.74;
-        for (const rv of refVocab) {
-          if (rv.norm === wn) {
-            bestMatch = rv.raw;
-            break;
-          }
-          if (Math.abs(rv.norm.length - wn.length) > 2) continue;
-          if (rv.norm[0] !== wn[0]) continue;
-          // Similitud fonética rápida por bigramas
-          let shared = 0;
-          for (let i = 0; i < wn.length - 1; i++) {
-            if (rv.norm.includes(wn.slice(i, i + 2))) shared++;
-          }
-          const sim = (2 * shared) / Math.max(2, (wn.length - 1) + (rv.norm.length - 1));
-          if (sim > bestSim) {
-            bestSim = sim;
-            bestMatch = rv.raw;
-          }
-        }
-        return bestMatch ? { ...wObj, text: bestMatch } : wObj;
-      });
-    }
-
-    /**
-     * ALINEADOR FORZADO PALABRA A PALABRA MULTI-VENTANA POR TRAMOS (v8.9.0 — KARAOKE + SINGSTAR):
-     * - Etapa 1 (Clústeres adaptativos por ventana Whisper + Top-4 Picos Hough por cubeta + Cadena Monotónica DP):
-     *   Desambigua estribillos repetidos, ignora cubetas instrumentales/ruidosas y captura CUALQUIER salto no lineal
-     *   entre secciones (±35s, solos, puentes, intros o cortes) sin inventar jamás pendientes lineales falsas (0.93).
-     * - Etapa 2 (Modelo honesto: constante / tempo suave [0.975..1.025] solo si todos los tramos son lineales <0.80s /
-     *   curva monotónica lineal por tramos con extrapolación plana slope=1.0 en bordes).
-     * - Etapa 3 (LCS monotónica palabra a palabra en corredor ±5.5s + ajuste a ataques vocálicos 100 Hz + filtro de
-     *   picos aislados + salto consciente de pausa entre estrofas sin decaimiento exponencial + barrera estricta anti-falso-positivo).
-     */
-    _alignReferenceLyricsToWhisperRealAudio(key, refLines, whisperWords, vocalProfile, actualDurSec = 195) {
-      const emptyResult = {
-        lines: null,
-        shiftSec: 0,
-        slope: 1.0,
-        anchoredLines: 0,
-        matchedWords: 0,
-        matchedContentWords: 0,
-        hasGlobalLock: false,
-        isPiecewise: false,
-        spreadSec: 0,
-        bucketCount: 0
-      };
-      if (!Array.isArray(refLines) || refLines.length === 0) return emptyResult;
-      if (!Array.isArray(whisperWords) || whisperWords.length < 3) return emptyResult;
-
-      const norm = (s) => String(s || '')
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-z0-9]/g, '');
-
-      const phonNorm = (n) => {
-        if (!n) return '';
-        return n
-          .replace(/h/g, '')
-          .replace(/v/g, 'b')
-          .replace(/z/g, 's')
-          .replace(/c(?=[ei])/g, 's')
-          .replace(/qu/g, 'k')
-          .replace(/k/g, 'c')
-          .replace(/ll/g, 'y')
-          .replace(/([a-z])\1+/g, '$1');
-      };
-
-      const STOPWORDS = new Set([
-        'a', 'e', 'i', 'o', 'u', 'y', 'de', 'la', 'el', 'en', 'un', 'es', 'no', 'si', 'se',
-        'me', 'te', 'lo', 'le', 'al', 'su', 'mi', 'tu', 'que', 'las', 'los', 'del', 'por', 'con',
-        'the', 'and', 'you', 'for', 'are', 'but', 'not', 'all', 'can', 'was', 'its', 'my', 'to', 'in', 'of', 'on', 'it', 'is', 'be', 'so', 'we'
-      ]);
-
-      const HALLUCINATION_TOKENS = new Set([
-        'subtitulos', 'subtitulado', 'amara', 'suscribete', 'suscribanse', 'graciasporver', 'music', 'musica', 'aplausos'
-      ]);
-
-      const diceSim = (a, b) => {
-        if (!a || !b) return 0;
-        if (a === b) return 1.0;
-        if (a.length < 2 || b.length < 2) return 0;
-        if (Math.abs(a.length - b.length) > Math.max(3, Math.floor(Math.max(a.length, b.length) * 0.45))) return 0;
-        let shared = 0;
-        const used = new Uint8Array(b.length);
-        for (let i = 0; i < a.length - 1; i++) {
-          const bg = a.slice(i, i + 2);
-          for (let j = 0; j < b.length - 1; j++) {
-            if (!used[j] && b.slice(j, j + 2) === bg) {
-              used[j] = 1;
-              shared++;
-              break;
-            }
-          }
-        }
-        return (2 * shared) / Math.max(2, (a.length - 1) + (b.length - 1));
-      };
-
-      const wordSim = (rTok, wTok) => {
-        if (!rTok.norm || !wTok.norm) return 0;
-        if (rTok.norm === wTok.norm) {
-          return rTok.norm.length >= 3 ? 1.0 : (rTok.norm.length === 2 ? 0.78 : 0.45);
-        }
-        if (rTok.phon && wTok.phon && rTok.phon === wTok.phon) {
-          return rTok.phon.length >= 3 ? 0.94 : 0.72;
-        }
-        const minL = Math.min(rTok.phon.length, wTok.phon.length);
-        if (minL >= 4 && Math.abs(rTok.phon.length - wTok.phon.length) <= 2) {
-          if (rTok.phon.startsWith(wTok.phon) || wTok.phon.startsWith(rTok.phon)) {
-            return 0.86;
-          }
-        }
-        if (minL >= 3) {
-          const d = Math.max(diceSim(rTok.norm, wTok.norm), diceSim(rTok.phon, wTok.phon));
-          if (d >= 0.66) return d * 0.92;
-        }
-        return 0;
-      };
-
-      // 1) Instantánea limpia e inmutable de tiempos LRC originales (jamás acumular desplazamientos entre ventanas)
-      const rawLines = [];
-      for (let li = 0; li < refLines.length; li++) {
-        const l = refLines[li];
-        const txt = repairSpanishBrokenAccents(String(l?.text || '').trim());
-        if (!txt) continue;
-        const rawStart = Number.isFinite(Number(l._rawLrcTimeSec))
-          ? Number(l._rawLrcTimeSec)
-          : (Number.isFinite(Number(l._origTimeSec)) ? Number(l._origTimeSec) : Math.max(0, Number(l.timeSec) || 0));
-        rawLines.push({
-          origRef: l,
-          text: txt,
-          rawStart,
-          rawEnd: Number.isFinite(Number(l._rawLrcEndTimeSec))
-            ? Number(l._rawLrcEndTimeSec)
-            : (Number.isFinite(Number(l.endTimeSec)) ? Number(l.endTimeSec) : (rawStart + 3.2))
-        });
-      }
-      if (rawLines.length === 0) return emptyResult;
-
-      for (let li = 0; li < rawLines.length; li++) {
-        const nextS = (li + 1 < rawLines.length) ? rawLines[li + 1].rawStart : (rawLines[li].rawStart + 4.0);
-        const maxEnd = Math.max(rawLines[li].rawStart + 0.45, Math.min(rawLines[li].rawStart + 7.5, nextS - 0.04));
-        if (!(rawLines[li].rawEnd > rawLines[li].rawStart + 0.35) || rawLines[li].rawEnd > nextS) {
-          rawLines[li].rawEnd = maxEnd;
-        }
-      }
-
-      // 2) Secuencia de palabras de referencia R con pesos IDF
-      const R = [];
-      const lineWordSpans = new Array(rawLines.length);
-      const wordFreq = new Map();
-
-      for (let li = 0; li < rawLines.length; li++) {
-        const rl = rawLines[li];
-        const tokens = rl.text.split(/\s+/).filter(Boolean);
-        const totalChars = Math.max(1, tokens.reduce((acc, t) => acc + Math.max(1, t.length), 0));
-        const spanDur = Math.max(0.45, rl.rawEnd - rl.rawStart);
-        let cumChars = 0;
-        const startIdx = R.length;
-        for (let wi = 0; wi < tokens.length; wi++) {
-          const rawWord = tokens[wi];
-          const n = norm(rawWord);
-          const p = phonNorm(n);
-          const wStart = rl.rawStart + (cumChars / totalChars) * spanDur;
-          const wEnd = rl.rawStart + ((cumChars + Math.max(1, rawWord.length)) / totalChars) * spanDur;
-          cumChars += Math.max(1, rawWord.length);
-          if (n) wordFreq.set(n, (wordFreq.get(n) || 0) + 1);
-          R.push({
-            idx: R.length,
-            lineIdx: li,
-            wordIdxInLine: wi,
-            rawText: rawWord,
-            norm: n,
-            phon: p,
-            rawStartSec: wStart,
-            rawEndSec: Math.max(wStart + 0.12, wEnd),
-            isStop: !n || n.length < 3 || STOPWORDS.has(n),
-            idfWeight: 1.0
-          });
-        }
-        lineWordSpans[li] = { startIdx, count: R.length - startIdx };
-      }
-
-      for (const r of R) {
-        if (r.isStop) {
-          r.idfWeight = 0.25;
-        } else {
-          const freq = wordFreq.get(r.norm) || 1;
-          r.idfWeight = Math.min(2.6, (1.0 + Math.min(1.2, (r.norm.length - 2) * 0.18)) / Math.sqrt(freq));
-        }
-      }
-
-      // 3) Palabras Whisper W ordenadas cronológicamente + filtro anti-bucle/alucinación
-      const sortedRawW = whisperWords
-        .map((w) => {
-          const rawText = String(w?.text || '').trim();
-          const n = norm(rawText);
-          const sSec = Number(w?.startSec);
-          const eSec = Number(w?.endSec);
-          return {
-            rawText,
-            norm: n,
-            phon: phonNorm(n),
-            startSec: Number.isFinite(sSec) ? Math.max(0, sSec) : -1,
-            endSec: Number.isFinite(eSec) ? Math.max(sSec + 0.10, eSec) : (sSec + 0.30),
-            isWinStartEdge: Boolean(w?.isWinStartEdge)
-          };
-        })
-        .filter(w => w.startSec >= 0 && w.norm.length >= 1 && !HALLUCINATION_TOKENS.has(w.norm))
-        .sort((a, b) => a.startSec - b.startSec);
-
-      const W = [];
-      let repRunNorm = '';
-      let repRunCount = 0;
-      let repRunStart = -10;
-      for (const w of sortedRawW) {
-        if (w.norm === repRunNorm && (w.startSec - repRunStart) <= 2.5) {
-          repRunCount++;
-          if (repRunCount >= 5) continue; // descartar bucles sintéticos repetidos de Whisper
-        } else {
-          repRunNorm = w.norm;
-          repRunCount = 1;
-          repRunStart = w.startSec;
-        }
-        W.push(w);
-      }
-
-      if (R.length < 2 || W.length < 3) return emptyResult;
-
-      // Agrupar W en clústeres adaptativos por sección (<= 17.5s o pausa > 4.0s)
-      // para que ventanas adyacentes con distinto desfase nunca se fusionen en una misma cubeta.
-      const wBucketIds = new Int32Array(W.length);
-      let curClusterId = 0;
-      let curClusterStartSec = W[0].startSec;
-      for (let j = 0; j < W.length; j++) {
-        if (j > 0) {
-          const gapPrev = W[j].startSec - W[j - 1].startSec;
-          const spanFromStart = W[j].startSec - curClusterStartSec;
-          if (gapPrev > 4.0 || spanFromStart >= 17.5) {
-            curClusterId++;
-            curClusterStartSec = W[j].startSec;
-          }
-        }
-        wBucketIds[j] = curClusterId;
-      }
-
-      const refFirstSec = rawLines[0].rawStart;
-      const refLastSec = rawLines[rawLines.length - 1].rawEnd;
-      const minDeltaAllowed = Math.max(-45.0, -refFirstSec - 3.5);
-      const maxDeltaAllowed = Math.min(95.0, Math.max(30.0, actualDurSec - refFirstSec + 8.0));
-      const firstVocalHint = (vocalProfile && Number.isFinite(vocalProfile.firstVocalSec)) ? vocalProfile.firstVocalSec : null;
-
-      // 4) ETAPA 1: Votación Hough ponderada por clúster de Whisper (palabras + bigramas 5x + trigramas 9x)
-      const allVotes = [];
-      const bucketVotesMap = new Map();
-
-      const pushVote = (delta, rSec, wSec, weight, isPhraseHit, bId, rLineIdx, contentRIdx) => {
-        if (!Number.isFinite(delta) || delta < minDeltaAllowed || delta > maxDeltaAllowed) return;
-        if (refFirstSec + delta < -4.0) return;
-        if (actualDurSec >= 35 && refLastSec + delta > actualDurSec + 22.0 && refFirstSec + delta > actualDurSec - 5.0) return;
-        const v = { delta, rSec, wSec, weight, isPhraseHit, bId, rLineIdx, contentRIdx };
-        allVotes.push(v);
-        let arr = bucketVotesMap.get(bId);
-        if (!arr) {
-          arr = [];
-          bucketVotesMap.set(bId, arr);
-        }
-        arr.push(v);
-      };
-
-      const maxRForHough = Math.min(R.length, 800);
-      const maxWForHough = Math.min(W.length, 800);
-
-      for (let j = 0; j < maxWForHough; j++) {
-        const w1 = W[j];
-        if (!w1.norm) continue;
-        const bId = wBucketIds[j];
-        for (let i = 0; i < maxRForHough; i++) {
-          const r1 = R[i];
-          if (!r1.norm) continue;
-          const d1 = w1.startSec - r1.rawStartSec;
-          if (d1 < minDeltaAllowed || d1 > maxDeltaAllowed) continue;
-
-          const sim1 = wordSim(r1, w1);
-          if (sim1 < 0.62) continue;
-
-          if (!r1.isStop && sim1 >= 0.72) {
-            pushVote(d1, r1.rawStartSec, w1.startSec, sim1 * r1.idfWeight, false, bId, r1.lineIdx, r1.idx);
-          }
-
-          if (i + 1 < maxRForHough) {
-            const r2 = R[i + 1];
-            const rGap12 = r2.rawStartSec - r1.rawStartSec;
-            for (let step = 1; step <= 2 && j + step < maxWForHough; step++) {
-              if (wBucketIds[j + step] !== bId) break;
-              const w2 = W[j + step];
-              const wGap12 = w2.startSec - w1.startSec;
-              if (wGap12 < -0.05 || wGap12 > 4.2) continue;
-              if (Math.abs(wGap12 - rGap12) > 2.6) continue;
-              const sim2 = wordSim(r2, w2);
-              if (sim2 < 0.64) continue;
-
-              const dMid = 0.5 * (d1 + (w2.startSec - r2.rawStartSec));
-              const contentBoost = 0.75 + 0.35 * Math.max(r1.idfWeight, r2.idfWeight);
-              const bigramW = 5.0 * (0.5 * (sim1 + sim2)) * contentBoost * (step === 1 ? 1.0 : 0.78);
-              const cIdx = !r1.isStop ? r1.idx : (!r2.isStop ? r2.idx : -1);
-              pushVote(dMid, 0.5 * (r1.rawStartSec + r2.rawStartSec), 0.5 * (w1.startSec + w2.startSec), bigramW, true, bId, r1.lineIdx, cIdx);
-
-              if (i + 2 < maxRForHough) {
-                const r3 = R[i + 2];
-                for (let step3 = step + 1; step3 <= step + 2 && j + step3 < maxWForHough; step3++) {
-                  if (wBucketIds[j + step3] !== bId) break;
-                  const w3 = W[j + step3];
-                  const wGap23 = w3.startSec - w2.startSec;
-                  if (wGap23 < -0.05 || wGap23 > 4.2) continue;
-                  const sim3 = wordSim(r3, w3);
-                  if (sim3 >= 0.64) {
-                    const dTri = (d1 + (w2.startSec - r2.rawStartSec) + (w3.startSec - r3.rawStartSec)) / 3;
-                    const cIdx3 = !r2.isStop ? r2.idx : (!r3.isStop ? r3.idx : cIdx);
-                    pushVote(dTri, r2.rawStartSec, w2.startSec, 4.5 * ((sim1 + sim2 + sim3) / 3) * contentBoost, true, bId, r2.lineIdx, cIdx3);
-                    break;
-                  }
-                }
-              }
-              break;
-            }
-          }
-        }
-      }
-
-      if (allVotes.length === 0) return emptyResult;
-
-      // Extraer hasta Top-K picos de consenso no solapados (separados >= 2.4s en delta) dentro de un conjunto de votos
-      const findTopKConsensusInVotes = (votes, radiusSec = 1.05, maxPeaks = 4) => {
-        if (!Array.isArray(votes) || votes.length === 0) return [];
-        const sorted = votes.slice().sort((a, b) => a.delta - b.delta);
-        const masked = new Uint8Array(sorted.length);
-        const peaks = [];
-
-        for (let k = 0; k < maxPeaks; k++) {
-          let left = 0;
-          let winWeight = 0;
-          let bestAdjScore = -1;
-          let bestRawWeight = 0;
-          let bestRange = null;
-
-          for (let right = 0; right < sorted.length; right++) {
-            if (!masked[right]) winWeight += sorted[right].weight;
-            while (left <= right && (masked[left] || sorted[right].delta - sorted[left].delta > radiusSec * 2)) {
-              if (!masked[left]) winWeight -= sorted[left].weight;
-              left++;
-            }
-            if (winWeight <= 0 || left > right) continue;
-            const centerDelta = 0.5 * (sorted[left].delta + sorted[right].delta);
-            const distPrior = 1.0 / (1.0 + Math.abs(centerDelta) / 110.0);
-            let vocalBonus = 1.0;
-            if (firstVocalHint !== null) {
-              const predFirst = refFirstSec + centerDelta;
-              if (predFirst >= firstVocalHint - 4.0 && predFirst <= firstVocalHint + 12.0) {
-                vocalBonus = 1.08;
-              }
-            }
-            const adj = winWeight * distPrior * vocalBonus;
-            if (adj > bestAdjScore) {
-              bestAdjScore = adj;
-              bestRawWeight = winWeight;
-              bestRange = [left, right];
-            }
-          }
-
-          if (!bestRange || bestRawWeight < 3.8) break;
-          const inliers = [];
-          for (let idx = bestRange[0]; idx <= bestRange[1]; idx++) {
-            if (!masked[idx]) inliers.push(sorted[idx]);
-          }
-          if (inliers.length === 0) break;
-
-          const totalW = inliers.reduce((s, v) => s + v.weight, 0) || 1;
-          let accW = 0;
-          let medDelta = inliers[0].delta;
-          for (const v of inliers) {
-            accW += v.weight;
-            if (accW >= totalW * 0.5) {
-              medDelta = v.delta;
-              break;
-            }
-          }
-          let sumR = 0;
-          let sumW = 0;
-          let phraseHits = 0;
-          const contentSet = new Set();
-          const lineSet = new Set();
-          for (const v of inliers) {
-            sumR += v.rSec * v.weight;
-            sumW += v.wSec * v.weight;
-            if (v.isPhraseHit) phraseHits++;
-            if (v.contentRIdx >= 0) contentSet.add(v.contentRIdx);
-            if (v.rLineIdx >= 0) lineSet.add(v.rLineIdx);
-          }
-
-          peaks.push({
-            delta: medDelta,
-            rSec: sumR / totalW,
-            wSec: sumW / totalW,
-            rawWeight: bestRawWeight,
-            adjScore: bestAdjScore,
-            count: inliers.length,
-            phraseHits,
-            uniqueContentWords: contentSet.size,
-            uniqueLines: lineSet.size,
-            bId: inliers[0].bId
-          });
-
-          // Enmascarar votos dentro de ±2.3s de este pico para buscar el siguiente candidato (p. ej. otro estribillo)
-          for (let idx = 0; idx < sorted.length; idx++) {
-            if (!masked[idx] && Math.abs(sorted[idx].delta - medDelta) <= 2.3) {
-              masked[idx] = 1;
-            }
-          }
-        }
-        return peaks;
-      };
-
-      // 5) ETAPA 2: Cadena Monotónica Multi-Cubeta por Programación Dinámica (desambigua estribillos repetidos y captura cortes ±35s)
-      const sortedBucketIds = Array.from(bucketVotesMap.keys()).sort((a, b) => a - b);
-      const allBucketCandidates = [];
-      for (const bId of sortedBucketIds) {
-        const bVotes = bucketVotesMap.get(bId);
-        const topPeaks = findTopKConsensusInVotes(bVotes, 1.05, 4);
-        for (const pk of topPeaks) {
-          const isValidBucketPeak =
-            (pk.phraseHits >= 1 && pk.rawWeight >= 4.6 && pk.uniqueContentWords >= 2) ||
-            (pk.rawWeight >= 7.5 && pk.uniqueContentWords >= 3);
-          if (isValidBucketPeak) {
-            allBucketCandidates.push(pk);
-          }
-        }
-      }
-      allBucketCandidates.sort((a, b) => (a.wSec - b.wSec) || (b.rawWeight - a.rawWeight));
-
-      let selectedChain = [];
-      if (allBucketCandidates.length > 0) {
-        const N = allBucketCandidates.length;
-        const dpScore = new Float64Array(N);
-        const dpParent = new Int32Array(N).fill(-1);
-
-        const nodeBaseScore = (p) => {
-          const distPen = Math.abs(p.delta) * 0.04;
-          const phraseBon = Math.min(20, p.phraseHits * 1.4) + Math.min(12, p.uniqueContentWords * 1.2);
-          return p.rawWeight + phraseBon - distPen;
-        };
-
-        for (let i = 0; i < N; i++) {
-          const cur = allBucketCandidates[i];
-          let bestS = nodeBaseScore(cur);
-          let bestPrev = -1;
-
-          for (let prevIdx = 0; prevIdx < i; prevIdx++) {
-            const prev = allBucketCandidates[prevIdx];
-            if (prev.bId === cur.bId) continue;
-            const dw = cur.wSec - prev.wSec;
-            const dr = cur.rSec - prev.rSec;
-            if (dw < 6.0 || dr < 4.0) continue;
-
-            const deltaJump = cur.delta - prev.delta;
-            if (Math.abs(deltaJump) > 35.0) continue;
-            // Impedir compresión/expansión absurda (p.ej. saltar 60s de letra en 6s de audio)
-            if (deltaJump > 0 && dr < dw * 0.22) continue;
-            if (deltaJump < 0 && dw < dr * 0.22) continue;
-
-            // Bono suave por continuidad de desfase; penalización leve por saltos grandes para desambiguar estribillos repetidos
-            const jumpAbs = Math.abs(deltaJump);
-            const consistencyBonus = jumpAbs <= 1.2 ? 3.5 : (jumpAbs <= 3.0 ? 1.0 : -0.22 * Math.min(28.0, jumpAbs - 1.2));
-            const candScore = dpScore[prevIdx] + nodeBaseScore(cur) + consistencyBonus;
-            if (candScore > bestS) {
-              bestS = candScore;
-              bestPrev = prevIdx;
-            }
-          }
-          dpScore[i] = bestS;
-          dpParent[i] = bestPrev;
-        }
-
-        let bestEnd = 0;
-        for (let i = 1; i < N; i++) {
-          if (dpScore[i] > dpScore[bestEnd]) bestEnd = i;
-        }
-        let curIdx = bestEnd;
-        while (curIdx >= 0) {
-          selectedChain.push(allBucketCandidates[curIdx]);
-          curIdx = dpParent[curIdx];
-        }
-        selectedChain.reverse();
-      }
-
-      // Respaldo global de desplazamiento constante por si solo hubo 1 pico repartido entre bordes
-      if (selectedChain.length === 0) {
-        const gPeaks = findTopKConsensusInVotes(allVotes, 1.15, 2);
-        const gp = gPeaks[0];
-        if (gp && ((gp.phraseHits >= 2 && gp.uniqueContentWords >= 4 && gp.rawWeight >= 7.5) || (gp.uniqueContentWords >= 5 && gp.rawWeight >= 10.0))) {
-          selectedChain = [gp];
-        }
-      }
-
-      if (selectedChain.length === 0) return emptyResult;
-
-      // 6) Modelo priorTime(rSec) HONESTO:
-      //    - NUNCA ajusta pendientes absurdas (0.93) a saltos no lineales
-      //    - Solo usa slope ∈ [0.975, 1.025] si >= 3 cubetas cumplen linealidad estricta (error máx <= 0.80s)
-      //    - Si hay saltos entre tramos (> 0.85s), usa directamente la curva monotónica por tramos con extrapolación plana (slope = 1.0)
-      const chainOffsets = selectedChain.map(p => p.delta);
-      const minChainOff = Math.min(...chainOffsets);
-      const maxChainOff = Math.max(...chainOffsets);
-      const bucketSpreadSec = maxChainOff - minChainOff;
-
-      let finalSlope = 1.0;
-      let finalIntercept = selectedChain[0].delta;
-      let hasPiecewiseBreak = false;
-
-      if (selectedChain.length === 1) {
-        finalSlope = 1.0;
-        finalIntercept = selectedChain[0].delta;
-      } else if (bucketSpreadSec <= 0.85) {
-        // Consenso constante en toda la canción -> mediana ponderada de deltas
-        const totalCW = selectedChain.reduce((s, p) => s + p.rawWeight, 0) || 1;
-        const sortedC = selectedChain.slice().sort((a, b) => a.delta - b.delta);
-        let acc = 0;
-        for (const p of sortedC) {
-          acc += p.rawWeight;
-          if (acc >= totalCW * 0.5) {
-            finalIntercept = p.delta;
-            break;
-          }
-        }
-        finalSlope = 1.0;
-      } else {
-        // Comprobar si >= 3 cubetas se explican con una deriva de tempo genuina suave [0.975, 1.025]
-        let linearAccepted = false;
-        if (selectedChain.length >= 3) {
-          const rSpan = selectedChain[selectedChain.length - 1].rSec - selectedChain[0].rSec;
-          if (rSpan >= 45.0) {
-            let sW = 0, sR = 0, sY = 0;
-            for (const p of selectedChain) {
-              sW += p.rawWeight;
-              sR += p.rawWeight * p.rSec;
-              sY += p.rawWeight * p.wSec;
-            }
-            const meanR = sR / Math.max(1e-6, sW);
-            const meanY = sY / Math.max(1e-6, sW);
-            let num = 0, den = 0;
-            for (const p of selectedChain) {
-              const dr = p.rSec - meanR;
-              num += p.rawWeight * dr * (p.wSec - meanY);
-              den += p.rawWeight * dr * dr;
-            }
-            if (den > 10.0) {
-              const estSlope = num / den;
-              if (estSlope >= 0.975 && estSlope <= 1.025) {
-                const estIc = meanY - estSlope * meanR;
-                let maxResid = 0;
-                for (const p of selectedChain) {
-                  const err = Math.abs(p.wSec - (estSlope * p.rSec + estIc));
-                  if (err > maxResid) maxResid = err;
-                }
-                if (maxResid <= 0.80) {
-                  finalSlope = Math.abs(estSlope - 1.0) < 0.004 ? 1.0 : estSlope;
-                  finalIntercept = estIc;
-                  linearAccepted = true;
-                }
-              }
-            }
-          }
-        }
-        if (!linearAccepted) {
-          // Ruptura no lineal confirmada por palabras en distintas secciones -> curva por tramos directa con bordes slope=1.0
-          hasPiecewiseBreak = true;
-          finalSlope = 1.0;
-          const sortedOffs = chainOffsets.slice().sort((a, b) => a - b);
-          finalIntercept = sortedOffs[Math.floor(sortedOffs.length / 2)];
-        }
-      }
-
-      const priorTime = (rSec) => {
-        if (!hasPiecewiseBreak) {
-          return Math.max(0, finalSlope * rSec + finalIntercept);
-        }
-        const firstA = selectedChain[0];
-        const lastA = selectedChain[selectedChain.length - 1];
-        // Extrapolación plana (slope = 1.0) antes del primer y después del último tramo verificado
-        if (rSec <= firstA.rSec) {
-          return Math.max(0, firstA.wSec + (rSec - firstA.rSec));
-        }
-        if (rSec >= lastA.rSec) {
-          return Math.max(0, lastA.wSec + (rSec - lastA.rSec));
-        }
-        for (let k = 0; k < selectedChain.length - 1; k++) {
-          const a = selectedChain[k];
-          const b = selectedChain[k + 1];
-          if (rSec >= a.rSec && rSec <= b.rSec) {
-            const t = (rSec - a.rSec) / Math.max(0.01, b.rSec - a.rSec);
-            return Math.max(0, a.wSec + t * (b.wSec - a.wSec));
-          }
-        }
-        return Math.max(0, rSec + finalIntercept);
-      };
-
-      // 7) ETAPA 3: Alineación monotónica LCS palabra a palabra dentro de corredor ±5.5s sobre priorTime
-      const CORRIDOR_SEC = 5.5;
-      const activeR = [];
-      for (let i = 0; i < R.length; i++) {
-        const pT = priorTime(R[i].rawStartSec);
-        let lo = 0, hi = W.length - 1;
-        while (lo < hi) {
-          const mid = (lo + hi) >> 1;
-          if (W[mid].startSec < pT - CORRIDOR_SEC) lo = mid + 1;
-          else hi = mid;
-        }
-        if (lo < W.length && Math.abs(W[lo].startSec - pT) <= CORRIDOR_SEC) {
-          activeR.push({ r: R[i], priorSec: pT });
-        }
-      }
-
-      const matchedWordByRIdx = new Map();
-      if (activeR.length >= 2 && W.length >= 2) {
-        const P = Math.min(activeR.length, 680);
-        const Q = Math.min(W.length, 680);
-        const cols = Q + 1;
-        const dp = new Float32Array((P + 1) * cols);
-        const dir = new Uint8Array((P + 1) * cols);
-
-        for (let i = 1; i <= P; i++) {
-          const { r: rTok, priorSec } = activeR[i - 1];
-          const rowOff = i * cols;
-          const prevRowOff = (i - 1) * cols;
-          for (let j = 1; j <= Q; j++) {
-            let best = dp[prevRowOff + j];
-            let d = 0;
-            const left = dp[rowOff + j - 1];
-            if (left > best) {
-              best = left;
-              d = 1;
-            }
-            const wTok = W[j - 1];
-            const dtErr = Math.abs(wTok.startSec - priorSec);
-            if (dtErr <= CORRIDOR_SEC) {
-              const sim = wordSim(rTok, wTok);
-              if (sim >= 0.66) {
-                const gain = sim * (rTok.isStop ? 0.55 : 1.25) - dtErr * 0.085;
-                if (gain > 0.15) {
-                  const diag = dp[prevRowOff + (j - 1)] + gain;
-                  if (diag > best) {
-                    best = diag;
-                    d = 2;
-                  }
-                }
-              }
-            }
-            dp[rowOff + j] = best;
-            dir[rowOff + j] = d;
-          }
-        }
-
-        let i = P;
-        let j = Q;
-        while (i > 0 && j > 0) {
-          const d = dir[i * cols + j];
-          if (d === 2) {
-            const rTok = activeR[i - 1].r;
-            const wTok = W[j - 1];
-            matchedWordByRIdx.set(rTok.idx, {
-              w: wTok,
-              sim: wordSim(rTok, wTok)
-            });
-            i--;
-            j--;
-          } else if (d === 1) {
-            j--;
-          } else {
-            i--;
-          }
-        }
-      }
-
-      // Helper para anclar el inicio de una palabra al ataque vocálico 100 Hz (vowelFlux) dentro de ±90 ms
-      const snapWordStartTo100HzOnset = (secVal) => {
-        if (!vocalProfile || !vocalProfile.vowelFlux || !vocalProfile.vocEnergyDb) return secVal;
-        const fHz = vocalProfile.frameHz || 100;
-        const nF = vocalProfile.vowelFlux.length;
-        const centerF = Math.round(secVal * fHz);
-        const radF = Math.round(0.09 * fHz);
-        const fLo = Math.max(0, centerF - radF);
-        const fHi = Math.min(nF - 1, centerF + radF);
-        const thVoc = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
-        let bestF = centerF;
-        let bestScore = -1e9;
-        for (let f = fLo; f <= fHi; f++) {
-          if (vocalProfile.vocEnergyDb[f] < thVoc - 3.5) continue;
-          const dev = (f - centerF) / Math.max(1, radF);
-          const sc = vocalProfile.vowelFlux[f] * 1.4 - dev * dev * 0.9;
-          if (sc > bestScore) {
-            bestScore = sc;
-            bestF = f;
-          }
-        }
-        return bestScore > -1e8 ? (bestF / fHz) : secVal;
-      };
-
-      // 8) Calcular anclas por línea con offset absoluto real (offsetSec = estStart - rl.rawStart)
-      const lineAnchors = new Array(rawLines.length).fill(null);
-      let prevAnchoredEndSec = -1;
-      let prevAnchoredIdx = -1;
-
-      for (let li = 0; li < rawLines.length; li++) {
-        const span = lineWordSpans[li];
-        const hits = [];
-        let contentHitCount = 0;
-        for (let k = 0; k < span.count; k++) {
-          const rIdx = span.startIdx + k;
-          const m = matchedWordByRIdx.get(rIdx);
-          if (m) {
-            const rTok = R[rIdx];
-            if (!rTok.isStop && m.sim >= 0.72) contentHitCount++;
-            const snappedS = snapWordStartTo100HzOnset(m.w.startSec);
-            const snappedE = Math.max(snappedS + 0.12, m.w.endSec);
-            hits.push({
-              wi: k,
-              rTok,
-              startSec: snappedS,
-              endSec: snappedE,
-              sim: m.sim,
-              isWinStartEdge: Boolean(m.w.isWinStartEdge),
-              fromSegmentMode: Boolean(m.w.fromSegmentMode)
-            });
-          }
-        }
-        if (hits.length === 0) continue;
-        if (contentHitCount === 0 && hits.length < 2) continue;
-
-        const rl = rawLines[li];
-        const expectedDur = Math.max(0.5, (rl.rawEnd - rl.rawStart) * finalSlope);
-        const firstHit = hits[0];
-        const lastHit = hits[hits.length - 1];
-
-        // Mediana ponderada robusta de inicio de verso (palabras de contenido 3x vs stopwords/bordes de ventana):
-        // evita que una palabra pegada al t0=0.0s de la ventana Whisper (acorde/cola previa) adelante el verso ~1s.
-        const startEsts = hits.map((h) => ({
-          val: Math.max(0, h.startSec - Math.max(0, (h.rTok.rawStartSec - rl.rawStart) * finalSlope)),
-          w: (h.isWinStartEdge ? 0.35 : (!h.rTok.isStop ? 3.0 : 0.40)) * (h.wi === 0 && !h.rTok.isStop && !h.isWinStartEdge ? 1.5 : 1.0)
-        })).sort((a, b) => a.val - b.val);
-        const totalEstW = startEsts.reduce((s, e) => s + e.w, 0) || 1;
-        let accEstW = 0;
-        let medEstStart = startEsts[0].val;
-        for (const e of startEsts) {
-          accEstW += e.w;
-          if (accEstW >= totalEstW * 0.5) {
-            medEstStart = e.val;
-            break;
-          }
-        }
-        const firstHitEst = firstHit.wi === 0
-          ? firstHit.startSec
-          : Math.max(0, firstHit.startSec - Math.max(0, (firstHit.rTok.rawStartSec - rl.rawStart) * finalSlope));
-        const isWinEdgeEarlyOutlier = Boolean(
-          firstHit.wi === 0 && firstHit.isWinStartEdge && hits.length >= 2 && (medEstStart - firstHit.startSec) > 0.42
-        );
-        const isEarlyStopwordOutlier = Boolean(
-          firstHit.wi === 0 && firstHit.rTok.isStop && hits.length >= 2 && (medEstStart - firstHit.startSec) > 1.35
-        );
-        const isMidLineFirstOutlier = Boolean(
-          firstHit.wi > 0 && hits.length >= 3 && Math.abs(firstHitEst - medEstStart) > 1.1
-        );
-        const estStart = (isWinEdgeEarlyOutlier || isEarlyStopwordOutlier || isMidLineFirstOutlier)
-          ? medEstStart
-          : firstHitEst;
-        const estEnd = (lastHit.wi === span.count - 1)
-          ? lastHit.endSec
-          : Math.max(estStart + 0.55, lastHit.endSec + Math.max(0, (rl.rawEnd - lastHit.rTok.rawEndSec) * finalSlope));
-
-        // Guardia anti-robo de estribillo/línea previa:
-        // 1) Si solo coincidió 1 palabra NO inicial cuya retroproyección invade la línea previa o salta >2.5s vs priorTime, descartar.
-        // 2) Si un ancla empieza >1.05s ANTES de terminar la línea anterior ya anclada (p. ej. estribillo repetido
-        //    que roba palabras de la 2ª mitad del verso previo) y su desfase salta < -1.6s, descartar el robo.
-        if (hits.length === 1 && firstHit.wi > 0) {
-          const pStart = priorTime(rl.rawStart);
-          if ((prevAnchoredEndSec > 0 && estStart < prevAnchoredEndSec - 0.35) || Math.abs(estStart - pStart) > 2.5) {
-            continue;
-          }
-        }
-        if (prevAnchoredIdx >= 0 && prevAnchoredEndSec > 0 && estStart < prevAnchoredEndSec - 1.05) {
-          const prevA = lineAnchors[prevAnchoredIdx];
-          const curOff = Math.max(0, estStart) - rl.rawStart;
-          const rawGapFromPrev = rl.rawStart - rawLines[prevAnchoredIdx].rawEnd;
-          if (prevA && rawGapFromPrev >= -0.25 && rawGapFromPrev <= 4.0 && (curOff - prevA.offsetSec) < -1.60) {
-            continue;
-          }
-        }
-
-        const clampedEnd = Math.max(estStart + 0.45, Math.min(estStart + Math.max(expectedDur * 1.6, 8.0), estEnd));
-        lineAnchors[li] = {
-          startSec: Math.max(0, estStart),
-          endSec: clampedEnd,
-          offsetSec: Math.max(0, estStart) - rl.rawStart,
-          contentHitCount,
-          hits
-        };
-        prevAnchoredEndSec = clampedEnd;
-        prevAnchoredIdx = li;
-      }
-
-      // Filtro de picos aislados (3 puntos interior + extremos): descartar anclas débiles que salten > 2.1s respecto a 2 vecinas concordantes en la misma estrofa
-      let anchoredIndices = [];
-      for (let li = 0; li < rawLines.length; li++) {
-        if (lineAnchors[li]) anchoredIndices.push(li);
-      }
-      if (anchoredIndices.length >= 3) {
-        const toDrop = [];
-        for (let k = 1; k < anchoredIndices.length - 1; k++) {
-          const prevAi = anchoredIndices[k - 1];
-          const curAi = anchoredIndices[k];
-          const nextAi = anchoredIndices[k + 1];
-          const curA = lineAnchors[curAi];
-          if (curA.hits.length > 1) continue;
-          const spanSec = rawLines[nextAi].rawStart - rawLines[prevAi].rawStart;
-          if (spanSec > 20.0) continue;
-          const prevOff = lineAnchors[prevAi].offsetSec;
-          const nextOff = lineAnchors[nextAi].offsetSec;
-          if (Math.abs(prevOff - nextOff) <= 1.25) {
-            const avgNeighbor = 0.5 * (prevOff + nextOff);
-            if (Math.abs(curA.offsetSec - avgNeighbor) > 2.2) {
-              toDrop.push(curAi);
-            }
-          }
-        }
-        // Proteger también el primer y último ancla (evita que un borde de ventana o estribillo repetido contamine la extrapolación)
-        const checkEdgeSpike = (edgeAi, n1Ai, n2Ai, gapBetweenEdgeAndN1) => {
-          const eA = lineAnchors[edgeAi];
-          if (!eA || eA.contentHitCount > 2) return;
-          if (gapBetweenEdgeAndN1 >= 3.5) return; // respetar pausas/cortes genuinos entre secciones
-          const spanEdge = Math.abs(rawLines[edgeAi].rawStart - rawLines[n2Ai].rawStart);
-          if (spanEdge > 24.0) return;
-          const off1 = lineAnchors[n1Ai].offsetSec;
-          const off2 = lineAnchors[n2Ai].offsetSec;
-          if (Math.abs(off1 - off2) <= 1.35) {
-            const avgN = 0.5 * (off1 + off2);
-            if (Math.abs(eA.offsetSec - avgN) > 2.1) {
-              toDrop.push(edgeAi);
-            }
-          }
-        };
-        const nAnch = anchoredIndices.length;
-        const firstGap = rawLines[anchoredIndices[1]].rawStart - rawLines[anchoredIndices[0]].rawEnd;
-        checkEdgeSpike(anchoredIndices[0], anchoredIndices[1], anchoredIndices[2], Math.max(0, firstGap));
-        const lastGap = rawLines[anchoredIndices[nAnch - 1]].rawStart - rawLines[anchoredIndices[nAnch - 2]].rawEnd;
-        checkEdgeSpike(anchoredIndices[nAnch - 1], anchoredIndices[nAnch - 2], anchoredIndices[nAnch - 3], Math.max(0, lastGap));
-
-        // Guardia de sobreimpulso en frontera de sección:
-        // Si un ancla débil (<=2 palabras de contenido) está pegada (<3.5s) a una meseta concordante de 2+ líneas
-        // y SOBREIMPULSA >2.1s más allá de esa meseta en sentido opuesto a la sección contigua, descartarla.
-        for (let k = 1; k < nAnch - 1; k++) {
-          const curAi = anchoredIndices[k];
-          const curA = lineAnchors[curAi];
-          if (!curA || curA.contentHitCount > 2) continue;
-          const prevOff = lineAnchors[anchoredIndices[k - 1]].offsetSec;
-          const nextOff = lineAnchors[anchoredIndices[k + 1]].offsetSec;
-          if (k + 2 < nAnch) {
-            const n1Ai = anchoredIndices[k + 1];
-            const n2Ai = anchoredIndices[k + 2];
-            const gapFwd = Math.max(0, rawLines[n1Ai].rawStart - rawLines[curAi].rawEnd);
-            const o1 = lineAnchors[n1Ai].offsetSec;
-            const o2 = lineAnchors[n2Ai].offsetSec;
-            if (gapFwd < 3.5 && Math.abs(o1 - o2) <= 1.35) {
-              const avgN = 0.5 * (o1 + o2);
-              if (Math.abs(curA.offsetSec - avgN) > 2.1 && ((curA.offsetSec - avgN) * (avgN - prevOff)) > 0) {
-                toDrop.push(curAi);
-                continue;
-              }
-            }
-          }
-          if (k >= 2) {
-            const p1Ai = anchoredIndices[k - 1];
-            const p2Ai = anchoredIndices[k - 2];
-            const gapBack = Math.max(0, rawLines[curAi].rawStart - rawLines[p1Ai].rawEnd);
-            const o1 = lineAnchors[p1Ai].offsetSec;
-            const o2 = lineAnchors[p2Ai].offsetSec;
-            if (gapBack < 3.5 && Math.abs(o1 - o2) <= 1.35) {
-              const avgP = 0.5 * (o1 + o2);
-              if (Math.abs(curA.offsetSec - avgP) > 2.1 && ((curA.offsetSec - avgP) * (avgP - nextOff)) > 0) {
-                toDrop.push(curAi);
-              }
-            }
-          }
-        }
-
-        for (const dropIdx of toDrop) lineAnchors[dropIdx] = null;
-        if (toDrop.length > 0) {
-          anchoredIndices = [];
-          for (let li = 0; li < rawLines.length; li++) {
-            if (lineAnchors[li]) anchoredIndices.push(li);
-          }
-        }
-      }
-
-      // 9) BARRERA ESTRICTA ANTI-FALSO-BLOQUEO (0 alucinaciones en instrumentales o falsas coincidencias)
-      const anchoredLineCount = anchoredIndices.length;
-      let matchedContentWords = 0;
-      const survivingRIndices = [];
-      for (const ai of anchoredIndices) {
-        const a = lineAnchors[ai];
-        matchedContentWords += a.contentHitCount;
-        for (const h of a.hits) survivingRIndices.push(h.rTok.idx);
-      }
-      survivingRIndices.sort((a, b) => a - b);
-      let consecutivePhrasePairs = 0;
-      for (let k = 1; k < survivingRIndices.length; k++) {
-        if (survivingRIndices[k] - survivingRIndices[k - 1] <= 2) consecutivePhrasePairs++;
-      }
-      const chainPhraseHits = selectedChain.reduce((s, p) => s + p.phraseHits, 0);
-      const totalPhraseHits = Math.max(consecutivePhrasePairs, chainPhraseHits);
-      const bucketCount = selectedChain.length;
-
-      const passesStrictWordLock = bucketCount >= 2
-        ? (anchoredLineCount >= 2 && matchedContentWords >= 4 && (totalPhraseHits >= 2 || matchedContentWords >= 6))
-        : (
-            (anchoredLineCount >= 3 && matchedContentWords >= 6 && totalPhraseHits >= 2) ||
-            (rawLines.length <= 6 && anchoredLineCount >= 2 && matchedContentWords >= 4 && totalPhraseHits >= 2)
-          );
-
-      if (!passesStrictWordLock) {
-        return {
-          ...emptyResult,
-          anchoredLines: anchoredLineCount,
-          matchedWords: matchedWordByRIdx.size,
-          matchedContentWords,
-          bucketCount
-        };
-      }
-
-      // 10) Curva por tramos consciente de pausas entre estrofas para líneas no ancladas (CERO decaimiento exponencial)
-      const intervalSplitCache = new Map();
-      const getIntervalSplitIdx = (prevIdx, nextIdx, offDelta = 0) => {
-        const cKey = `${prevIdx}_${nextIdx}_${offDelta > 2.0 ? 1 : 0}`;
-        if (intervalSplitCache.has(cKey)) return intervalSplitCache.get(cKey);
-        const gaps = [];
-        let maxGap = -1;
-        let maxGapIdx = -1;
-        let minGap = 9999;
-        let minGapIdx = -1;
-        let crushedCount = 0;
-        for (let k = prevIdx; k < nextIdx; k++) {
-          const g = Math.max(0, rawLines[k + 1].rawStart - rawLines[k].rawEnd);
-          gaps.push(g);
-          if (g > maxGap) {
-            maxGap = g;
-            maxGapIdx = k;
-          }
-          if (g < minGap) {
-            minGap = g;
-            minGapIdx = k;
-          }
-          if (g <= 0.28) crushedCount++;
-        }
-        const sortedG = gaps.slice().sort((a, b) => a - b);
-        const medGap = sortedG[Math.floor(sortedG.length / 2)] || 0;
-        // Saltar en el corte de estrofa/interludio cuando existe una pausa musical dominante (>= 1.30s)
-        // o un solape aplastado único (<= 0.28s entre pausas normales >= 0.85s) cuando un bloque LRC se desplazó hacia delante.
-        let splitK = (maxGapIdx >= 0 && maxGap >= Math.max(1.30, medGap * 1.15)) ? maxGapIdx : -1;
-        if (splitK < 0 && offDelta > 2.0 && crushedCount === 1 && minGapIdx >= 0 && minGap <= 0.28 && medGap >= 0.85) {
-          splitK = minGapIdx;
-        }
-        intervalSplitCache.set(cKey, splitK);
-        return splitK;
-      };
-
-      const getConcordantEdgeOffset = (isTrailing) => {
-        const nA = anchoredIndices.length;
-        const edgeAi = isTrailing ? anchoredIndices[nA - 1] : anchoredIndices[0];
-        const edgeOff = lineAnchors[edgeAi].offsetSec;
-        const edgeRaw = rawLines[edgeAi].rawStart;
-        const vals = [edgeOff];
-        for (let step = 1; step <= 2; step++) {
-          const idxPos = isTrailing ? (nA - 1 - step) : step;
-          if (idxPos < 0 || idxPos >= nA) break;
-          const ai = anchoredIndices[idxPos];
-          if (Math.abs(rawLines[ai].rawStart - edgeRaw) > 22.0) break;
-          const off = lineAnchors[ai].offsetSec;
-          if (Math.abs(off - edgeOff) <= 1.2) vals.push(off);
-          else break;
-        }
-        vals.sort((a, b) => a - b);
-        return vals[Math.floor(vals.length / 2)];
-      };
-      const leadingEdgeOff = getConcordantEdgeOffset(false);
-      const trailingEdgeOff = getConcordantEdgeOffset(true);
-
-      const getUnanchoredStartSec = (li) => {
-        const rl = rawLines[li];
-        const firstAi = anchoredIndices[0];
-        const lastAi = anchoredIndices[anchoredIndices.length - 1];
-
-        // Antes del primer ancla: extrapolación plana robusta con mediana concordante de borde (o tempo lineal verificado)
-        if (li < firstAi) {
-          if (!hasPiecewiseBreak && finalSlope !== 1.0) {
-            const firstResid = lineAnchors[firstAi].startSec - priorTime(rawLines[firstAi].rawStart);
-            return Math.max(0, priorTime(rl.rawStart) + firstResid);
-          }
-          return Math.max(0, rl.rawStart + leadingEdgeOff);
-        }
-        // Después del último ancla: extrapolación plana robusta con mediana concordante de borde
-        if (li > lastAi) {
-          if (!hasPiecewiseBreak && finalSlope !== 1.0) {
-            const lastResid = lineAnchors[lastAi].startSec - priorTime(rawLines[lastAi].rawStart);
-            return Math.max(0, priorTime(rl.rawStart) + lastResid);
-          }
-          return Math.max(0, rl.rawStart + trailingEdgeOff);
-        }
-
-        let prevIdx = firstAi;
-        let nextIdx = lastAi;
-        for (let k = 0; k < anchoredIndices.length; k++) {
-          const ai = anchoredIndices[k];
-          if (ai < li) prevIdx = ai;
-          else if (ai > li) {
-            nextIdx = ai;
-            break;
-          }
-        }
-        const offPrev = lineAnchors[prevIdx].offsetSec;
-        const offNext = lineAnchors[nextIdx].offsetSec;
-        const jump = Math.abs(offNext - offPrev);
-
-        if (jump > 2.4) {
-          const splitK = getIntervalSplitIdx(prevIdx, nextIdx, offNext - offPrev);
-          if (splitK >= 0) {
-            return Math.max(0, rl.rawStart + (li <= splitK ? offPrev : offNext));
-          }
-        }
-        const rPrev = rawLines[prevIdx].rawStart;
-        const rNext = rawLines[nextIdx].rawStart;
-        const t = (rl.rawStart - rPrev) / Math.max(0.05, rNext - rPrev);
-        const interpOff = offPrev + t * (offNext - offPrev);
-        return Math.max(0, rl.rawStart + interpOff);
-      };
-
-      // 11) Construir líneas finales monotónicas con sílabas 10 ms sincronizadas palabra a palabra
-      const draftLines = new Array(rawLines.length);
-      for (let li = 0; li < rawLines.length; li++) {
-        const rl = rawLines[li];
-        const anchor = lineAnchors[li];
-        if (anchor) {
-          draftLines[li] = {
-            startSec: anchor.startSec,
-            endSec: anchor.endSec,
-            anchor
-          };
-        } else {
-          const s = getUnanchoredStartSec(li);
-          const dur = Math.max(0.55, (rl.rawEnd - rl.rawStart) * finalSlope);
-          draftLines[li] = {
-            startSec: s,
-            endSec: Math.min(actualDurSec > 10 ? actualDurSec : 9999, s + dur),
-            anchor: null
-          };
-        }
-      }
-
-      // 11.5) Micro-ajuste acotado (±0.42s) a ataque vocal MPM 100 Hz (silencio -> voz tonal confirmada):
-      // exige confirmación F0 real (midiFrames >= 46 + rawClarityFrames >= 0.52) para no desplazarse jamás hacia
-      // swells de cuerdas o guitarras, ajustando el inicio de versos tras pausa al ataque vocal real.
-      if (vocalProfile && vocalProfile.vocEnergyDb && vocalProfile.midiFrames && vocalProfile.rawClarityFrames && vocalProfile.vocEnergyDb.length >= 40) {
-        const fHz = vocalProfile.frameHz || 100;
-        const nF = vocalProfile.vocEnergyDb.length;
-        const thVoc = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
-        const vDb = vocalProfile.vocEnergyDb;
-        const vFlux = vocalProfile.vowelFlux;
-        const vMidi = vocalProfile.midiFrames;
-        const vClar = vocalProfile.rawClarityFrames;
-
-        for (let li = 0; li < draftLines.length; li++) {
-          const dl = draftLines[li];
-          const rl = rawLines[li];
-          const hasDirectFirstWord = Boolean(dl.anchor && dl.anchor.hits && dl.anchor.hits.length > 0 && dl.anchor.hits[0].wi === 0);
-          if (hasDirectFirstWord) continue;
-
-          const rawGapBefore = li === 0 ? 9.9 : (rl.rawStart - rawLines[li - 1].rawEnd);
-          if (rawGapBefore < 0.45) continue;
-
-          const prevBound = li > 0 ? (draftLines[li - 1].endSec + 0.05) : 0;
-          const nextBound = (li + 1 < draftLines.length) ? (draftLines[li + 1].startSec - 0.35) : (actualDurSec > 10 ? actualDurSec - 0.35 : 9999);
-          const maxShiftFwd = dl.anchor ? Math.min(0.32, Math.max(0, dl.anchor.hits[0].startSec - dl.startSec - 0.08)) : 0.42;
-          const searchLo = Math.max(prevBound, dl.startSec - 0.42);
-          const searchHi = Math.min(nextBound, dl.startSec + maxShiftFwd);
-          if (searchHi <= searchLo + 0.05) continue;
-
-          const fLo = Math.max(24, Math.floor(searchLo * fHz));
-          const fHi = Math.min(nF - 20, Math.ceil(searchHi * fHz));
-          if (fHi <= fLo) continue;
-
-          let bestF = -1;
-          let bestScore = 8.0;
-          for (let f = fLo; f <= fHi; f++) {
-            if (vDb[f] < thVoc - 1.5 || vMidi[f] < 46 || vClar[f] < 0.50) continue;
-            let preSum = 0;
-            let preVoiced = 0;
-            for (let k = f - 20; k < f - 3; k++) {
-              preSum += vDb[k];
-              if (vMidi[k] >= 46 && vClar[k] >= 0.52) preVoiced++;
-            }
-            if (preVoiced > 4) continue;
-            const preMean = preSum / 17;
-            let postSum = 0;
-            let postVoiced = 0;
-            for (let k = f; k < f + 18; k++) {
-              postSum += vDb[k];
-              if (vMidi[k] >= 46 && vClar[k] >= 0.52) postVoiced++;
-            }
-            if (postVoiced < 8) continue;
-            const postMean = postSum / 18;
-            const contrast = postMean - preMean;
-            if (postMean < thVoc - 0.5 || contrast < 4.5) continue;
-            const shiftSec = (f / fHz) - dl.startSec;
-            const flux = vFlux ? vFlux[f] : 0;
-            const score = contrast * 1.35 + flux * 1.15 - Math.abs(shiftSec) * 6.0;
-            if (score > bestScore) {
-              bestScore = score;
-              bestF = f;
-            }
-          }
-          if (bestF !== -1) {
-            const snappedStart = +(bestF / fHz).toFixed(3);
-            const deltaS = snappedStart - dl.startSec;
-            dl.startSec = snappedStart;
-            if (!dl.anchor) {
-              dl.endSec = Math.max(dl.startSec + 0.45, Math.min(nextBound + 0.30, dl.endSec + deltaS));
-            }
-          }
-        }
-      }
-
-      // Garantizar monotonicidad estricta entre líneas sin solapamiento
-      for (let li = 1; li < draftLines.length; li++) {
-        const minStart = draftLines[li - 1].startSec + 0.25;
-        if (draftLines[li].startSec < minStart) {
-          draftLines[li].startSec = minStart;
-        }
-        if (draftLines[li - 1].endSec > draftLines[li].startSec - 0.03) {
-          draftLines[li - 1].endSec = Math.max(draftLines[li - 1].startSec + 0.22, draftLines[li].startSec - 0.03);
-        }
-        if (draftLines[li].endSec <= draftLines[li].startSec + 0.22) {
-          draftLines[li].endSec = draftLines[li].startSec + 0.45;
-        }
-      }
-
-      const finalLines = [];
-      const unanchoredIndicesToDsp = [];
-      const unanchoredDraftObjs = [];
-
-      for (let li = 0; li < rawLines.length; li++) {
-        const rl = rawLines[li];
-        const dl = draftLines[li];
-        const span = lineWordSpans[li];
-
-        const hasFullStftNow = Boolean(vocalProfile && vocalProfile.hasStftViterbiMelody && vocalProfile.vocalFormantFlux);
-        const isSegmentAnchored = Boolean(
-          dl.anchor &&
-          Array.isArray(dl.anchor.hits) &&
-          dl.anchor.hits.length > 0 &&
-          dl.anchor.hits.every(h => h.fromSegmentMode)
-        );
-
-        if (dl.anchor && span.count > 0 && !isSegmentAnchored) {
-          const hitMap = new Map();
-          for (const h of dl.anchor.hits) hitMap.set(h.wi, h);
-
-          const wordTimes = new Array(span.count);
-          for (let wi = 0; wi < span.count; wi++) {
-            const h = hitMap.get(wi);
-            if (h) {
-              wordTimes[wi] = { s: Math.max(dl.startSec, h.startSec), e: Math.min(dl.endSec, h.endSec), anchored: true };
-            }
-          }
-
-          let wi = 0;
-          while (wi < span.count) {
-            if (wordTimes[wi]) {
-              wi++;
-              continue;
-            }
-            const segStartWi = wi;
-            while (wi < span.count && !wordTimes[wi]) wi++;
-            const segEndWi = wi - 1;
-            const tLo = segStartWi > 0 && wordTimes[segStartWi - 1]
-              ? Math.max(dl.startSec, wordTimes[segStartWi - 1].e + 0.015)
-              : dl.startSec;
-            const tHi = (segEndWi + 1 < span.count && wordTimes[segEndWi + 1])
-              ? Math.max(tLo + 0.12, wordTimes[segEndWi + 1].s - 0.015)
-              : Math.max(tLo + 0.16, dl.endSec);
-
-            let segChars = 0;
-            for (let k = segStartWi; k <= segEndWi; k++) segChars += Math.max(1, R[span.startIdx + k].rawText.length);
-            let cursor = tLo;
-            for (let k = segStartWi; k <= segEndWi; k++) {
-              const frac = Math.max(1, R[span.startIdx + k].rawText.length) / Math.max(1, segChars);
-              const dSec = Math.max(0.08, (tHi - tLo) * frac);
-              const ws = cursor;
-              const we = (k === segEndWi) ? Math.max(ws + 0.08, tHi) : Math.max(ws + 0.08, ws + dSec - 0.01);
-              wordTimes[k] = { s: ws, e: we, anchored: false };
-              cursor += dSec;
-            }
-          }
-
-          const nextLineStartBound = (li + 1 < draftLines.length)
-            ? Math.max(dl.endSec, draftLines[li + 1].startSec - 0.05)
-            : Math.min(actualDurSec > 10 ? actualDurSec : 9999, dl.endSec + 5.5);
-          const syls = [];
-          let prevEnd = dl.startSec;
-          for (let k = 0; k < span.count; k++) {
-            const wt = wordTimes[k];
-            const ws = Math.max(prevEnd, wt.s);
-            let we = Math.max(ws + 0.09, wt.e);
-            if (k === span.count - 1 && vocalProfile && vocalProfile.vocEnergyDb) {
-              // Recortar sangrado de pausa de Whisper en la última palabra (p. ej. "nada." estirado sobre 2.5s de silencio)
-              // y extender si realmente hay una nota final sostenida
-              const estWordSyls = Math.max(1, Math.round(R[span.startIdx + k].rawText.length / 2.5));
-              if ((we - ws) >= 1.15) {
-                we = this._findPhraseVocalEndSec(
-                  vocalProfile,
-                  ws,
-                  Math.min(nextLineStartBound, we),
-                  Math.min(nextLineStartBound, ws + 6.5),
-                  Math.max(0.95, we - ws),
-                  estWordSyls
-                );
-              } else if ((nextLineStartBound - we) >= 0.22) {
-                we = this._extendVoicedTailSec(
-                  vocalProfile,
-                  ws,
-                  we,
-                  Math.min(nextLineStartBound, ws + 6.5),
-                  Math.max(0.85, we - ws)
-                );
-              }
-            }
-            prevEnd = we;
-            const wSyls = this._splitWordAndAlignSyllables100Hz(R[span.startIdx + k].rawText, ws, we, vocalProfile);
-            for (const sObj of wSyls) syls.push(sObj);
-          }
-
-          const lineStartFinal = syls.length > 0 ? syls[0].startSec : +dl.startSec.toFixed(3);
-          const lineEndFinal = syls.length > 0 ? syls[syls.length - 1].endSec : +dl.endSec.toFixed(3);
-          finalLines.push({
-            ...rl.origRef,
-            _rawLrcTimeSec: rl.rawStart,
-            _rawLrcEndTimeSec: rl.rawEnd,
-            _origTimeSec: lineStartFinal,
-            _whisperRefined: true,
-            _isWhisperAligned: true,
-            _fromSegmentWhisper: false,
-            _hasFullStftSyllables: hasFullStftNow,
-            _hasAcousticGeneratedWords: false,
-            timeSec: lineStartFinal,
-            endTimeSec: lineEndFinal,
-            text: rl.text,
-            words: syls.map(s => ({ timeSec: s.startSec, endSec: s.endSec, text: s.displayText })),
-            singstarSyllables: syls
-          });
-        } else {
-          const hardNextSec = (li + 1 < draftLines.length) ? draftLines[li + 1].startSec : undefined;
-          const placeholderObj = {
-            ...rl.origRef,
-            _rawLrcTimeSec: rl.rawStart,
-            _rawLrcEndTimeSec: rl.rawEnd,
-            _origTimeSec: +dl.startSec.toFixed(3),
-            _whisperRefined: true,
-            _isWhisperAligned: true,
-            _fromSegmentWhisper: isSegmentAnchored && !hasFullStftNow,
-            _hardNextLineStartSec: Number.isFinite(hardNextSec) ? +hardNextSec.toFixed(3) : undefined,
-            timeSec: +dl.startSec.toFixed(3),
-            endTimeSec: +dl.endSec.toFixed(3),
-            text: rl.text
-          };
-          unanchoredIndicesToDsp.push(finalLines.length);
-          unanchoredDraftObjs.push(placeholderObj);
-          finalLines.push(placeholderObj);
-        }
-      }
-
-      if (unanchoredDraftObjs.length > 0) {
-        const hasFullStftNow = Boolean(vocalProfile && vocalProfile.hasStftViterbiMelody && vocalProfile.vocalFormantFlux);
-        const dspAlignedSubset = this._alignSyllablesWithVocalProfile(key, unanchoredDraftObjs, vocalProfile, actualDurSec);
-        for (let u = 0; u < unanchoredIndicesToDsp.length; u++) {
-          const targetIdx = unanchoredIndicesToDsp[u];
-          const alignedObj = dspAlignedSubset[u];
-          if (alignedObj) {
-            finalLines[targetIdx] = {
-              ...finalLines[targetIdx],
-              ...alignedObj,
-              _rawLrcTimeSec: finalLines[targetIdx]._rawLrcTimeSec,
-              _rawLrcEndTimeSec: finalLines[targetIdx]._rawLrcEndTimeSec,
-              _whisperRefined: true,
-              _isWhisperAligned: true,
-              _fromSegmentWhisper: Boolean(finalLines[targetIdx]._fromSegmentWhisper && !hasFullStftNow),
-              _hasFullStftSyllables: hasFullStftNow
-            };
-          }
-        }
-      }
-
-      const sortedAnchorOffs = anchoredIndices.map(ai => lineAnchors[ai].offsetSec).sort((a, b) => a - b);
-      const p10Off = sortedAnchorOffs[Math.floor((sortedAnchorOffs.length - 1) * 0.1)] || 0;
-      const p90Off = sortedAnchorOffs[Math.ceil((sortedAnchorOffs.length - 1) * 0.9)] || 0;
-      const spreadSec = +Math.max(bucketSpreadSec, p90Off - p10Off).toFixed(2);
-      let maxLinearResidSec = 0;
-      for (const p of selectedChain) {
-        const err = Math.abs(p.wSec - (finalSlope * p.rSec + finalIntercept));
-        if (err > maxLinearResidSec) maxLinearResidSec = err;
-      }
-      const isPiecewise = Boolean(
-        hasPiecewiseBreak ||
-        (bucketCount >= 2 && bucketSpreadSec >= 0.90) ||
-        (bucketCount >= 3 && spreadSec >= 1.65)
-      );
-      const representativeShift = +(sortedAnchorOffs[Math.floor(sortedAnchorOffs.length / 2)] || 0).toFixed(2);
-      const bucketSpanSec = selectedChain.length >= 2
-        ? +(selectedChain[selectedChain.length - 1].wSec - selectedChain[0].wSec).toFixed(2)
-        : 0;
-
-      return {
-        lines: finalLines,
-        shiftSec: representativeShift,
-        slope: +finalSlope.toFixed(4),
-        anchoredLines: anchoredLineCount,
-        matchedWords: matchedWordByRIdx.size,
-        matchedContentWords,
-        hasGlobalLock: true,
-        isPiecewise,
-        spreadSec,
-        bucketSpreadSec: +bucketSpreadSec.toFixed(2),
-        maxLinearResidSec: +maxLinearResidSec.toFixed(2),
-        bucketCount,
-        bucketSpanSec
-      };
-    }
-
-    /**
-     * Wrapper de compatibilidad: delega al alineador forzado en 2 etapas sobre el audio real.
-     */
-    _refineReferenceLinesWithWhisperWords(key, refLines, whisperWords, vocalProfile, actualDurSec = 195) {
-      if (!Array.isArray(refLines) || refLines.length === 0) return [];
-      const aligned = this._alignReferenceLyricsToWhisperRealAudio(key, refLines, whisperWords, vocalProfile, actualDurSec);
-      if (aligned && aligned.hasGlobalLock && Array.isArray(aligned.lines) && aligned.lines.length >= 2) {
-        return aligned.lines;
-      }
-      return this._alignSyllablesWithVocalProfile(key, refLines, vocalProfile, actualDurSec);
-    }
-
-    /**
-     * Cuando una canción NO tenía letra externa (solo islas vocales), combina los versos ya transcritos
-     * por Whisper con las islas vocales restantes aún por transcribir para que el pentagrama nunca quede vacío.
-     */
-    _mergeTranscribedLinesWithVocalIslands(key, whisperLines, vocalProfile, actualDurSec = 195) {
-      if (!Array.isArray(whisperLines) || whisperLines.length === 0) return [];
-      const islands = this._buildAcousticVocalIslandsLines(vocalProfile, actualDurSec);
-      const remainingIslands = islands.filter((isl) => {
-        const s = Number(isl.timeSec) || 0;
-        const e = Number(isl.endTimeSec) || (s + 1);
-        return !whisperLines.some((wl) => {
-          const ws = (Number(wl.timeSec) || 0) - 0.65;
-          const we = (Number(wl.endTimeSec || wl.timeSec) || 0) + 0.65;
-          return s <= we && e >= ws;
-        });
-      });
-      if (remainingIslands.length === 0) return whisperLines;
-      const alignedRemaining = this._alignSyllablesWithVocalProfile(key, remainingIslands, vocalProfile, actualDurSec);
-      return [...whisperLines, ...alignedRemaining].sort((a, b) => (Number(a.timeSec) || 0) - (Number(b.timeSec) || 0));
-    }
-
-    /**
-     * Alineación forzada de letra plana (sin timestamps) contra las palabras con timestamps reales
-     * detectadas por Whisper + las islas vocales DSP 100 Hz mediante programación dinámica LCS monotónica.
-     * Conserva el texto oficial exacto de la canción mientras ancla cada verso y cada sílaba al audio real.
-     */
-    _alignPlainLyricsWithWhisperAndIslands(key, plainLines, whisperWords, vocalProfile, actualDurSec = 195) {
-      if (!Array.isArray(plainLines) || plainLines.length === 0) return [];
-      const cleanPlain = plainLines
-        .map((l) => ({
-          ...l,
-          text: repairSpanishBrokenAccents(String(l?.text || '').trim())
-        }))
-        .filter((l) => l.text.length >= 1 && !/^[\(\[♪♫]/.test(l.text));
-      if (cleanPlain.length === 0) return [];
-
-      const norm = (s) => String(s || '')
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-z0-9ñ]/g, '');
-
-      const wordSim = (a, b) => {
-        if (!a || !b) return 0;
-        if (a === b) return a.length >= 4 ? 1.0 : (a.length >= 2 ? 0.72 : 0.35);
-        if (a.length >= 4 && b.length >= 4 && (a.startsWith(b.slice(0, 4)) || b.startsWith(a.slice(0, 4)))) {
-          return 0.80;
-        }
-        if (a.length >= 3 && b.length >= 3 && Math.abs(a.length - b.length) <= 2) {
-          let shared = 0;
-          for (let i = 0; i < a.length - 1; i++) {
-            if (b.includes(a.slice(i, i + 2))) shared++;
-          }
-          const sim = (2 * shared) / Math.max(2, (a.length - 1) + (b.length - 1));
-          if (sim >= 0.68) return sim * 0.9;
-        }
-        return 0;
-      };
-
-      // Calcular peso silábico por línea
-      const lineWeights = cleanPlain.map((l) => {
-        const ws = l.text.split(/\s+/).filter(Boolean);
-        return Math.max(2, ws.reduce((acc, w) => acc + Math.max(1, Math.round(w.length / 2.6)), 0));
-      });
-
-      // Preparar flujo de palabras planas (acotado a 580 palabras para mantener DP < 5ms)
-      const pWords = [];
-      for (let li = 0; li < cleanPlain.length && pWords.length < 580; li++) {
-        const rawWs = cleanPlain[li].text.split(/\s+/).filter(Boolean);
-        const totalChars = Math.max(1, rawWs.reduce((a, w) => a + w.length, 0));
-        let cumChars = 0;
-        for (let wi = 0; wi < rawWs.length && pWords.length < 580; wi++) {
-          const nw = norm(rawWs[wi]);
-          if (nw.length >= 2) {
-            pWords.push({
-              norm: nw,
-              lineIdx: li,
-              fracInLine: cumChars / totalChars,
-              endFracInLine: (cumChars + rawWs[wi].length) / totalChars
-            });
-          }
-          cumChars += rawWs[wi].length;
-        }
-      }
-
-      const wWords = Array.isArray(whisperWords)
-        ? whisperWords
-            .map((w) => ({
-              norm: norm(w?.text),
-              startSec: Number(w?.startSec) || 0,
-              endSec: Number(w?.endSec) || ((Number(w?.startSec) || 0) + 0.35)
-            }))
-            .filter((w) => w.norm.length >= 2)
-            .sort((a, b) => a.startSec - b.startSec)
-            .slice(0, 580)
-        : [];
-
-      const lineAnchors = new Map();
-
-      if (pWords.length >= 4 && wWords.length >= 4) {
-        const P = pWords.length;
-        const W = wWords.length;
-        const cols = W + 1;
-        const dp = new Float32Array((P + 1) * cols);
-        const dir = new Uint8Array((P + 1) * cols); // 0 = skipP, 1 = skipW, 2 = match
-
-        for (let i = 1; i <= P; i++) {
-          const pNorm = pWords[i - 1].norm;
-          const rowOff = i * cols;
-          const prevRowOff = (i - 1) * cols;
-          for (let j = 1; j <= W; j++) {
-            let best = dp[prevRowOff + j];
-            let d = 0;
-            const left = dp[rowOff + j - 1];
-            if (left > best) {
-              best = left;
-              d = 1;
-            }
-            const sim = wordSim(pNorm, wWords[j - 1].norm);
-            if (sim >= 0.68) {
-              const diag = dp[prevRowOff + j - 1] + sim;
-              if (diag > best) {
-                best = diag;
-                d = 2;
-              }
-            }
-            dp[rowOff + j] = best;
-            dir[rowOff + j] = d;
-          }
-        }
-
-        const matchedPairs = [];
-        let ci = P;
-        let cj = W;
-        while (ci > 0 && cj > 0) {
-          const d = dir[ci * cols + cj];
-          if (d === 2) {
-            matchedPairs.push({ pw: pWords[ci - 1], ww: wWords[cj - 1] });
-            ci--;
-            cj--;
-          } else if (d === 1) {
-            cj--;
-          } else {
-            ci--;
-          }
-        }
-        matchedPairs.reverse();
-
-        // Agrupar pares anclados por línea
-        const perLine = new Map();
-        for (const mp of matchedPairs) {
-          if (!perLine.has(mp.pw.lineIdx)) perLine.set(mp.pw.lineIdx, []);
-          perLine.get(mp.pw.lineIdx).push(mp);
-        }
-
-        let lastAnchorEnd = 0;
-        for (let li = 0; li < cleanPlain.length; li++) {
-          const list = perLine.get(li);
-          if (!list || list.length === 0) continue;
-          const first = list[0];
-          const last = list[list.length - 1];
-          const estLineDur = Math.max(1.1, Math.min(4.8, lineWeights[li] * 0.25));
-          let startSec = Math.max(0, first.ww.startSec - first.pw.fracInLine * estLineDur);
-          let endSec = last.ww.endSec + Math.max(0, 1 - last.pw.endFracInLine) * estLineDur;
-          if (list.length >= 2 && (last.pw.endFracInLine - first.pw.fracInLine) >= 0.28) {
-            const spanRate = (last.ww.endSec - first.ww.startSec) / Math.max(0.28, last.pw.endFracInLine - first.pw.fracInLine);
-            const boundedDur = Math.max(0.8, Math.min(5.5, spanRate));
-            startSec = Math.max(0, first.ww.startSec - first.pw.fracInLine * boundedDur);
-            endSec = startSec + boundedDur;
-          }
-          if (startSec < lastAnchorEnd - 0.15) {
-            // Saltar ancla contradictoria para mantener estricta monotonía
-            continue;
-          }
-          startSec = Math.max(lastAnchorEnd, startSec);
-          endSec = Math.max(startSec + 0.65, Math.min(actualDurSec - 0.2, endSec));
-          lineAnchors.set(li, { startSec, endSec });
-          lastAnchorEnd = endSec + 0.04;
-        }
-      }
-
-      const islands = (vocalProfile && Array.isArray(vocalProfile.vocalIslands) && vocalProfile.vocalIslands.length > 0)
-        ? vocalProfile.vocalIslands
-        : [];
-      const firstVocalSec = islands.length > 0
-        ? Math.max(0, islands[0].startSec)
-        : (Number.isFinite(vocalProfile?.firstVocalSec) ? Math.max(0, vocalProfile.firstVocalSec) : Math.min(8, actualDurSec * 0.06));
-      const lastVocalEndSec = islands.length > 0
-        ? Math.min(actualDurSec - 0.3, islands[islands.length - 1].endSec)
-        : Math.max(firstVocalSec + 10, actualDurSec - 4);
-
-      const anchoredLines = new Array(cleanPlain.length);
-
-      if (lineAnchors.size >= 2) {
-        const anchorIndices = Array.from(lineAnchors.keys()).sort((a, b) => a - b);
-
-        const fillRange = (startIdx, endIdx, rangeStartSec, rangeEndSec) => {
-          const count = endIdx - startIdx;
-          if (count <= 0) return;
-          let sumW = 0;
-          for (let i = startIdx; i < endIdx; i++) sumW += lineWeights[i];
-          const safeEnd = Math.max(rangeStartSec + count * 0.24, rangeEndSec);
-          const avail = safeEnd - rangeStartSec;
-          const minStep = Math.min(0.55, avail / count);
-          const extra = Math.max(0, avail - count * minStep);
-          let cur = rangeStartSec;
-          for (let i = startIdx; i < endIdx; i++) {
-            const dur = minStep + extra * (lineWeights[i] / Math.max(1, sumW));
-            const s = cur;
-            const e = Math.min(actualDurSec - 0.15, cur + Math.min(dur * 0.92, 4.6));
-            anchoredLines[i] = {
-              ...cleanPlain[i],
-              _origTimeSec: +s.toFixed(2),
-              timeSec: +s.toFixed(2),
-              endTimeSec: +Math.max(s + Math.min(0.50, Math.max(0.18, dur * 0.85)), e).toFixed(2),
-              _isUnalignedPlainLyrics: false,
-              _whisperAlignedPlain: true
-            };
-            cur += dur;
-          }
-        };
-
-        // Antes del primer ancla
-        const firstAi = anchorIndices[0];
-        if (firstAi > 0) {
-          const firstAnchorStart = lineAnchors.get(firstAi).startSec;
-          const leadStart = Math.max(0, Math.min(firstAnchorStart - firstAi * 2.8, firstVocalSec, firstAnchorStart - firstAi * 0.35));
-          fillRange(0, firstAi, leadStart, Math.max(leadStart + firstAi * 0.24, firstAnchorStart - 0.06));
-        }
-
-        // Anclas y huecos intermedios
-        for (let aiPos = 0; aiPos < anchorIndices.length; aiPos++) {
-          const idx = anchorIndices[aiPos];
-          const anc = lineAnchors.get(idx);
-          anchoredLines[idx] = {
-            ...cleanPlain[idx],
-            _origTimeSec: +anc.startSec.toFixed(2),
-            timeSec: +anc.startSec.toFixed(2),
-            endTimeSec: +anc.endSec.toFixed(2),
-            _isUnalignedPlainLyrics: false,
-            _whisperAlignedPlain: true
-          };
-          if (aiPos + 1 < anchorIndices.length) {
-            const nextIdx = anchorIndices[aiPos + 1];
-            const gapCount = nextIdx - idx - 1;
-            if (gapCount > 0) {
-              const nextAnc = lineAnchors.get(nextIdx);
-              const gapEnd = Math.max(anc.startSec + 0.28 + gapCount * 0.24, nextAnc.startSec - 0.05);
-              const gapStart = Math.min(anc.endSec + 0.04, Math.max(anc.startSec + 0.24, gapEnd - gapCount * 0.28));
-              if (anchoredLines[idx].endTimeSec > gapStart - 0.02) {
-                anchoredLines[idx].endTimeSec = +Math.max(anc.startSec + 0.20, gapStart - 0.02).toFixed(2);
-              }
-              fillRange(idx + 1, nextIdx, gapStart, gapEnd);
-            }
-          }
-        }
-
-        // Después del último ancla
-        const lastAi = anchorIndices[anchorIndices.length - 1];
-        if (lastAi + 1 < cleanPlain.length) {
-          const lastAnchorEnd = lineAnchors.get(lastAi).endSec;
-          const tailEnd = Math.max(lastAnchorEnd + (cleanPlain.length - 1 - lastAi) * 1.4, lastVocalEndSec);
-          fillRange(lastAi + 1, cleanPlain.length, lastAnchorEnd + 0.08, Math.min(actualDurSec - 0.2, tailEnd));
-        }
-      } else if (islands.length >= 1) {
-        // Sin suficientes anclas de Whisper todavía: proyectar proporcionalmente SOLO sobre islas vocales reales
-        // (respetando 100% los intros, puentes instrumentales y outros silenciosos)
-        const totalIslandSec = islands.reduce((acc, isl) => acc + Math.max(0.25, isl.endSec - isl.startSec), 0) || 1;
-        const mapActiveTimeToSongSec = (activeT) => {
-          let rem = Math.max(0, Math.min(totalIslandSec, activeT));
-          for (const isl of islands) {
-            const dur = Math.max(0.25, isl.endSec - isl.startSec);
-            if (rem <= dur) return isl.startSec + rem;
-            rem -= dur;
-          }
-          return islands[islands.length - 1].endSec;
-        };
-        const totalW = lineWeights.reduce((a, b) => a + b, 0) || cleanPlain.length;
-        let cumW = 0;
-        for (let i = 0; i < cleanPlain.length; i++) {
-          const aStart = (cumW / totalW) * totalIslandSec;
-          cumW += lineWeights[i];
-          const aEnd = (cumW / totalW) * totalIslandSec;
-          const sSec = mapActiveTimeToSongSec(aStart);
-          const eSec = Math.max(sSec + 0.55, Math.min(actualDurSec - 0.2, mapActiveTimeToSongSec(aEnd) - 0.04));
-          anchoredLines[i] = {
-            ...cleanPlain[i],
-            _origTimeSec: +sSec.toFixed(2),
-            timeSec: +sSec.toFixed(2),
-            endTimeSec: +eSec.toFixed(2),
-            _isUnalignedPlainLyrics: false,
-            _islandAlignedPlain: true
-          };
-        }
-      } else {
-        const span = Math.max(10, lastVocalEndSec - firstVocalSec);
-        const totalW = lineWeights.reduce((a, b) => a + b, 0) || cleanPlain.length;
-        let cumW = 0;
-        for (let i = 0; i < cleanPlain.length; i++) {
-          const sSec = firstVocalSec + (cumW / totalW) * span;
-          cumW += lineWeights[i];
-          const eSec = Math.max(sSec + 0.55, firstVocalSec + (cumW / totalW) * span - 0.06);
-          anchoredLines[i] = {
-            ...cleanPlain[i],
-            _origTimeSec: +sSec.toFixed(2),
-            timeSec: +sSec.toFixed(2),
-            endTimeSec: +Math.min(actualDurSec - 0.2, eSec).toFixed(2),
-            _isUnalignedPlainLyrics: false
-          };
-        }
-      }
-
-      const validAnchored = anchoredLines.filter(Boolean);
-      for (let i = 1; i < validAnchored.length; i++) {
-        const prev = validAnchored[i - 1];
-        const cur = validAnchored[i];
-        if (cur.timeSec < prev.timeSec + 0.22) {
-          cur.timeSec = +(prev.timeSec + 0.22).toFixed(2);
-          cur._origTimeSec = cur.timeSec;
-        }
-        if (prev.endTimeSec > cur.timeSec - 0.03) {
-          prev.endTimeSec = +Math.max(prev.timeSec + 0.16, cur.timeSec - 0.03).toFixed(2);
-        }
-        if (cur.endTimeSec < cur.timeSec + 0.22) {
-          cur.endTimeSec = +Math.min(actualDurSec - 0.12, cur.timeSec + 0.42).toFixed(2);
-        }
-      }
-      const alignedOut = this._alignSyllablesWithVocalProfile(key, validAnchored, vocalProfile, actualDurSec);
-      for (let i = 1; i < alignedOut.length; i++) {
-        const prev = alignedOut[i - 1];
-        const cur = alignedOut[i];
-        if (cur.timeSec < prev.timeSec + 0.06) {
-          const shift = +(prev.timeSec + 0.06 - cur.timeSec).toFixed(3);
-          cur.timeSec = +(cur.timeSec + shift).toFixed(3);
-          cur._origTimeSec = cur.timeSec;
-          cur.endTimeSec = +Math.max(cur.timeSec + 0.20, (cur.endTimeSec || cur.timeSec) + shift).toFixed(3);
-          if (Array.isArray(cur.singstarSyllables)) {
-            for (const syl of cur.singstarSyllables) {
-              syl.startSec = +(syl.startSec + shift).toFixed(3);
-              syl.endSec = +(syl.endSec + shift).toFixed(3);
-            }
-          }
-          if (Array.isArray(cur.words)) {
-            for (const w of cur.words) {
-              w.timeSec = +(w.timeSec + shift).toFixed(3);
-              if (Number.isFinite(w.endSec)) w.endSec = +(w.endSec + shift).toFixed(3);
-            }
-          }
-        }
-        if (prev.endTimeSec > cur.timeSec - 0.02) {
-          prev.endTimeSec = +Math.max(prev.timeSec + 0.14, cur.timeSec - 0.02).toFixed(3);
-        }
-      }
-      return alignedOut;
-    }
-
-    /**
-     * Convierte la lista de palabras con timestamps acústicos exactos de Whisper
-     * en líneas y sílabas milimétricas ancladas a la envolvente vocal de 100 Hz (10 ms).
-     */
-    _buildLinesFromWhisperWordsAndDsp(whisperWords, vocalProfile, actualDurSec = 195, refLines = []) {
-      if (!Array.isArray(whisperWords) || whisperWords.length === 0) return [];
-
-      const refinedWords = this._refineWhisperWordsWithReferenceLexicon(whisperWords, refLines);
-      const fHz = vocalProfile?.frameHz || 100;
-      const thVoc = Number.isFinite(vocalProfile?.thVoc) ? vocalProfile.thVoc : -32;
-
-      // Ajustar cada palabra al ataque y caída vocal exacta en el perfil de 100 Hz (±120ms)
-      const snappedWords = [];
-      let prevEnd = 0;
-      for (let i = 0; i < refinedWords.length; i++) {
-        const w = refinedWords[i];
-        const txt = repairSpanishBrokenAccents(String(w.text || '').trim());
-        if (!txt) continue;
-        let sSec = Math.max(prevEnd, Number(w.startSec) || 0);
-        let eSec = Math.max(sSec + 0.16, Number(w.endSec) || (sSec + 0.36));
-
-        if (vocalProfile && vocalProfile.vocEnergyDb) {
-          const search0 = Math.max(Math.ceil(prevEnd * fHz), Math.floor((sSec - 0.12) * fHz));
-          const search1 = Math.min(vocalProfile.vocEnergyDb.length - 1, Math.ceil((sSec + 0.14) * fHz));
-          let bestOnsetF = Math.round(sSec * fHz);
-          let bestFlux = -1e9;
-          for (let f = Math.max(0, search0); f <= search1; f++) {
-            if (vocalProfile.vocEnergyDb[f] >= thVoc - 2.0) {
-              const sc = vocalProfile.vowelFlux[f] * 1.5 - Math.abs(f - sSec * fHz) * 0.08;
-              if (sc > bestFlux) {
-                bestFlux = sc;
-                bestOnsetF = f;
-              }
-            }
-          }
-          sSec = Math.max(prevEnd, bestOnsetF / fHz);
-          eSec = Math.max(sSec + 0.15, eSec);
-        }
-
-        snappedWords.push({
-          text: txt,
-          startSec: +sSec.toFixed(3),
-          endSec: +Math.min(actualDurSec, eSec).toFixed(3)
-        });
-        prevEnd = sSec + 0.06;
-      }
-
-      if (snappedWords.length === 0) return [];
-
-      // Agrupar palabras en versos naturales (respetando pausas, signos de puntuación y sin dejar palabras sueltas)
-      const lines = [];
-      let curGroup = [];
-      for (let i = 0; i < snappedWords.length; i++) {
-        const w = snappedWords[i];
-        if (curGroup.length === 0) {
-          curGroup.push(w);
-          continue;
-        }
-        const prevW = curGroup[curGroup.length - 1];
-        const gap = w.startSec - prevW.endSec;
-        const groupDur = w.endSec - curGroup[0].startSec;
-        const prevEndedSentence = /[.?!;…]$/.test(String(prevW.text || '').trim());
-        const prevEndedClause = /[,:]$/.test(String(prevW.text || '').trim());
-        const curEndsSentence = /[.?!;…]$/.test(String(w.text || '').trim());
-        const shouldBreak =
-          gap >= 0.52 ||
-          (prevEndedSentence && curGroup.length >= 2) ||
-          (prevEndedClause && curGroup.length >= 5) ||
-          (curGroup.length >= 9) ||
-          (groupDur >= 4.4 && !curEndsSentence) ||
-          (curGroup.length >= 7 && !curEndsSentence && groupDur >= 3.0);
-        if (shouldBreak) {
-          lines.push(curGroup);
-          curGroup = [w];
-        } else {
-          curGroup.push(w);
-        }
-      }
-      if (curGroup.length > 0) lines.push(curGroup);
-
-      return lines.map((wordGroup, li) => {
-        const nextLineFirstStart = (li + 1 < lines.length && lines[li + 1][0])
-          ? Math.max(wordGroup[wordGroup.length - 1].startSec + 0.30, lines[li + 1][0].startSec - 0.05)
-          : Math.min(actualDurSec, wordGroup[wordGroup.length - 1].startSec + 6.5);
-        const syls = [];
-        for (let wi = 0; wi < wordGroup.length; wi++) {
-          const w = wordGroup[wi];
-          const nextW = wordGroup[wi + 1];
-          let maxWordEnd = nextW ? Math.max(w.startSec + 0.12, Math.min(w.endSec, nextW.startSec - 0.015)) : w.endSec;
-          if (!nextW && vocalProfile && vocalProfile.vocEnergyDb && (nextLineFirstStart - maxWordEnd) >= 0.22) {
-            maxWordEnd = this._extendVoicedTailSec(
-              vocalProfile,
-              w.startSec,
-              maxWordEnd,
-              Math.min(nextLineFirstStart, w.startSec + 6.5),
-              Math.max(0.80, maxWordEnd - w.startSec)
-            );
-          }
-          const wordSyls = this._splitWordAndAlignSyllables100Hz(w.text, w.startSec, maxWordEnd, vocalProfile);
-          syls.push(...wordSyls);
-        }
-        const lineText = wordGroup.map(w => w.text).join(' ');
-        const startSec = syls.length > 0 ? syls[0].startSec : wordGroup[0].startSec;
-        const endSec = syls.length > 0 ? syls[syls.length - 1].endSec : wordGroup[wordGroup.length - 1].endSec;
-        return {
-          _origTimeSec: startSec,
-          timeSec: startSec,
-          endTimeSec: endSec,
-          text: lineText,
-          words: syls.map(s => ({ timeSec: s.startSec, endSec: s.endSec, text: s.displayText })),
-          _hasAcousticGeneratedWords: false,
-          _isWhisperAudioDerived: true,
-          singstarSyllables: syls
-        };
-      });
-    }
-
-    async alignOrTranscribeForKaraoke(track, key, audioBlob = null, referenceLines = [], actualDurHint = 0) {
-      if (!track || !key) return null;
-      if (this.isActiveWhisperFor(key)) {
-        if (this._activeWhisperPromise) return await this._activeWhisperPromise;
-        if (this._pendingKaraokeWhisperPromise && this._pendingKaraokeWhisperKey === key) {
-          return await this._pendingKaraokeWhisperPromise;
-        }
-      }
-      if (this.karaokeService && this.karaokeService.isWhisperVerifiedFor(key, actualDurHint)) {
-        return this.karaokeService.cache.get(key) || null;
-      }
-
-      const cleanRef = Array.isArray(referenceLines)
-        ? referenceLines.filter(l => l && !l._isFallbackPlaceholder && !l._isAcousticVocalIsland && String(l.text || '').trim().length > 0)
-        : [];
-      const hasRef = cleanRef.length >= 2;
-      const isPlain = hasRef && this._isUnalignedPlainLyrics(cleanRef);
-
-      const startJobToken = this._whisperJobToken;
-      this._pendingKaraokeWhisperKey = key;
-
-      const taskPromise = (async () => {
-        try {
-          if (audioBlob instanceof Blob && audioBlob.size >= 40000) {
-            const decoded = await this._decodeAudioBlobSinglePass(track, key, audioBlob, null, null, {
-              needPitchProfile: Boolean(this.isActive && this.currentTrackKey === key),
-              needMono16k: true
-            });
-            if (this._whisperJobToken !== startJobToken && this._pendingKaraokeWhisperKey !== key) return null;
-            if (!decoded || !decoded.mono16k) return null;
-            const durReal = decoded.actualDurSec || actualDurHint || 195;
-            if (this.karaokeService && this.karaokeService.isWhisperVerifiedFor(key, durReal)) {
-              return this.karaokeService.cache.get(key) || null;
-            }
-            const resLines = await this._transcribeTrackAudioWithWhisper(
-              track,
-              key,
-              decoded.mono16k,
-              decoded.vocalDspProfile,
-              null,
-              hasRef ? cleanRef : [],
-              {
-                actualDurSec: durReal,
-                isPlainUnaligned: isPlain,
-                allowBackground: true
-              }
-            );
-            // Una vez Karaoke completó Whisper, precalentar STFT+Viterbi en silencio (reutilizando AudioBuffer -> 0 ms decode)
-            // para que entrar en SingStar cargue instantáneamente y ambos modos compartan sílabas a 100 Hz.
-            if (Array.isArray(resLines) && resLines.length >= 2 && !this.isActive) {
-              const curCached = this.studioAnalysisCache.get(key);
-              const isStillCurrent = Boolean(
-                (this.karaokeService && this.karaokeService.currentTrackKey === key) ||
-                (this.audioEngine && this.audioEngine.currentTrack && this.karaokeService?._makeKey(this.audioEngine.currentTrack) === key)
-              );
-              if (isStillCurrent && (!curCached || !curCached.isFullySynced100 || !curCached.hasStftViterbiMelody)) {
-                this._attachBackgroundDspMelodyForActiveStage(track, key).catch(() => {});
-              }
-            }
-            return resLines;
-          }
-
-          // Sin blob local (p. ej. streaming yt_bridge): intentar respaldo Whisper por videoId en servidor
-          return await this._transcribeTrackAudioWithWhisper(
-            track,
-            key,
-            null,
-            null,
-            null,
-            hasRef ? cleanRef : [],
-            {
-              actualDurSec: actualDurHint || 195,
-              isPlainUnaligned: isPlain,
-              allowBackground: true
-            }
-          );
-        } catch (_) {
-          return null;
-        } finally {
-          if (this._pendingKaraokeWhisperKey === key) {
-            this._pendingKaraokeWhisperKey = '';
-          }
-          if (this._pendingKaraokeWhisperPromise === taskPromise) {
-            this._pendingKaraokeWhisperPromise = null;
-          }
-        }
-      })();
-
-      this._pendingKaraokeWhisperPromise = taskPromise;
-      return await taskPromise;
-    }
-
-    async transcribeBlobForKaraokeIfNeeded(track, key, audioBlob, plainLinesOpt = null) {
-      return await this.alignOrTranscribeForKaraoke(track, key, audioBlob, plainLinesOpt || [], 0);
-    }
-
-    async _transcribeTrackAudioWithWhisper(track, key, mono16kOrAudioBuf, vocalDspProfile, token, referenceLines = [], opts = {}) {
-      if (!track) return null;
-      if (this.isActiveWhisperFor(key) && this._activeWhisperPromise) {
-        return await this._activeWhisperPromise;
-      }
-      if (this.isTranscribingWhisper && this._activeWhisperTrackKey && this._activeWhisperTrackKey !== key) {
-        this._cancelWhisperWorkerTasks();
-      }
-
-      const jobToken = ++this._whisperJobToken;
-      this._activeWhisperTrackKey = key;
-      this.isTranscribingWhisper = true;
-
-      const runJob = (async () => {
-        const badge = document.getElementById('ssProDspBadge');
-        const isPlainUnaligned = Boolean(opts && opts.isPlainUnaligned) || this._isUnalignedPlainLyrics(referenceLines);
-        const allowBackground = (opts && typeof opts.allowBackground === 'boolean') ? opts.allowBackground : true;
-        const hasReferenceLyrics = Array.isArray(referenceLines) && referenceLines.length >= 2 && !this._isPlaceholderLyrics(referenceLines);
-
-        // Instantánea inmutable de tiempos LRC originales para que cada ventana alinee sin deriva acumulada
-        const rawRefLines = hasReferenceLyrics
-          ? referenceLines.map(l => ({
-              ...l,
-              _rawLrcTimeSec: Number.isFinite(Number(l._rawLrcTimeSec))
-                ? Number(l._rawLrcTimeSec)
-                : (Number.isFinite(Number(l._origTimeSec)) ? Number(l._origTimeSec) : Math.max(0, Number(l.timeSec) || 0)),
-              _rawLrcEndTimeSec: Number.isFinite(Number(l._rawLrcEndTimeSec))
-                ? Number(l._rawLrcEndTimeSec)
-                : (Number.isFinite(Number(l.endTimeSec)) ? Number(l.endTimeSec) : (Math.max(0, Number(l.timeSec) || 0) + 3.2))
-            }))
-          : [];
-
-        let mono16k = null;
-        let actualDurSec = Number(opts && opts.actualDurSec) || 0;
-        if (mono16kOrAudioBuf instanceof Float32Array) {
-          mono16k = mono16kOrAudioBuf;
-          if (!actualDurSec) actualDurSec = mono16k.length / 16000;
-        } else if (mono16kOrAudioBuf && typeof mono16kOrAudioBuf.getChannelData === 'function') {
-          actualDurSec = actualDurSec || mono16kOrAudioBuf.duration || 195;
-          mono16k = await this._extract16kHzVocalBandpassMono(mono16kOrAudioBuf, null);
-        }
-        if (!actualDurSec) {
-          actualDurSec = this.audioEngine ? (this.audioEngine.getRealDurationSec(track) || 195) : 195;
-        }
-
-        const isStillRelevant = () => {
-          if (jobToken !== this._whisperJobToken) return false;
-          if (this.isActive && this.currentTrackKey === key) return true;
-          if (allowBackground && this.karaokeService && (!this.karaokeService.currentTrackKey || this.karaokeService.currentTrackKey === key)) return true;
-          return this.currentTrackKey === key;
-        };
-
-        // Envolvente vocal 100 Hz (<15ms desde mono16k) siempre disponible incluso si Karaoke corrió con needPitchProfile=false
-        const effVocalProfile = (vocalDspProfile && vocalDspProfile.vocEnergyDb)
-          ? vocalDspProfile
-          : (mono16k ? this._extractFast100HzVocalProfileFromMono16k(mono16k) : null);
-
-        let lockedOnce = false;
-        let lastAlignMeta = { shiftSec: 0, isPiecewise: false, spreadSec: 0, bucketCount: 0 };
-
-        const formatReadyLabel = (meta) => {
-          const isPw = Boolean(meta && (meta.isPiecewise || (Number(meta.spreadSec) >= 0.95 && Number(meta.bucketCount) >= 2)));
-          if (isPw) return 'Sincro · Por tramos';
-          const s = Number(meta && meta.shiftSec) || 0;
-          return Math.abs(s) >= 0.55
-            ? `Sincro · ${s > 0 ? '+' : ''}${s.toFixed(1)}s`
-            : 'Sincro · Exacta';
-        };
-
-        const applyTranscribedLinesLive = (stageLines, pureLinesToPersist, isComplete = false, alignMeta = {}) => {
-          if (!Array.isArray(stageLines) || stageLines.length === 0) return;
-          if (!isStillRelevant()) return;
-          const existingCached = this.studioAnalysisCache.get(key);
-          const mergedDsp = (vocalDspProfile && vocalDspProfile.voicedCount >= 10)
-            ? vocalDspProfile
-            : ((existingCached?.dspContour && existingCached.dspContour.voicedCount >= 10)
-                ? existingCached.dspContour
-                : ((this._activeDecodedTrackKey === key && this._activeDecodedBundle?.vocalDspProfile?.voicedCount >= 10)
-                    ? this._activeDecodedBundle.vocalDspProfile
-                    : (vocalDspProfile || existingCached?.dspContour || null)));
-          const alignedStage = stageLines[0]?.singstarSyllables
-            ? stageLines
-            : this._alignSyllablesWithVocalProfile(key, stageLines, mergedDsp || effVocalProfile, actualDurSec);
-          const verifiedNow = Boolean(isComplete || alignMeta.hasGlobalLock || !hasReferenceLyrics || isPlainUnaligned);
-          const isPw = Boolean(
-            alignMeta.isPiecewise ||
-            (Number(alignMeta.bucketSpreadSec) >= 0.90 && Number(alignMeta.bucketCount) >= 2)
-          );
-          const hasMergedStft = Boolean(mergedDsp && mergedDsp.voicedCount >= 10 && mergedDsp.hasStftViterbiMelody);
-          const studioData = {
-            track,
-            key,
-            actualDurSec,
-            dspContour: mergedDsp,
-            acousticLines: alignedStage,
-            hasDspMelody: Boolean(mergedDsp && mergedDsp.voicedCount >= 10),
-            hasStftViterbiMelody: hasMergedStft,
-            hasAcousticSyllables: true,
-            hasPlaceholderLyrics: false,
-            hasUnalignedPlainLyrics: false,
-            isAudioTranscribed: verifiedNow,
-            isWhisperVerified: verifiedNow,
-            isPiecewise: isPw,
-            spreadSec: Number(alignMeta.spreadSec) || 0,
-            bucketCount: Number(alignMeta.bucketCount) || 0,
-            shiftSec: Number(alignMeta.shiftSec) || 0,
-            slope: Number(alignMeta.slope) || 1.0,
-            isFullySynced100: Boolean(isComplete && verifiedNow && hasMergedStft && alignedStage.length >= 2)
-          };
-          this._putStudioAnalysisCache(key, studioData);
-
-          const cleanToSave = Array.isArray(pureLinesToPersist)
-            ? pureLinesToPersist.filter(l => l && !l._isAcousticVocalIsland && !l._isFallbackPlaceholder && String(l.text || '').trim().length > 0)
-            : [];
-          if (cleanToSave.length >= 2) {
-            lockedOnce = true;
-            lastAlignMeta = {
-              shiftSec: Number(alignMeta.shiftSec) || 0,
-              isPiecewise: isPw,
-              spreadSec: Number(alignMeta.spreadSec) || 0,
-              bucketCount: Number(alignMeta.bucketCount) || 0
-            };
-            this._commitAlignedLinesToKaraoke(key, cleanToSave, {
-              track,
-              audioDurSec: actualDurSec,
-              shiftSec: Number(alignMeta.shiftSec) || 0,
-              slope: Number(alignMeta.slope) || 1.0,
-              isPiecewise: isPw,
-              spreadSec: Number(alignMeta.spreadSec) || 0,
-              bucketCount: Number(alignMeta.bucketCount) || 0,
-              matchedWords: Number(alignMeta.matchedWords) || 0,
-              anchoredLines: Number(alignMeta.anchoredLines) || cleanToSave.length,
-              hasGlobalLock: Boolean(alignMeta.hasGlobalLock ?? true),
-              isComplete,
-              skipSingStarSync: true
-            });
-            // Persistir en caché v4 ÚNICAMENTE al completar todas las ventanas (nunca guardar un bloqueo parcial de 1 ventana)
-            if (this.karaokeService && isComplete) {
-              this.karaokeService.saveTranscribedLyricsToPersistentStore(track, cleanToSave, actualDurSec, {
-                skipSingStarNotify: true,
-                skipApplyCache: true,
-                isComplete: true,
-                shiftSec: Number(alignMeta.shiftSec) || 0,
-                slope: Number(alignMeta.slope) || 1.0,
-                isPiecewise: isPw,
-                spreadSec: Number(alignMeta.spreadSec) || 0,
-                bucketCount: Number(alignMeta.bucketCount) || 0,
-                matchedWords: Number(alignMeta.matchedWords) || 0,
-                anchoredLines: Number(alignMeta.anchoredLines) || cleanToSave.length
-              });
-            }
-          }
-
-          // Aplicar a SingStar DESPUÉS de _commitAlignedLinesToKaraoke para leer el offset ya limpio (0.0s tras reset pre-IA)
-          if (this.currentTrackKey === key && this.isActive) {
-            const effOff = Number(this.karaokeService?.timeOffsetSec || 0);
-            const offBadge = document.getElementById('ssProOffsetBadge');
-            if (offBadge) offBadge.textContent = `${effOff >= 0 ? '+' : ''}${effOff.toFixed(2)}s`;
-            this._applyStudioAnalysisToStage(studioData, effOff, false);
-            this._lastTeleprompterLineIdx = -2;
-            this._lastTeleprompterSylIdx = -2;
-            if (!studioData.hasDspMelody && typeof this._attachBackgroundDspMelodyForActiveStage === 'function') {
-              this._attachBackgroundDspMelodyForActiveStage(track, key).catch(() => {});
-            }
-          }
-        };
-
-        try {
-          const languageHint = this._detectLanguageHintForTrack(track, hasReferenceLyrics ? rawRefLines : []);
-
-          // Reactivar todos los workers del pool si se cancelaron previamente en otra canción
-          if (Array.isArray(this._whisperWorkers) && this._whisperWorkers.length > 0 && !this._whisperWorkerFailed) {
-            for (const w of this._whisperWorkers) {
-              if (w) {
-                try { w.postMessage({ type: 'reset_cancel' }); } catch (_) {}
-              }
-            }
-          } else if (this._whisperWorker && !this._whisperWorkerFailed) {
-            try { this._whisperWorker.postMessage({ type: 'reset_cancel' }); } catch (_) {}
-          }
-
-          // 1) Transcripción / Alineación forzada multi-ventana directa sobre el flujo vocal 16 kHz (Center-Vocal Boost)
-          if (mono16k && mono16k.length >= 16000) {
-            const prioritySec = this.audioEngine ? (this.audioEngine.getCurrentSongTimeSec() || 0) : 0;
-            const isRefSyncMode = Boolean(hasReferenceLyrics && !isPlainUnaligned);
-            const refStartSec = (isRefSyncMode && rawRefLines.length >= 2) ? Number(rawRefLines[0]._rawLrcTimeSec) : undefined;
-            const refEndSec = (isRefSyncMode && rawRefLines.length >= 2) ? Number(rawRefLines[rawRefLines.length - 1]._rawLrcEndTimeSec) : undefined;
-            const fastBandpassProf = (effVocalProfile && effVocalProfile.isFastEnvelopeOnly)
-              ? effVocalProfile
-              : ((!effVocalProfile || !Number.isFinite(effVocalProfile.firstVocalSec) || effVocalProfile.firstVocalSec < 4.0)
-                  ? this._extractFast100HzVocalProfileFromMono16k(mono16k)
-                  : null);
-            const fastVocalStartSec = (fastBandpassProf && Number.isFinite(fastBandpassProf.firstVocalSec) && fastBandpassProf.firstVocalSec >= 4.0)
-              ? Math.max(0, fastBandpassProf.firstVocalSec - 5.0)
-              : 0;
-            const windows = this._findActiveVocalWindowsForWhisper(effVocalProfile, actualDurSec, prioritySec, {
-              forAlignment: hasReferenceLyrics,
-              isPlainUnaligned,
-              maxProbes: isRefSyncMode ? 7 : (isPlainUnaligned ? 5 : 0),
-              refStartSec,
-              refEndSec,
-              fastVocalStartSec
-            });
-            const baseNonEmptyGoal = isRefSyncMode ? Math.min(3, windows.length) : windows.length;
-            const piecewiseNonEmptyGoal = isRefSyncMode ? Math.min(3, windows.length) : windows.length;
-            const fastUniformGoal = isRefSyncMode ? Math.min(2, baseNonEmptyGoal) : windows.length;
-            const minSpanForConverge = Math.min(54.0, Math.max(24.0, actualDurSec * 0.34));
-            const poolWidth = Math.max(1, Math.min(2, this._whisperWorkerPoolSize || 1));
-            let expandedForPiecewise = false;
-            let zeroWinRetries = 0;
-            let dispatchedWinCalls = 0;
-            this._whisperNextTsMode = true;
-            const getActiveGoal = () => (expandedForPiecewise ? piecewiseNonEmptyGoal : baseNonEmptyGoal);
-            const collectedWords = [];
-            let nonEmptyWins = 0;
-            let reachedGoal = false;
-
-            const extractNormSlice = (aSec, bSec) => {
-              const sSample = Math.max(0, Math.floor(aSec * 16000));
-              const eSample = Math.min(mono16k.length, Math.ceil(bSec * 16000));
-              const sliceLen = eSample - sSample;
-              if (sliceLen < 8000) return null;
-              const pcm = new Float32Array(sliceLen);
-              let winSumSq = 0;
-              for (let k = 0; k < sliceLen; k++) {
-                const v = mono16k[sSample + k];
-                pcm[k] = v;
-                winSumSq += v * v;
-              }
-              const winRms = Math.sqrt(winSumSq / sliceLen);
-              if (winRms > 1e-4) {
-                const winGain = Math.min(6.0, 0.16 / winRms);
-                for (let k = 0; k < sliceLen; k++) {
-                  pcm[k] = Math.max(-0.98, Math.min(0.98, pcm[k] * winGain));
-                }
-              }
-              return pcm;
-            };
-
-            const statusCb = (statusMsg) => {
-              if (badge && this.currentTrackKey === key && this.isActive && statusMsg) {
-                badge.textContent = statusMsg.toUpperCase().slice(0, 34);
-              }
-            };
-
-            const updateWorkingUi = (winRef, stepNum) => {
-              const dispTotal = isRefSyncMode
-                ? (expandedForPiecewise
-                    ? piecewiseNonEmptyGoal
-                    : (nonEmptyWins >= fastUniformGoal ? baseNonEmptyGoal : fastUniformGoal))
-                : windows.length;
-              const dispStep = Math.min(dispTotal, Math.max(1, stepNum));
-              const stepLabel = lockedOnce
-                ? `${formatReadyLabel(lastAlignMeta)} (${dispStep}/${dispTotal})`
-                : (hasReferenceLyrics ? `Sincro · ${dispStep}/${dispTotal}` : `Transcribiendo ${dispStep}/${dispTotal}`);
-              if (this.karaokeService) {
-                this.karaokeService.setKaraokeAiSyncStatus(key, stepLabel, 'working');
-              }
-              if (this.currentTrackKey === key && this.isActive) {
-                this._setSyncStatusChip(stepLabel, 'working');
-                if (badge && winRef) {
-                  badge.textContent = `AUDIO REAL (${dispStep}/${dispTotal}) · ${Math.round(winRef.startSec)}s`;
-                }
-              }
-              if (opts && typeof opts.onGateProgress === 'function') {
-                const frac = Math.min(0.98, dispStep / Math.max(1, dispTotal));
-                const gateDetail = hasReferenceLyrics
-                  ? `Verificando sincronización exacta con la voz (${dispStep}/${dispTotal})...`
-                  : `Transcribiendo y sincronizando voz (${dispStep}/${dispTotal})...`;
-                opts.onGateProgress(frac, gateDetail);
-              }
-              return { dispStep, dispTotal };
-            };
-
-            const processWindowOutput = (res, wIdxUsed) => {
-              if (!isStillRelevant()) return;
-              const winStartRef = Number.isFinite(Number(res?.startSec)) ? Number(res.startSec) : -1;
-              const winEndRef = Number.isFinite(Number(res?.endSec)) ? Number(res.endSec) : -1;
-              const isWordDtwResult = Boolean(res && res.tsMode === 'word' && !res.dtwCollapsed);
-              const rawResWords = (
-                res &&
-                !isWordDtwResult &&
-                Array.isArray(res.rawChunks) &&
-                res.rawChunks.length > 0 &&
-                effVocalProfile &&
-                effVocalProfile.vocEnergyDb
-              )
-                ? this._refineWhisperChunksWithVocalProfile(res.rawChunks, effVocalProfile, actualDurSec, winStartRef)
-                : (Array.isArray(res?.words) ? res.words : []);
-              const useWords = rawResWords.length > 0 ? rawResWords : (Array.isArray(res?.words) ? res.words : []);
-              if (useWords.length === 0) return;
-
-              if (!isRefSyncMode || useWords.length >= 6) {
-                nonEmptyWins++;
-              }
-              // Si llegan palabras precisas DTW ('word'), reemplazar palabras gruesas de segmento en la misma franja
-              if (isWordDtwResult && winStartRef >= 0 && winEndRef > winStartRef + 2.0) {
-                for (let ci = collectedWords.length - 1; ci >= 0; ci--) {
-                  const ew = collectedWords[ci];
-                  if (ew.fromSegmentMode && ew.startSec >= winStartRef - 0.35 && ew.startSec <= winEndRef + 0.35) {
-                    collectedWords.splice(ci, 1);
-                  }
-                }
-              }
-              for (const w of useWords) {
-                const txt = String(w?.text || '').trim();
-                if (!txt) continue;
-                const sSec = Number(w.startSec);
-                const eSec = Number(w.endSec);
-                if (!Number.isFinite(sSec)) continue;
-                const dup = collectedWords.find(
-                  (ew) => Math.abs(ew.startSec - sSec) < 0.30 && ew.text.toLowerCase() === txt.toLowerCase()
-                );
-                if (!dup) {
-                  collectedWords.push({
-                    text: txt,
-                    startSec: sSec,
-                    endSec: Number.isFinite(eSec) ? Math.max(sSec + 0.10, eSec) : +(sSec + 0.32).toFixed(3),
-                    isWinStartEdge: Boolean(w.isWinStartEdge),
-                    fromSegmentMode: !isWordDtwResult
-                  });
-                } else {
-                  if (dup.isWinStartEdge && !w.isWinStartEdge) dup.isWinStartEdge = false;
-                  if (dup.fromSegmentMode && isWordDtwResult) {
-                    dup.startSec = sSec;
-                    dup.endSec = Number.isFinite(eSec) ? Math.max(sSec + 0.10, eSec) : +(sSec + 0.32).toFixed(3);
-                    dup.fromSegmentMode = false;
-                  }
-                }
-              }
-              collectedWords.sort((a, b) => a.startSec - b.startSec);
-
-              let localReached = false;
-              let isLastWin = (wIdxUsed >= windows.length - 1);
-
-              if (hasReferenceLyrics && isPlainUnaligned) {
-                const alignedPlain = this._alignPlainLyricsWithWhisperAndIslands(
-                  key,
-                  rawRefLines,
-                  collectedWords,
-                  effVocalProfile,
-                  actualDurSec
-                );
-                if (alignedPlain.length >= 2) {
-                  applyTranscribedLinesLive(alignedPlain, alignedPlain, isLastWin, {
-                    hasGlobalLock: collectedWords.length >= 4,
-                    matchedWords: collectedWords.length,
-                    anchoredLines: alignedPlain.length
-                  });
-                }
-              } else if (hasReferenceLyrics) {
-                // Actualizar en vivo al instante en que acaba cada worker:
-                // - Modo segmento nativo (return_timestamps: true) + CDF vocal 100 Hz + DP silábico 10 ms en TODAS las ventanas:
-                //   3x más rápido que DTW 'word' y sin colapsos en reggaetón/YouTube con base densa.
-                const alignRes = this._alignReferenceLyricsToWhisperRealAudio(
-                  key,
-                  rawRefLines,
-                  collectedWords,
-                  effVocalProfile,
-                  actualDurSec
-                );
-                if (alignRes && alignRes.hasGlobalLock && Array.isArray(alignRes.lines) && alignRes.lines.length >= 2) {
-                  const secSpread = Number.isFinite(alignRes.bucketSpreadSec) ? alignRes.bucketSpreadSec : alignRes.spreadSec;
-                  const maxResid = Number.isFinite(alignRes.maxLinearResidSec) ? alignRes.maxLinearResidSec : secSpread;
-                  const isNonLinearNow = Boolean((alignRes.isPiecewise && maxResid > 0.92) || secSpread > 1.20);
-                  if (nonEmptyWins >= 2 && isNonLinearNow) {
-                    expandedForPiecewise = true;
-                  }
-
-                  const earlyUniformConverged = Boolean(
-                    isRefSyncMode &&
-                    !expandedForPiecewise &&
-                    nonEmptyWins >= fastUniformGoal &&
-                    alignRes.bucketCount >= Math.min(2, fastUniformGoal) &&
-                    !isNonLinearNow &&
-                    secSpread <= 1.20 &&
-                    maxResid <= 0.95 &&
-                    alignRes.matchedContentWords >= 8 &&
-                    alignRes.bucketSpanSec >= minSpanForConverge
-                  );
-                  const curGoal = getActiveGoal();
-                  const hitCallCap = Boolean(isRefSyncMode && dispatchedWinCalls >= 5 && nonEmptyWins >= 3);
-                  localReached = Boolean(earlyUniformConverged || hitCallCap || (isRefSyncMode && nonEmptyWins >= curGoal));
-                  if (localReached) isLastWin = true;
-                  applyTranscribedLinesLive(alignRes.lines, alignRes.lines, isLastWin, alignRes);
-                } else if (isRefSyncMode && (nonEmptyWins >= getActiveGoal() || dispatchedWinCalls >= 5)) {
-                  localReached = true;
-                }
-              } else {
-                const liveLines = this._buildLinesFromWhisperWordsAndDsp(
-                  collectedWords,
-                  effVocalProfile,
-                  actualDurSec,
-                  []
-                );
-                if (liveLines.length >= 1) {
-                  const stageLines = isLastWin
-                    ? liveLines
-                    : this._mergeTranscribedLinesWithVocalIslands(key, liveLines, vocalDspProfile || effVocalProfile, actualDurSec);
-                  applyTranscribedLinesLive(stageLines, liveLines, isLastWin, {
-                    hasGlobalLock: liveLines.length >= 2,
-                    matchedWords: collectedWords.length,
-                    anchoredLines: liveLines.length
-                  });
-                }
-              }
-              if (localReached) reachedGoal = true;
-            };
-
-            const runOneWindow = async (win, wIdxLocal, slotIdx) => {
-              const slicePcm = extractNormSlice(win.startSec, win.endSec);
-              if (!slicePcm) return null;
-              // Usar siempre modo segmento nativo (true): 3x más rápido que 'word' DTW y el DP STFT a 10 ms da precisión silábica exacta
-              const tsModeForWin = true;
-              this._whisperNextTsMode = tsModeForWin;
-              dispatchedWinCalls++;
-              let res = await this._transcribeWindowViaWorker(slicePcm, win.startSec, languageHint, statusCb, slotIdx, tsModeForWin);
-              if (!isStillRelevant()) return null;
-
-              // En pistas cortas (<110s), reintento único si la 1ª ventana cayó en intro instrumental;
-              // en pistas largas las ventanas 22%/48%/78% ya cubren sin perder 10s en reintentos secuenciales.
-              const nFirstW = Array.isArray(res?.words) ? res.words.length : 0;
-              if (
-                res &&
-                nFirstW <= 4 &&
-                !this._whisperWorkerFailed &&
-                wIdxLocal === 0 &&
-                actualDurSec < 110 &&
-                collectedWords.length === 0 &&
-                win.startSec < 22.0 &&
-                (win.startSec + 18.0) < actualDurSec &&
-                (win.voicedFrames || 0) >= 160
-              ) {
-                const retryStart = +(win.startSec + 7.5).toFixed(2);
-                const retryEnd = Math.min(actualDurSec, retryStart + (win.endSec - win.startSec));
-                const retryPcm = extractNormSlice(retryStart, retryEnd);
-                if (retryPcm) {
-                  this._whisperNextTsMode = tsModeForWin;
-                  dispatchedWinCalls++;
-                  const retryRes = await this._transcribeWindowViaWorker(retryPcm, retryStart, languageHint, statusCb, slotIdx, tsModeForWin);
-                  if (!isStillRelevant()) return null;
-                  if (retryRes && Array.isArray(retryRes.words) && retryRes.words.length > nFirstW) {
-                    res = retryRes;
-                  }
-                }
-              }
-
-              // Reintento único desplazado cuando una ventana con voz activa devuelve 0 palabras
-              if (
-                isRefSyncMode &&
-                expandedForPiecewise &&
-                zeroWinRetries < 1 &&
-                dispatchedWinCalls < 5 &&
-                !this._whisperWorkerFailed &&
-                (!res || !Array.isArray(res.words) || res.words.length === 0) &&
-                (win.voicedFrames || 0) >= 220
-              ) {
-                zeroWinRetries++;
-                const winDurLocal = Math.max(10, win.endSec - win.startSec);
-                const altStart = Math.max(0, Math.min(actualDurSec - 12.0, +(win.startSec + 3.5).toFixed(2)));
-                const altEnd = Math.min(actualDurSec, altStart + winDurLocal);
-                const altPcm = extractNormSlice(altStart, altEnd);
-                if (altPcm) {
-                  this._whisperNextTsMode = true;
-                  dispatchedWinCalls++;
-                  const altRes = await this._transcribeWindowViaWorker(altPcm, altStart, languageHint, statusCb, slotIdx, true);
-                  if (!isStillRelevant()) return null;
-                  if (altRes && Array.isArray(altRes.words) && altRes.words.length > 0) {
-                    res = altRes;
-                  }
-                }
-              }
-
-              // Respaldo automático Server PCM si el worker local WASM/ONNX falló
-              if (!res || !Array.isArray(res.words) || res.words.length === 0) {
-                if (this._whisperWorkerFailed || !this._whisperWorker) {
-                  if (this.currentTrackKey === key && this.isActive) {
-                    this._setSyncStatusChip(`Servidor ${nonEmptyWins + 1}/${getActiveGoal()}`, 'working');
-                  }
-                  res = await this._transcribeWindowViaServerPcm(slicePcm, win.startSec, languageHint, track);
-                  if (!isStillRelevant()) return null;
-                }
-              }
-              return res;
-            };
-
-            let wIdx = 0;
-            while (wIdx < windows.length && !reachedGoal) {
-              if (!isStillRelevant()) return null;
-
-              if (isRefSyncMode && dispatchedWinCalls >= 5) break;
-
-              let batchSize = 1;
-              if (poolWidth >= 2 && !this._whisperWorkerFailed) {
-                if (isRefSyncMode) {
-                  const targetGoal = expandedForPiecewise
-                    ? piecewiseNonEmptyGoal
-                    : (nonEmptyWins >= fastUniformGoal ? baseNonEmptyGoal : fastUniformGoal);
-                  const remainingGoal = Math.max(1, targetGoal - nonEmptyWins);
-                  const remainingCallBudget = Math.max(1, 5 - dispatchedWinCalls);
-                  batchSize = Math.min(poolWidth, remainingGoal, remainingCallBudget, windows.length - wIdx);
-                } else {
-                  batchSize = Math.min(poolWidth, windows.length - wIdx);
-                }
-              }
-
-              const batchItems = [];
-              for (let b = 0; b < batchSize && (wIdx + b) < windows.length; b++) {
-                batchItems.push({ win: windows[wIdx + b], idx: wIdx + b, slot: b });
-              }
-              wIdx += batchItems.length;
-              if (batchItems.length === 0) break;
-
-              updateWorkingUi(batchItems[0].win, isRefSyncMode ? (nonEmptyWins + 1) : (batchItems[0].idx + 1));
-
-              if (batchItems.length === 1) {
-                const res = await runOneWindow(batchItems[0].win, batchItems[0].idx, 0);
-                if (!isStillRelevant()) return null;
-                processWindowOutput(res, batchItems[0].idx);
-              } else {
-                // Ejecutar 2 workers ONNX en paralelo real y aplicar cada resultado en vivo al instante en que termina
-                const wavePromises = batchItems.map((item) =>
-                  runOneWindow(item.win, item.idx, item.slot).then((res) => {
-                    if (!isStillRelevant()) return;
-                    if (res && ((Array.isArray(res.words) && res.words.length > 0) || (Array.isArray(res.rawChunks) && res.rawChunks.length > 0))) {
-                      processWindowOutput(res, item.idx);
-                    }
-                  })
-                );
-                await Promise.all(wavePromises);
-                if (!isStillRelevant()) return null;
-              }
-
-              if (reachedGoal) break;
-              if (isRefSyncMode && wIdx >= 4 && collectedWords.length === 0) {
-                // 4 ventanas repartidas por toda la pista sin ninguna palabra -> instrumental pura, salir limpiamente
-                break;
-              }
-            }
-
-            if (collectedWords.length >= 3) {
-              let finalLines = [];
-              let finalMeta = { hasGlobalLock: true, shiftSec: 0, slope: 1.0, isPiecewise: false, spreadSec: 0, bucketCount: 0, matchedWords: collectedWords.length, anchoredLines: 0 };
-              if (hasReferenceLyrics && isPlainUnaligned) {
-                finalLines = this._alignPlainLyricsWithWhisperAndIslands(key, rawRefLines, collectedWords, effVocalProfile, actualDurSec);
-                finalMeta.anchoredLines = finalLines.length;
-              } else if (hasReferenceLyrics) {
-                const alignRes = this._alignReferenceLyricsToWhisperRealAudio(key, rawRefLines, collectedWords, effVocalProfile, actualDurSec);
-                if (alignRes && alignRes.hasGlobalLock && Array.isArray(alignRes.lines) && alignRes.lines.length >= 2) {
-                  finalLines = alignRes.lines;
-                  finalMeta = alignRes;
-                }
-              } else {
-                finalLines = this._buildLinesFromWhisperWordsAndDsp(collectedWords, effVocalProfile, actualDurSec, []);
-                finalMeta.anchoredLines = finalLines.length;
-              }
-
-              if (finalLines.length >= 1) {
-                applyTranscribedLinesLive(finalLines, finalLines, true, finalMeta);
-                const readyTxt = formatReadyLabel(finalMeta);
-                if (this.karaokeService) {
-                  this.karaokeService.setKaraokeAiSyncStatus(key, readyTxt, 'ready');
-                }
-                if (this.currentTrackKey === key && this.isActive) {
-                  this._setSyncStatusChip(readyTxt, 'ready');
-                  if (badge) badge.textContent = 'AUDIO REAL + SÍLABAS 10MS';
-                  const shiftAbs = Math.abs(Number(finalMeta.shiftSec) || 0);
-                  const popSub = finalMeta.isPiecewise
-                    ? `Sincronización por tramos (${finalMeta.anchoredLines} versos anclados)`
-                    : (shiftAbs >= 0.55
-                        ? `Desfase corregido (${finalMeta.shiftSec > 0 ? '+' : ''}${finalMeta.shiftSec.toFixed(1)}s) en Karaoke y SingStar`
-                        : `${collectedWords.length} palabras ancladas al audio real`);
-                  this._spawnPopup('SINCRONIZADO CON AUDIO REAL', popSub, '#34d399', 1750);
-                }
-                return finalLines;
-              }
-            } else if (hasReferenceLyrics && isPlainUnaligned) {
-              const islandAligned = this._alignPlainLyricsWithWhisperAndIslands(key, rawRefLines, collectedWords, vocalDspProfile, actualDurSec);
-              if (islandAligned.length >= 2) {
-                applyTranscribedLinesLive(islandAligned, islandAligned, true, { hasGlobalLock: true, anchoredLines: islandAligned.length });
-                if (this.currentTrackKey === key && this.isActive) {
-                  this._setSyncStatusChip('Alineado a voz real', 'ready');
-                }
-                return islandAligned;
-              }
-            }
-          }
-
-          // 2) Respaldo en el servidor (/api/v1/lyrics/transcribe por videoId) SOLO si no hubo blob local
-          //    o el worker ONNX local falló, y NUNCA si el reproductor está reproduciendo un stream externo distinto (p.ej. SoundCloud).
-          const hasLockedExternalStream = Boolean(
-            this.audioEngine &&
-            this.audioEngine.currentTrack &&
-            this.karaokeService?._makeKey(this.audioEngine.currentTrack) === key &&
-            this.audioEngine._activeDirectStreamUrl &&
-            /^https?:\/\//i.test(this.audioEngine._activeDirectStreamUrl) &&
-            !this.audioEngine._activeDirectStreamUrl.includes('/api/v1/audio/extract')
-          );
-          if (!lockedOnce && (!mono16k || this._whisperWorkerFailed) && !hasLockedExternalStream) {
-            const rawVid = String(track.videoId || track.id || '').replace(/^magic_yt_|^yt_/, '').trim();
-            const vid = /^[A-Za-z0-9_-]{11}$/.test(rawVid) ? rawVid : '';
-            const baseUrl = typeof window.getApiBaseUrl === 'function' ? window.getApiBaseUrl() : '';
-            if (vid) {
-              try {
-                if (this.karaokeService) {
-                  this.karaokeService.setKaraokeAiSyncStatus(key, 'Sincro · Servidor...', 'working');
-                }
-                if (this.currentTrackKey === key && this.isActive) {
-                  this._setSyncStatusChip('Sincro · Servidor...', 'working');
-                }
-                const ctrl = new AbortController();
-                const tid = setTimeout(() => ctrl.abort(), 28000);
-                const resp = await fetch(
-                  `${baseUrl}/api/v1/lyrics/transcribe?videoId=${encodeURIComponent(vid)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&language=${encodeURIComponent(languageHint)}`,
-                  { method: 'POST', signal: ctrl.signal }
-                );
-                clearTimeout(tid);
-                if (!isStillRelevant()) return null;
-                if (resp && resp.ok) {
-                  const data = await resp.json();
-                  if (data && Array.isArray(data.words) && data.words.length >= 3) {
-                    let srvLines = [];
-                    let srvMeta = { hasGlobalLock: true, shiftSec: 0, slope: 1.0, isPiecewise: false, spreadSec: 0, bucketCount: 0, matchedWords: data.words.length, anchoredLines: 0 };
-                    if (hasReferenceLyrics && isPlainUnaligned) {
-                      srvLines = this._alignPlainLyricsWithWhisperAndIslands(key, rawRefLines, data.words, vocalDspProfile, actualDurSec);
-                      srvMeta.anchoredLines = srvLines.length;
-                    } else if (hasReferenceLyrics) {
-                      const alignSrv = this._alignReferenceLyricsToWhisperRealAudio(key, rawRefLines, data.words, vocalDspProfile, actualDurSec);
-                      if (alignSrv && alignSrv.hasGlobalLock && Array.isArray(alignSrv.lines) && alignSrv.lines.length >= 2) {
-                        srvLines = alignSrv.lines;
-                        srvMeta = alignSrv;
-                      }
-                    } else {
-                      srvLines = this._buildLinesFromWhisperWordsAndDsp(data.words, vocalDspProfile, actualDurSec, []);
-                      srvMeta.anchoredLines = srvLines.length;
-                    }
-                    if (srvLines.length >= 2) {
-                      applyTranscribedLinesLive(srvLines, srvLines, true, srvMeta);
-                      const readyTxt = formatReadyLabel(srvMeta);
-                      if (this.karaokeService) {
-                        this.karaokeService.setKaraokeAiSyncStatus(key, readyTxt, 'ready');
-                      }
-                      if (this.currentTrackKey === key && this.isActive) {
-                        this._setSyncStatusChip(readyTxt, 'ready');
-                        if (badge) badge.textContent = 'AUDIO REAL + DTW 10MS';
-                      }
-                      this._spawnPopup('SINCRONIZADO CON AUDIO REAL', `${srvLines.length} versos bloqueados a la voz real`, '#34d399', 1600);
-                      return srvLines;
-                    }
-                  } else if (!hasReferenceLyrics && data && data.syncedLyrics && String(data.syncedLyrics).includes('[')) {
-                    const parsed = this.karaokeService ? this.karaokeService.parseLrc(data.syncedLyrics, { track }) : [];
-                    if (parsed.length >= 2) {
-                      applyTranscribedLinesLive(parsed, parsed, true, { hasGlobalLock: true, anchoredLines: parsed.length });
-                      if (this.currentTrackKey === key && this.isActive) {
-                        this._setSyncStatusChip('Sincro · Exacta', 'ready');
-                        if (badge) badge.textContent = 'AUDIO REAL + DTW 10MS';
-                      }
-                      this._spawnPopup('LETRA TRANSCRITA DEL AUDIO', `${parsed.length} versos sincronizados del audio`, '#34d399', 1600);
-                      return parsed;
-                    }
-                  }
-                }
-              } catch (_) {}
-            }
-          }
-          return null;
-        } catch (_) {
-          return null;
-        } finally {
-          if (jobToken === this._whisperJobToken) {
-            this.isTranscribingWhisper = false;
-            this._whisperNextTsMode = true;
-            if (this._activeWhisperTrackKey === key) {
-              this._activeWhisperTrackKey = '';
-              this._activeWhisperPromise = null;
-            }
-            // Liberar buffer PCM 16 kHz grande una vez terminada la alineación para mantener RAM ligera en Android
-            if (this._activeDecodedTrackKey === key && this._activeDecodedBundle) {
-              this._activeDecodedBundle.mono16k = null;
-            }
-            if (!lockedOnce && this.karaokeService && this.karaokeService._aiSyncStatusMap.get(key)?.state === 'working') {
-              this.karaokeService.setKaraokeAiSyncStatus(key, '', '');
-            }
-            if (!lockedOnce && this.currentTrackKey === key && this.isActive) {
-              this._setSyncStatusChip('', '');
-            }
-          }
-        }
-      })();
-
-      this._activeWhisperPromise = runJob;
-      return await runJob;
-    }
-
-    /**
-     * Extractor DSP en 2 fases de Ultra-Alta Resolución (100 Hz = 10ms por frame) sobre el AudioBuffer completo:
-     * 1) Canal Vocal Mid-Side + Filtro Formántico (280 - 3000 Hz) + Banda Consonántica Sibilante (2800 - 6200 Hz)
-     *    a 100 Hz (ventanas de 10ms) para localizar con precisión milimétrica las islas vocales (vocalIslands),
-     *    el primer instante real de voz cantada (firstVocalSec) y los núcleos vocálicos de cada sílaba (vowelFlux).
-     * 2) Detector de Frecuencia Fundamental F0 con algoritmo YIN CMND (d'(tau)) + Viterbi Global Path
-     *    para extraer la melodía real sin caer en el bajo eléctrico ni dar saltos de octava falsos.
-     */
-    _getFft2048Tables() {
-      if (this._fft2048Tables) return this._fft2048Tables;
-      const N = 2048;
-      const half = N >> 1;
-      const bitRev = new Uint16Array(N);
-      const logN = 11;
-      for (let i = 0; i < N; i++) {
-        let rev = 0;
-        let x = i;
-        for (let b = 0; b < logN; b++) {
-          rev = (rev << 1) | (x & 1);
-          x >>= 1;
-        }
-        bitRev[i] = rev;
-      }
-      const cosTab = new Float32Array(half);
-      const sinTab = new Float32Array(half);
-      for (let k = 0; k < half; k++) {
-        const ang = (-2.0 * Math.PI * k) / N;
-        cosTab[k] = Math.cos(ang);
-        sinTab[k] = Math.sin(ang);
-      }
-      const hann = new Float32Array(N);
-      for (let i = 0; i < N; i++) {
-        hann[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / (N - 1)));
-      }
-      this._fft2048Tables = { N, half, bitRev, cosTab, sinTab, hann };
-      return this._fft2048Tables;
-    }
-
-    _fft2048InPlace(re, im) {
-      const { N, bitRev, cosTab, sinTab } = this._getFft2048Tables();
-      for (let i = 0; i < N; i++) {
-        const j = bitRev[i];
-        if (j > i) {
-          const tr = re[i]; re[i] = re[j]; re[j] = tr;
-          const ti = im[i]; im[i] = im[j]; im[j] = ti;
-        }
-      }
-      for (let size = 2; size <= N; size <<= 1) {
-        const halfSize = size >> 1;
-        const step = N / size;
-        for (let i = 0; i < N; i += size) {
-          let twIdx = 0;
-          for (let j = i; j < i + halfSize; j++) {
-            const k = j + halfSize;
-            const c = cosTab[twIdx];
-            const s = sinTab[twIdx];
-            twIdx += step;
-            const vr = re[k] * c - im[k] * s;
-            const vi = re[k] * s + im[k] * c;
-            re[k] = re[j] - vr;
-            im[k] = im[j] - vi;
-            re[j] += vr;
-            im[j] += vi;
-          }
-        }
-      }
-    }
-
-    _getFft1024Tables() {
-      if (this._fft1024Tables) return this._fft1024Tables;
-      const N = 1024;
-      const half = N >> 1;
-      const bitRev = new Uint16Array(N);
-      const logN = 10;
-      for (let i = 0; i < N; i++) {
-        let rev = 0;
-        let x = i;
-        for (let b = 0; b < logN; b++) {
-          rev = (rev << 1) | (x & 1);
-          x >>= 1;
-        }
-        bitRev[i] = rev;
-      }
-      const cosTab = new Float32Array(half);
-      const sinTab = new Float32Array(half);
-      for (let k = 0; k < half; k++) {
-        const ang = (-2.0 * Math.PI * k) / N;
-        cosTab[k] = Math.cos(ang);
-        sinTab[k] = Math.sin(ang);
-      }
-      const hann = new Float32Array(N);
-      for (let i = 0; i < N; i++) {
-        hann[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / (N - 1)));
-      }
-      this._fft1024Tables = { N, half, bitRev, cosTab, sinTab, hann };
-      return this._fft1024Tables;
-    }
-
-    _fft1024InPlace(re, im) {
-      const { N, bitRev, cosTab, sinTab } = this._getFft1024Tables();
-      for (let i = 0; i < N; i++) {
-        const j = bitRev[i];
-        if (j > i) {
-          const tr = re[i]; re[i] = re[j]; re[j] = tr;
-          const ti = im[i]; im[i] = im[j]; im[j] = ti;
-        }
-      }
-      for (let size = 2; size <= N; size <<= 1) {
-        const halfSize = size >> 1;
-        const step = N / size;
-        for (let i = 0; i < N; i += size) {
-          let twIdx = 0;
-          for (let j = i; j < i + halfSize; j++) {
-            const k = j + halfSize;
-            const c = cosTab[twIdx];
-            const s = sinTab[twIdx];
-            twIdx += step;
-            const vr = re[k] * c - im[k] * s;
-            const vi = re[k] * s + im[k] * c;
-            re[k] = re[j] - vr;
-            im[k] = im[j] - vi;
-            re[j] += vr;
-            im[j] += vi;
-          }
-        }
-      }
-    }
-
-    /**
-     * Resuelve el camino vocal continuo óptimo con Programación Dinámica Viterbi sobre la matriz
-     * de salience armónica STFT (73 estados de 0.5 semitonos entre MIDI 45 y 81), eliminando
-     * capturas del bajo eléctrico, guitarras paneadas y saltos falsos de octava.
-     */
-    _solveViterbiOnSalienceGrid(dsp, activeFrameMask = null, segmentRanges = null) {
-      if (!dsp || !dsp.salienceGrid || !dsp.salienceBins) return null;
-      const nSal = dsp.nSalFrames || 0;
-      const nBins = dsp.salienceBins || 73;
-      const minMidi = dsp.salienceMinMidi || 45;
-      const stepMidi = dsp.salienceStepMidi || 0.5;
-      const salHz = dsp.salienceHz || 25;
-      const grid = dsp.salienceGrid;
-      const contrastArr = dsp.salienceContrast;
-      const vDb = dsp.vocEnergyDb;
-      const fps = dsp.frameHz || 100;
-      const thVoc = Number.isFinite(dsp.thVoc) ? dsp.thVoc : -32;
-      const scaleMask = dsp.scaleMask;
-      const chromaMasks = dsp.chromaMaskFrames;
-      const chromaHz = dsp.chromaFrameHz || 4;
-      if (nSal < 2) return null;
-
-      // Paso 1: Descubrir la tesitura vocal dominante real del cantante (solo sobre frames activos/cantados)
-      const hist = new Float32Array(nBins);
-      let histTotal = 0;
-      for (let sf = 0; sf < nSal; sf++) {
-        if (activeFrameMask && !activeFrameMask[sf]) continue;
-        const f100 = Math.min(vDb.length - 1, Math.round((sf / salHz) * fps));
-        const eDb = vDb[f100];
-        if (eDb < thVoc - 1.0) continue;
-        const cont = contrastArr ? contrastArr[sf] : 1.0;
-        if (cont < 1.35) continue;
-        const eW = Math.min(4.0, Math.max(0.2, (eDb - (thVoc - 2.0)) / 10.0)) * Math.min(2.5, cont * 0.5);
-        const rowOff = sf * nBins;
-        // Acumular los picos principales de salience de este frame
-        let best1 = 0, best1P = -1, best2 = 0, best2P = -1;
-        for (let p = 0; p < nBins; p++) {
-          const val = grid[rowOff + p];
-          if (val > best1) {
-            best2 = best1; best2P = best1P;
-            best1 = val; best1P = p;
-          } else if (val > best2 && Math.abs(p - best1P) >= 4) {
-            best2 = val; best2P = p;
-          }
-        }
-        if (best1P >= 0 && best1 >= 90) {
-          const w1 = eW * (best1 / 255);
-          hist[best1P] += w1;
-          histTotal += w1;
-        }
-        if (best2P >= 0 && best2 >= 140) {
-          const w2 = eW * 0.35 * (best2 / 255);
-          hist[best2P] += w2;
-          histTotal += w2;
-        }
-      }
-
-      let vocalCenterMidi = Number.isFinite(dsp.medianMidi) ? dsp.medianMidi : 62;
-      if (histTotal > 1.0) {
-        let bestCenter = 62;
-        let bestBandScore = -1;
-        for (let candM = 49; candM <= 74; candM += 0.5) {
-          let bandSum = 0;
-          for (let p = 0; p < nBins; p++) {
-            const m = minMidi + p * stepMidi;
-            const d = (m - candM) / 5.5;
-            bandSum += hist[p] * Math.exp(-0.5 * d * d);
-          }
-          if (bandSum > bestBandScore) {
-            bestBandScore = bandSum;
-            bestCenter = candM;
-          }
-        }
-        vocalCenterMidi = bestCenter;
-      }
-
-      // Precalcular prior de tesitura y matriz de transición Viterbi entre estados (73x73)
-      const tessPrior = new Float32Array(nBins);
-      const binPc = new Uint8Array(nBins);
-      for (let p = 0; p < nBins; p++) {
-        const m = minMidi + p * stepMidi;
-        const d = (m - vocalCenterMidi) / 7.5;
-        tessPrior[p] = 0.22 * Math.exp(-0.5 * d * d);
-        binPc[p] = ((Math.round(m) % 12) + 12) % 12;
-      }
-      const transPen = new Float32Array(nBins);
-      for (let dp = 0; dp < nBins; dp++) {
-        const dMidi = dp * stepMidi;
-        let pen = 0;
-        if (dMidi <= 1.0) {
-          pen = 0;
-        } else if (dMidi <= 3.0) {
-          pen = 0.035 * (dMidi - 1.0);
-        } else if (dMidi <= 7.0) {
-          pen = 0.07 + 0.065 * (dMidi - 3.0);
-        } else {
-          pen = 0.33 + 0.115 * (dMidi - 7.0);
-        }
-        // Penalización extra contra saltos espurios exactos de ±1 octava (11..13 st)
-        if (dMidi >= 10.8 && dMidi <= 13.2) {
-          pen += 0.34;
-        }
-        transPen[dp] = pen;
-      }
-
-      const outMidiSal = new Float32Array(nSal);
-      const outConfSal = new Float32Array(nSal);
-      const ranges = (Array.isArray(segmentRanges) && segmentRanges.length > 0)
-        ? segmentRanges
-        : [[0, nSal - 1]];
-
-      const prevScore = new Float32Array(nBins);
-      const curScore = new Float32Array(nBins);
-
-      for (let ri = 0; ri < ranges.length; ri++) {
-        const s0 = Math.max(0, Math.min(nSal - 1, ranges[ri][0]));
-        const s1 = Math.max(s0, Math.min(nSal - 1, ranges[ri][1]));
-        const segLen = s1 - s0 + 1;
-        if (segLen <= 0) continue;
-
-        const backPtr = new Int16Array(segLen * nBins);
-        for (let t = 0; t < segLen; t++) {
-          const sf = s0 + t;
-          const rowOff = sf * nBins;
-          const sec = sf / salHz;
-          const cIdx = (chromaMasks && chromaMasks.length > 0)
-            ? Math.max(0, Math.min(chromaMasks.length - 1, Math.floor(sec * chromaHz)))
-            : -1;
-          const cMask = cIdx >= 0 ? chromaMasks[cIdx] : 0;
-
-          if (t === 0) {
-            for (let p = 0; p < nBins; p++) {
-              const pc = binPc[p];
-              const kBonus = (cMask && ((cMask & (1 << pc)) !== 0))
-                ? 0.06
-                : (scaleMask && scaleMask[pc] ? 0.03 : 0);
-              prevScore[p] = (grid[rowOff + p] / 255.0) + tessPrior[p] + kBonus;
-              backPtr[p] = -1;
-            }
-          } else {
-            const ptrOff = t * nBins;
-            for (let p = 0; p < nBins; p++) {
-              const pc = binPc[p];
-              const kBonus = (cMask && ((cMask & (1 << pc)) !== 0))
-                ? 0.06
-                : (scaleMask && scaleMask[pc] ? 0.03 : 0);
-              const emit = (grid[rowOff + p] / 255.0) + tessPrior[p] + kBonus;
-
-              let bestPrev = p;
-              let bestVal = -1e9;
-              // Explorar rango realista ±20 half-steps (±10 semitonos) por paso de 50 ms
-              const qLo = Math.max(0, p - 20);
-              const qHi = Math.min(nBins - 1, p + 20);
-              for (let q = qLo; q <= qHi; q++) {
-                const v = prevScore[q] - transPen[Math.abs(p - q)];
-                if (v > bestVal) {
-                  bestVal = v;
-                  bestPrev = q;
-                }
-              }
-              curScore[p] = emit + bestVal;
-              backPtr[ptrOff + p] = bestPrev;
-            }
-            prevScore.set(curScore);
-          }
-        }
-
-        // Backtracking del camino melódico óptimo
-        let bestEndP = 0;
-        let bestEndVal = -1e9;
-        for (let p = 0; p < nBins; p++) {
-          if (prevScore[p] > bestEndVal) {
-            bestEndVal = prevScore[p];
-            bestEndP = p;
-          }
-        }
-        const rawSegMidi = new Float32Array(segLen);
-        let curP = bestEndP;
-        for (let t = segLen - 1; t >= 0; t--) {
-          const sf = s0 + t;
-          const salVal = grid[sf * nBins + curP] / 255.0;
-          const cont = contrastArr ? contrastArr[sf] : 1.0;
-          rawSegMidi[t] = minMidi + curP * stepMidi;
-          outConfSal[sf] = Math.min(1.0, Math.max(0.05, salVal * Math.min(1.15, cont * 0.42)));
-          if (t > 0) {
-            const bp = backPtr[t * nBins + curP];
-            curP = bp >= 0 ? bp : curP;
-          }
-        }
-
-        // Suavizado mediano ligero de 3 frames (120ms) para limpiar micro-transitorios consonánticos sin perder agilidad
-        for (let t = 0; t < segLen; t++) {
-          const sf = s0 + t;
-          if (t > 0 && t + 1 < segLen) {
-            const a = rawSegMidi[t - 1];
-            const b = rawSegMidi[t];
-            const c = rawSegMidi[t + 1];
-            outMidiSal[sf] = (a <= b) ? (b <= c ? b : (a <= c ? c : a)) : (a <= c ? a : (b <= c ? c : b));
-          } else {
-            outMidiSal[sf] = rawSegMidi[t];
-          }
-        }
-      }
-
-      return { vocalCenterMidi, outMidiSal, outConfSal };
-    }
-
-    /**
-     * Refinador Viterbi sobre Ventanas de Letra 100% Sincronizada (<25 ms):
-     * Calcula la tesitura EXACTA del cantante únicamente en los segundos donde realmente canta letra
-     * (ignorando intros instrumentales y solos de guitarra) y ejecuta Viterbi frase a frase.
-     */
-    _refineVocalMelodyWithSyncedLyrics(dsp, syncedLines) {
-      if (!dsp || !dsp.salienceGrid || !Array.isArray(syncedLines) || syncedLines.length === 0) return false;
-      const nSal = dsp.nSalFrames || 0;
-      const salHz = dsp.salienceHz || 20;
-      const fps = dsp.frameHz || 100;
-      if (nSal < 4) return false;
-
-      const activeMask = new Uint8Array(nSal);
-      const segRanges = [];
-      for (let i = 0; i < syncedLines.length; i++) {
-        const l = syncedLines[i];
-        if (!l || l.isIntroCard || l.isMetadata || l.isCue) continue;
-        const sSec = Number(l.timeSec);
-        if (!Number.isFinite(sSec)) continue;
-        const nextLineSec = (i + 1 < syncedLines.length && Number.isFinite(Number(syncedLines[i + 1]?.timeSec)))
-          ? Number(syncedLines[i + 1].timeSec)
-          : (sSec + 7.5);
-        const rawESec = Number.isFinite(Number(l.endTimeSec)) ? Number(l.endTimeSec) : Math.min(sSec + 6.5, nextLineSec);
-        // Cubrir posibles colas sostenidas hasta la siguiente frase (o +2.5s) para que el Viterbi incluya todo el estribillo
-        const eSec = Math.min(nextLineSec, Math.max(rawESec, Math.min(sSec + 6.5, rawESec + 2.2)));
-        const f0 = Math.max(0, Math.floor((sSec - 0.18) * salHz));
-        const f1 = Math.min(nSal - 1, Math.ceil((Math.max(sSec + 0.35, eSec) + 0.18) * salHz));
-        if (f1 <= f0) continue;
-        for (let sf = f0; sf <= f1; sf++) activeMask[sf] = 1;
-        // Fusionar ventanas contiguas muy próximas (<= 0.45s) para mantener continuidad melódica intra-estrofa
-        if (segRanges.length > 0 && f0 <= segRanges[segRanges.length - 1][1] + Math.round(0.45 * salHz)) {
-          segRanges[segRanges.length - 1][1] = Math.max(segRanges[segRanges.length - 1][1], f1);
-        } else {
-          segRanges.push([f0, f1]);
-        }
-      }
-
-      if (segRanges.length === 0) return false;
-      const solved = this._solveViterbiOnSalienceGrid(dsp, activeMask, segRanges);
-      if (!solved) return false;
-
-      const { vocalCenterMidi, outMidiSal, outConfSal } = solved;
-      const vDb = dsp.vocEnergyDb;
-      const thVoc = Number.isFinite(dsp.thVoc) ? dsp.thVoc : -32;
-      const nFrames = dsp.nFrames || dsp.midiFrames.length;
-
-      // Proyectar la melodía Viterbi refinada a los frames de 100 Hz dentro de las frases cantadas
-      let refinedVoicedCount = 0;
-      for (let f = 0; f < nFrames; f++) {
-        const sf = Math.min(nSal - 1, Math.floor((f / fps) * salHz));
-        if (!activeMask[sf]) continue;
-        if (outMidiSal[sf] >= 45 && vDb[f] >= thVoc - 4.0) {
-          dsp.midiFrames[f] = outMidiSal[sf];
-          const conf = Math.max(0.25, outConfSal[sf]);
-          if (dsp.rawClarityFrames) {
-            dsp.rawClarityFrames[f] = conf;
-          }
-          if (vDb[f] >= thVoc - 2.0 && conf >= 0.36) refinedVoicedCount++;
-        }
-      }
-      dsp.voicedCount = Math.max(dsp.voicedCount || 0, refinedVoicedCount);
-      dsp.medianMidi = Math.round(vocalCenterMidi);
-      dsp.isLyricViterbiRefined = true;
-      dsp.hasStftViterbiMelody = true;
-      return true;
-    }
-
-    /**
-     * Extractor DSP Vocal de Estudio en 1 Pasada (100 Hz Envolvente + 20 Hz STFT 1024-pt @ 11 kHz
-     * Center-Vocal Isolation + Salience Armónica Anti-Subarmónicos + VAD VocalProb):
-     * 1) Envolvente formántica Mid-Side (280 - 3000 Hz) y flujo de ataque silábico (`vowelFlux`) a 100 Hz.
-     * 2) STFT 1024-pt @ 11.025 kHz (idéntica resolución espectral de 10.77 Hz/bin y ventana 92.9 ms que 2048-pt @ 22 kHz,
-     *    con 2.5x menos coste CPU) + máscara espectral de centro + sustracción de piso + suma armónica H1..H6.
-     * 3) Guarda `salienceGrid` + `vocalProb` (VAD + energía + armónicos + centro) y soporta `deferGlobalViterbi`
-     *    para ejecutar Viterbi una sola vez sobre las frases reales de la letra.
-     */
-    async _extractHighResVocalEnvelopeAndPitch(audioBuffer, token, onProgress, options = null) {
-      if (!audioBuffer) return null;
-      const sr = audioBuffer.sampleRate || 44100;
-      const hasStereo = audioBuffer.numberOfChannels > 1;
-      const ch0 = audioBuffer.getChannelData(0);
-      const ch1 = hasStereo ? audioBuffer.getChannelData(1) : ch0;
-      const dur = audioBuffer.duration || (ch0.length / sr);
-      if (dur < 10) return null;
-
-      const deferGlobalViterbi = Boolean(options && options.deferGlobalViterbi);
-      const karaokeEnv = (options && options.karaokeDspEnvelope) ? options.karaokeDspEnvelope : null;
-
-      const FRAME_HZ = 100; // 10ms por frame para ataques vocálicos precisos
-      const hopSamples = Math.max(1, Math.round(sr / FRAME_HZ));
-      const nFrames = Math.max(40, Math.floor(ch0.length / hopSamples));
-
-      const vocEnergyDb = new Float32Array(nFrames);
-      const vowelFlux = new Float32Array(nFrames);
-      const sibilantRatio = new Float32Array(nFrames);
-      const centerRatioFrames = new Float32Array(nFrames);
-      const rawClarityFrames = new Float32Array(nFrames);
-
-      // Diezmado x2 (~22.05 kHz, Nyquist > 11 kHz) en Fase 1: 2x más rápido preservando intactos formantes (280-3000 Hz) y sibilantes (3-6 kHz)
-      const step1 = Math.max(1, Math.round(sr / 22050));
-      const sr1 = sr / step1;
-      const dt = 1.0 / sr1;
-      const rcHpForm = 1.0 / (2.0 * Math.PI * 280.0);
-      const aHpForm = rcHpForm / (rcHpForm + dt);
-      const rcLpForm = 1.0 / (2.0 * Math.PI * 3000.0);
-      const aLpForm = dt / (rcLpForm + dt);
-
-      let hpForm = 0, prevMidForm = 0, lpForm = 0, lpForm2 = 0;
-      let globalMidSq = 0;
-      let globalSideSq = 0;
-      let lastYieldMs = performance.now();
-
-      // FASE 1: Envolvente vocal formántica 100 Hz + detección estéreo real
-      for (let f = 0; f < nFrames; f++) {
-        if ((f & 511) === 511) {
-          const nowMs = performance.now();
-          if (nowMs - lastYieldMs >= 28) {
-            if (token !== undefined && token !== null && token !== this._prepToken) return null;
-            if (onProgress) {
-              const p = 10 + Math.round((f / nFrames) * 24);
-              onProgress(p, `Analizando energía vocal (${Math.round((f / nFrames) * 100)}%)...`);
-            }
-            await new Promise(r => setTimeout(r, 0));
-            lastYieldMs = performance.now();
-          }
-        }
-
-        const base = f * hopSamples;
-        let sumVoc = 0;
-        let sumMid = 0;
-        let sumSide = 0;
-        let sumSib = 0;
-        let cnt = 0;
-        const limit = Math.min(hopSamples, ch0.length - base);
-
-        for (let i = 0; i < limit; i += step1) {
-          const idx = base + i;
-          const l = ch0[idx];
-          const r = ch1[idx];
-          const mid = 0.5 * (l + r);
-          const side = hasStereo ? 0.5 * (l - r) : 0;
-
-          hpForm = aHpForm * (hpForm + mid - prevMidForm);
-          prevMidForm = mid;
-          lpForm = lpForm + aLpForm * (hpForm - lpForm);
-          lpForm2 = lpForm2 + aLpForm * (lpForm - lpForm2);
-
-          const sib = hpForm - lpForm;
-          sumVoc += lpForm2 * lpForm2;
-          sumMid += mid * mid;
-          sumSide += side * side;
-          sumSib += sib * sib;
-          cnt++;
-        }
-
-        globalMidSq += sumMid;
-        globalSideSq += sumSide;
-
-        const invCnt = 1.0 / Math.max(1, cnt);
-        const rmsVoc = Math.sqrt(sumVoc * invCnt + 1e-12);
-        const rmsSide = Math.sqrt(sumSide * invCnt + 1e-12);
-        const rmsSib = Math.sqrt(sumSib * invCnt + 1e-12);
-        const centerFocus = Math.max(0.5, Math.min(4.0, rmsVoc / (rmsSide * 0.65 + 0.0004)));
-        centerRatioFrames[f] = rmsVoc / (rmsVoc + rmsSide * 0.85 + 0.0005);
-        vocEnergyDb[f] = 20 * Math.log10(rmsVoc) + 3.8 * Math.log2(centerFocus);
-        sibilantRatio[f] = rmsSib / (rmsVoc + 0.0005);
-      }
-
-      // Umbral vocal adaptativo más selectivo (submuestreo x4 para ordenar en <1ms)
-      const subLen = Math.max(1, (nFrames + 3) >> 2);
-      const sortedVoc = new Float32Array(subLen);
-      for (let i = 0, f = 0; i < subLen; i++, f += 4) {
-        sortedVoc[i] = vocEnergyDb[f < nFrames ? f : (nFrames - 1)];
-      }
-      sortedVoc.sort();
-      const p88Voc = sortedVoc[Math.floor(subLen * 0.88)] || -20;
-      const thVoc = Math.max(-40.0, p88Voc - 15.0);
-
-      for (let f = 4; f + 3 < nFrames; f++) {
-        if (vocEnergyDb[f] < thVoc - 5.5) continue;
-        const prevDip = Math.min(vocEnergyDb[f - 3], vocEnergyDb[f - 2], vocEnergyDb[f - 1]);
-        const curPeak = Math.max(vocEnergyDb[f], vocEnergyDb[f + 1]);
-        const rise = Math.max(0, curPeak - prevDip);
-        const consRelease = Math.max(0, sibilantRatio[f - 2] - sibilantRatio[f]) * 3.4;
-        const localMax = (vocEnergyDb[f] >= vocEnergyDb[f - 1] && vocEnergyDb[f] >= vocEnergyDb[f + 1]) ? 1.35 : 0;
-        vowelFlux[f] = rise + consRelease + localMax;
-      }
-
-      // FASE 2: STFT 1024-pt @ 11.025 kHz a 20 Hz (Aislamiento Vocal de Centro + Salience Armónica H1..H6)
-      const SAL_HZ = 20;
-      const MIN_MIDI = 45;
-      const STEP_MIDI = 0.5;
-      const N_BINS = 73; // MIDI 45.0 (LA2, 110Hz) .. 81.0 (LA5, 880Hz)
-      const { N: fftN, hann } = this._getFft1024Tables();
-      const decim = Math.max(1, Math.round(sr / 11025));
-      const sr11 = sr / decim;
-      const binHz = sr11 / fftN; // ~10.77 Hz por bin (idéntico a 2048-pt @ 22.05 kHz)
-      const maxBin = Math.min((fftN >> 1) - 8, Math.ceil(4550 / binHz));
-      const nSalFrames = Math.max(10, Math.floor(dur * SAL_HZ));
-      const salHopSrc = sr / SAL_HZ;
-      const useStereoCenterMask = Boolean(hasStereo && globalSideSq > globalMidSq * 0.025);
-      const vadCurvePre = (karaokeEnv && karaokeEnv.vadCurve && karaokeEnv.vadCurve.length > 0) ? karaokeEnv.vadCurve : null;
-      const vadHzPre = (karaokeEnv && karaokeEnv.frameHz) ? karaokeEnv.frameHz : 20;
-
-      // Peso espectral formántico vocal (elimina bombo/subgrave <115Hz, realza formantes 180-2800Hz)
-      const freqWeight = new Float32Array(maxBin + 4);
-      for (let k = 1; k <= maxBin + 2; k++) {
-        const hz = k * binHz;
-        if (hz < 105) {
-          freqWeight[k] = 0.0;
-        } else if (hz < 170) {
-          freqWeight[k] = 0.14 + 0.86 * ((hz - 105) / 65.0);
-        } else if (hz <= 2650) {
-          freqWeight[k] = 1.0;
-        } else if (hz <= 4500) {
-          freqWeight[k] = 1.0 - 0.62 * ((hz - 2650) / 1850.0);
-        } else {
-          freqWeight[k] = 0.30;
-        }
-      }
-
-      // Precalcular bins exactos de los 6 armónicos para cada uno de los 73 estados MIDI
-      const harmBins = new Int16Array(N_BINS * 6);
-      for (let p = 0; p < N_BINS; p++) {
-        const m = MIN_MIDI + p * STEP_MIDI;
-        const f0 = 440.0 * Math.pow(2.0, (m - 69.0) / 12.0);
-        for (let h = 1; h <= 6; h++) {
-          const b = Math.round((h * f0) / binHz);
-          harmBins[p * 6 + (h - 1)] = (b >= 2 && b <= maxBin) ? b : -1;
-        }
-      }
-
-      const salienceGrid = new Uint8Array(nSalFrames * N_BINS);
-      const salienceContrast = new Float32Array(nSalFrames);
-      const salFormantFlux = new Float32Array(nSalFrames);
-      const salHarmDb = new Float32Array(nSalFrames).fill(-60);
-      const formantBandEdgesHz = [220, 380, 580, 850, 1200, 1650, 2200, 2850, 3600];
-      const formantBandBins = new Int16Array(formantBandEdgesHz.length);
-      for (let b = 0; b < formantBandEdgesHz.length; b++) {
-        formantBandBins[b] = Math.max(2, Math.min(maxBin, Math.round(formantBandEdgesHz[b] / binHz)));
-      }
-      const curFormant = new Float32Array(8);
-      const prevFormant = new Float32Array(8);
-      let prevFormantValid = false;
-      let prevSalHarmDb = -60;
-      const reBuf = new Float32Array(fftN);
-      const imBuf = new Float32Array(fftN);
-      const cMag = new Float32Array(maxBin + 10);
-      const prefMag = new Float32Array(maxBin + 12);
-      const specPeak = new Float32Array(maxBin + 10);
-      const frameSal = new Float32Array(N_BINS);
-      const halfSpanSrc = Math.floor((fftN * decim) * 0.5);
-      const skipEnergyCut = thVoc - 6.5;
-
-      for (let sf = 0; sf < nSalFrames; sf++) {
-        if ((sf & 127) === 127) {
-          const nowMs = performance.now();
-          if (nowMs - lastYieldMs >= 28) {
-            if (token !== undefined && token !== null && token !== this._prepToken) return null;
-            if (onProgress) {
-              const p = 36 + Math.round((sf / nSalFrames) * 52);
-              onProgress(p, `Aislando voz principal y armónicos STFT (${Math.round((sf / nSalFrames) * 100)}%)...`);
-            }
-            await new Promise(r => setTimeout(r, 0));
-            lastYieldMs = performance.now();
-          }
-        }
-
-        const f100 = Math.min(nFrames - 1, Math.round((sf / SAL_HZ) * FRAME_HZ));
-        const eNow100 = vocEnergyDb[f100];
-        let skipByVad = false;
-        if (vadCurvePre && eNow100 < thVoc - 2.5) {
-          const vIdx = Math.min(vadCurvePre.length - 1, Math.round((sf / SAL_HZ) * vadHzPre));
-          if (vadCurvePre[vIdx] < 0.14) skipByVad = true;
-        }
-        if (eNow100 < skipEnergyCut || skipByVad) {
-          prevFormantValid = false;
-          prevSalHarmDb = -60;
-          continue;
-        }
-
-        const centerSrc = Math.round((sf + 0.5) * salHopSrc);
-        const startSrc = Math.max(0, Math.min(ch0.length - fftN * decim - 1, centerSrc - halfSpanSrc));
-        if (startSrc < 0 || startSrc + fftN * decim >= ch0.length) continue;
-
-        // Cargar Mid en parte real y Side en parte imaginaria (truco real-pair + promedio boxcar anti-aliasing)
-        if (decim === 4) {
-          for (let i = 0; i < fftN; i++) {
-            const idx0 = startSrc + (i << 2);
-            const l = 0.25 * (ch0[idx0] + ch0[idx0 + 1] + ch0[idx0 + 2] + ch0[idx0 + 3]);
-            const r = 0.25 * (ch1[idx0] + ch1[idx0 + 1] + ch1[idx0 + 2] + ch1[idx0 + 3]);
-            const w = hann[i];
-            reBuf[i] = 0.5 * (l + r) * w;
-            imBuf[i] = useStereoCenterMask ? (0.5 * (l - r) * w) : 0;
-          }
-        } else if (decim === 2) {
-          for (let i = 0; i < fftN; i++) {
-            const idx0 = startSrc + (i << 1);
-            const l = 0.5 * (ch0[idx0] + ch0[idx0 + 1]);
-            const r = 0.5 * (ch1[idx0] + ch1[idx0 + 1]);
-            const w = hann[i];
-            reBuf[i] = 0.5 * (l + r) * w;
-            imBuf[i] = useStereoCenterMask ? (0.5 * (l - r) * w) : 0;
-          }
-        } else {
-          for (let i = 0; i < fftN; i++) {
-            const idx = startSrc + i * decim;
-            const l = ch0[idx];
-            const r = ch1[idx];
-            const w = hann[i];
-            reBuf[i] = 0.5 * (l + r) * w;
-            imBuf[i] = useStereoCenterMask ? (0.5 * (l - r) * w) : 0;
-          }
-        }
-
-        this._fft1024InPlace(reBuf, imBuf);
-
-        // Separar M[k] y S[k] y aplicar máscara espectral de canal central (borra guitarras/pianos/cuerdas paneados)
-        cMag[0] = 0;
-        prefMag[0] = 0;
-        const magLim = maxBin + 6;
-        for (let k = 1; k <= magLim; k++) {
-          const nk = fftN - k;
-          const mRe = 0.5 * (reBuf[k] + reBuf[nk]);
-          const mIm = 0.5 * (imBuf[k] - imBuf[nk]);
-          const magM = Math.sqrt(mRe * mRe + mIm * mIm);
-          let val = magM;
-          if (useStereoCenterMask) {
-            const sRe = 0.5 * (imBuf[k] + imBuf[nk]);
-            const sIm = -0.5 * (reBuf[k] - reBuf[nk]);
-            const magS = Math.sqrt(sRe * sRe + sIm * sIm);
-            const panGain = Math.max(0.0, 1.0 - 1.38 * (magS / (magM + 1e-7)));
-            val = magM * panGain * Math.sqrt(panGain);
-          }
-          cMag[k] = val;
-          prefMag[k + 1] = prefMag[k] + val;
-        }
-
-        // Sustracción de piso espectral local + compresión sublineal rápida pk^0.625 (3 fsqrt vs Math.pow)
-        for (let k = 2; k <= maxBin; k++) {
-          const l0 = k > 7 ? (k - 6) : 1;
-          const l1 = k > 3 ? (k - 2) : 1;
-          const r0 = k + 2 < maxBin + 5 ? (k + 2) : (maxBin + 5);
-          const r1 = k + 6 < maxBin + 6 ? (k + 6) : (maxBin + 6);
-          const bgSum = (prefMag[l1 + 1] - prefMag[l0]) + (prefMag[r1 + 1] - prefMag[r0]);
-          const bgCnt = (l1 - l0 + 1) + (r1 - r0 + 1);
-          const pk = cMag[k] - 0.90 * (bgSum / bgCnt);
-          if (pk > 1e-5) {
-            const sq = Math.sqrt(pk);
-            specPeak[k] = (sq * Math.sqrt(Math.sqrt(sq))) * freqWeight[k];
-          } else {
-            specPeak[k] = 0;
-          }
-        }
-
-        // Suma armónica H1..H6 con rechazo anti-subarmónicos (evita octavas falsas f0/2)
-        let maxSal = 0;
-        let sumSal = 0;
-        for (let p = 0; p < N_BINS; p++) {
-          const hOff = p * 6;
-          let b, c, n1, n2;
-
-          b = harmBins[hOff];
-          const e1 = b >= 2 ? ((c = specPeak[b]), (n1 = specPeak[b - 1] * 0.72), (n2 = specPeak[b + 1] * 0.72), (c >= n1 ? (c >= n2 ? c : n2) : (n1 >= n2 ? n1 : n2))) : 0;
-          b = harmBins[hOff + 1];
-          const e2 = b >= 2 ? ((c = specPeak[b]), (n1 = specPeak[b - 1] * 0.72), (n2 = specPeak[b + 1] * 0.72), (c >= n1 ? (c >= n2 ? c : n2) : (n1 >= n2 ? n1 : n2))) : 0;
-          b = harmBins[hOff + 2];
-          const e3 = b >= 2 ? ((c = specPeak[b]), (n1 = specPeak[b - 1] * 0.72), (n2 = specPeak[b + 1] * 0.72), (c >= n1 ? (c >= n2 ? c : n2) : (n1 >= n2 ? n1 : n2))) : 0;
-          b = harmBins[hOff + 3];
-          const e4 = b >= 2 ? ((c = specPeak[b]), (n1 = specPeak[b - 1] * 0.72), (n2 = specPeak[b + 1] * 0.72), (c >= n1 ? (c >= n2 ? c : n2) : (n1 >= n2 ? n1 : n2))) : 0;
-          b = harmBins[hOff + 4];
-          const e5 = b >= 2 ? ((c = specPeak[b]), (n1 = specPeak[b - 1] * 0.72), (n2 = specPeak[b + 1] * 0.72), (c >= n1 ? (c >= n2 ? c : n2) : (n1 >= n2 ? n1 : n2))) : 0;
-          b = harmBins[hOff + 5];
-          const e6 = b >= 2 ? ((c = specPeak[b]), (n1 = specPeak[b - 1] * 0.72), (n2 = specPeak[b + 1] * 0.72), (c >= n1 ? (c >= n2 ? c : n2) : (n1 >= n2 ? n1 : n2))) : 0;
-
-          const oddE = 1.00 * e1 + 0.84 * e3 + 0.52 * e5;
-          const evenE = 0.92 * e2 + 0.66 * e4 + 0.36 * e6;
-          let sal = oddE + evenE;
-          if (sal > 0) {
-            if (e1 < 0.08 * (e2 + e3 + 1e-6)) {
-              sal *= 0.55;
-            }
-            const candMidi = MIN_MIDI + p * STEP_MIDI;
-            if (candMidi < 60.0 && oddE < 0.38 * evenE) {
-              sal *= 0.34;
-            }
-            const topE = Math.max(e1, e2, e3, e4, e5);
-            if (topE > 1e-6) {
-              const hTh = topE * 0.16;
-              let hCnt = 0;
-              if (e1 >= hTh) hCnt++;
-              if (e2 >= hTh) hCnt++;
-              if (e3 >= hTh) hCnt++;
-              if (e4 >= hTh) hCnt++;
-              if (e5 >= hTh) hCnt++;
-              sal *= (0.74 + 0.065 * hCnt);
-            }
-          }
-          frameSal[p] = sal;
-          if (sal > maxSal) maxSal = sal;
-          sumSal += sal;
-        }
-
-        // Flujo espectral de formantes vocales aisladas (8 bandas 220-3600 Hz sobre canal central Mid-Side)
-        let formNormSq = 0;
-        for (let b = 0; b < 8; b++) {
-          const b0 = formantBandBins[b];
-          const b1 = Math.max(b0, formantBandBins[b + 1]);
-          let bSum = 0;
-          for (let k = b0; k <= b1; k++) bSum += cMag[k];
-          const vLog = Math.log1p(bSum * 0.45);
-          curFormant[b] = vLog;
-          formNormSq += vLog * vLog;
-        }
-        const harmDbNow = maxSal > 1e-5 ? (20.0 * Math.log10(maxSal + 1e-5)) : -60;
-        salHarmDb[sf] = harmDbNow;
-        if (formNormSq > 1e-6) {
-          const invN = 1.0 / Math.sqrt(formNormSq);
-          let dot = 0;
-          for (let b = 0; b < 8; b++) {
-            curFormant[b] *= invN;
-            if (prevFormantValid) dot += curFormant[b] * prevFormant[b];
-          }
-          const cosDist = prevFormantValid ? Math.max(0, 1.0 - Math.min(1.0, dot)) : 0.14;
-          const harmRise = prevFormantValid ? Math.max(0, harmDbNow - prevSalHarmDb) : Math.max(0, Math.min(8, harmDbNow + 32));
-          salFormantFlux[sf] = cosDist * 22.0 + Math.min(4.2, harmRise * 0.42);
-          for (let b = 0; b < 8; b++) prevFormant[b] = curFormant[b];
-          prevFormantValid = true;
-        } else {
-          prevFormantValid = false;
-        }
-        prevSalHarmDb = harmDbNow;
-
-        if (maxSal > 1e-5) {
-          const invMax = 255.0 / maxSal;
-          const rowOff = sf * N_BINS;
-          for (let p = 0; p < N_BINS; p++) {
-            salienceGrid[rowOff + p] = Math.min(255, Math.round(frameSal[p] * invMax));
-          }
-          salienceContrast[sf] = maxSal / ((sumSal / N_BINS) + 1e-6);
-        }
-      }
-
-      // Interpolar suavemente flujo de formantes y energía armónica vocal de SAL_HZ (20 Hz) a 100 Hz
-      const vocalFormantFlux = new Float32Array(nFrames);
-      const vocalHarmonicDb = new Float32Array(nFrames).fill(-60);
-      const validHarmSamples = [];
-      for (let sf = 0; sf < nSalFrames; sf++) {
-        if (salHarmDb[sf] > -55) validHarmSamples.push(salHarmDb[sf]);
-      }
-      validHarmSamples.sort((a, b) => a - b);
-      const p85Harm = validHarmSamples.length > 10 ? validHarmSamples[Math.floor(validHarmSamples.length * 0.85)] : -12;
-      const thHarmDb = Math.max(-42, p85Harm - 16.5);
-      for (let f = 0; f < nFrames; f++) {
-        const pos = (f / FRAME_HZ) * SAL_HZ;
-        const s0 = Math.max(0, Math.min(nSalFrames - 1, Math.floor(pos)));
-        const s1 = Math.min(nSalFrames - 1, s0 + 1);
-        const frac = pos - s0;
-        vocalFormantFlux[f] = salFormantFlux[s0] * (1 - frac) + salFormantFlux[s1] * frac;
-        vocalHarmonicDb[f] = salHarmDb[s0] * (1 - frac) + salHarmDb[s1] * frac;
-      }
-
-      // Curva unificada vocalProb [0..1] a 100 Hz (VAD + energía formántica + armónicos STFT + foco central)
-      const vadCurve = (karaokeEnv && karaokeEnv.vadCurve && karaokeEnv.vadCurve.length > 0) ? karaokeEnv.vadCurve : null;
-      const vadOffset = (karaokeEnv && karaokeEnv.vadOffset && karaokeEnv.vadOffset.length > 0) ? karaokeEnv.vadOffset : null;
-      const vadHz = (karaokeEnv && karaokeEnv.frameHz) ? karaokeEnv.frameHz : 20;
-      const vocalProb = new Float32Array(nFrames);
-      for (let f = 0; f < nFrames; f++) {
-        const eScore = Math.max(0, Math.min(1, (vocEnergyDb[f] - (thVoc - 5.5)) / 14.0));
-        const hScore = Math.max(0, Math.min(1, (vocalHarmonicDb[f] - (thHarmDb - 4.0)) / 14.0));
-        const cScore = Math.max(0, Math.min(1, (centerRatioFrames[f] - 0.30) / 0.35));
-        if (vadCurve) {
-          const vPos = (f / FRAME_HZ) * vadHz;
-          const v0 = Math.max(0, Math.min(vadCurve.length - 1, Math.floor(vPos)));
-          const v1 = Math.min(vadCurve.length - 1, v0 + 1);
-          const vFrac = vPos - v0;
-          const vadVal = vadCurve[v0] * (1 - vFrac) + vadCurve[v1] * vFrac;
-          vocalProb[f] = eScore <= 0.02
-            ? (vadVal * 0.20)
-            : Math.min(1.0, vadVal * 0.50 + eScore * 0.22 + hScore * 0.18 + cScore * 0.10);
-        } else {
-          vocalProb[f] = Math.min(1.0, eScore * 0.45 + hScore * 0.35 + cScore * 0.20);
-        }
-      }
-
-      const harmonyProfile = this._extractMusicalKeyAndChroma(audioBuffer);
-
-      const midiFrames = new Float32Array(nFrames);
-      const dspProfile = {
-        frameHz: FRAME_HZ,
-        nFrames,
-        hopSec: 1 / FRAME_HZ,
-        vocEnergyDb,
-        vowelFlux,
-        vocalFormantFlux,
-        vocalHarmonicDb,
-        thHarmDb,
-        centerRatioFrames,
-        vadCurve,
-        vadOffset,
-        vadHz,
-        vocalProb,
-        thVoc,
-        midiFrames,
-        rawClarityFrames,
-        vocalIslands: [],
-        firstVocalSec: 0,
-        medianMidi: 62,
-        voicedCount: 0,
-        songKeyPc: harmonyProfile ? harmonyProfile.keyPc : 0,
-        songMode: harmonyProfile ? harmonyProfile.mode : 'major',
-        songKeyNameEs: harmonyProfile ? harmonyProfile.keyNameEs : '',
-        songKeyShortEs: harmonyProfile ? harmonyProfile.keyShortEs : '',
-        scaleMask: harmonyProfile ? harmonyProfile.scaleMask : null,
-        chromaMaskFrames: harmonyProfile ? harmonyProfile.chromaMaskFrames : null,
-        chromaFrameHz: harmonyProfile ? harmonyProfile.chromaFrameHz : 2,
-        salienceGrid,
-        salienceContrast,
-        nSalFrames,
-        salienceHz: SAL_HZ,
-        salienceMinMidi: MIN_MIDI,
-        salienceStepMidi: STEP_MIDI,
-        salienceBins: N_BINS,
-        hasStftViterbiMelody: true,
-        isLyricViterbiRefined: false,
-        audioRibbons: []
-      };
-
-      // FASE 3: Resolver Viterbi global solo si no se difiere al refinador guiado por frases de letra
-      let voicedCount = 0;
-      if (!deferGlobalViterbi) {
-        const solvedGlobal = this._solveViterbiOnSalienceGrid(dspProfile, null, null);
-        if (solvedGlobal) {
-          dspProfile.medianMidi = Math.round(solvedGlobal.vocalCenterMidi);
-          for (let f = 0; f < nFrames; f++) {
-            if (vocEnergyDb[f] < thVoc - 3.0) continue;
-            const sf = Math.min(nSalFrames - 1, Math.floor((f / FRAME_HZ) * SAL_HZ));
-            const m = solvedGlobal.outMidiSal[sf];
-            const conf = solvedGlobal.outConfSal[sf];
-            if (m >= 45 && conf >= 0.30) {
-              midiFrames[f] = m;
-              rawClarityFrames[f] = conf;
-              if (vocEnergyDb[f] >= thVoc - 1.5 && conf >= 0.40) voicedCount++;
-            }
-          }
-        }
-      }
-      dspProfile.voicedCount = voicedCount;
-
-      // Detectar islas vocales reales (segmentos con actividad vocal sostenida usando vocalProb + armónicos)
-      const vocalIslands = [];
-      const minIslandFrames = Math.round(0.28 * FRAME_HZ);
-      const maxGapFrames = Math.round(0.22 * FRAME_HZ);
-      let inIsland = false;
-      let islandStartF = 0;
-      let silentGapF = 0;
-      let voicedInIsland = 0;
-
-      for (let f = 0; f < nFrames; f++) {
-        const isVoiced = deferGlobalViterbi
-          ? (vocalProb[f] >= 0.48 && vocEnergyDb[f] >= thVoc - 2.0 && vocalHarmonicDb[f] >= thHarmDb - 2.0)
-          : (vocalProb[f] >= 0.42 && vocEnergyDb[f] >= thVoc - 1.8 && midiFrames[f] >= 45 && rawClarityFrames[f] >= 0.36);
-        if (isVoiced) {
-          if (!inIsland) {
-            inIsland = true;
-            islandStartF = f;
-            voicedInIsland = 1;
-          } else {
-            voicedInIsland++;
-          }
-          silentGapF = 0;
-        } else if (inIsland) {
-          silentGapF++;
-          if (silentGapF >= maxGapFrames) {
-            const islandEndF = f - silentGapF;
-            if ((islandEndF - islandStartF) >= minIslandFrames && voicedInIsland >= Math.round(0.18 * FRAME_HZ)) {
-              vocalIslands.push({
-                startSec: +(islandStartF / FRAME_HZ).toFixed(3),
-                endSec: +(islandEndF / FRAME_HZ).toFixed(3)
-              });
-            }
-            inIsland = false;
-            silentGapF = 0;
-            voicedInIsland = 0;
-          }
-        }
-      }
-      if (inIsland && (nFrames - 1 - islandStartF) >= minIslandFrames) {
-        vocalIslands.push({
-          startSec: +(islandStartF / FRAME_HZ).toFixed(3),
-          endSec: +((nFrames - 1) / FRAME_HZ).toFixed(3)
-        });
-      }
-
-      dspProfile.vocalIslands = vocalIslands;
-      dspProfile.firstVocalSec = vocalIslands.length > 0 ? vocalIslands[0].startSec : 0;
-      return dspProfile;
-    }
-
-    /**
-     * Extractor Armónico de Tonalidad y Acordes en Vivo (Chromagram 12 tonos @ 2 Hz + Krumhansl-Schmuckler):
-     * Analiza 3 octavas musicales (DO3-SI5) directamente sobre el AudioBuffer en <40 ms para determinar:
-     * - La tonalidad exacta de la canción (p. ej. "LA menor", "DO mayor") y su escala diatónica (7 notas)
-     * - La máscara de acordes activos cada 0.50s (chromaMaskFrames) para puntuar armonías reales
-     *   y ajustar el contorno melódico a notas 100% coherentes con la canción.
-     */
-    _extractMusicalKeyAndChroma(audioBuffer) {
-      if (!audioBuffer) return null;
-      const sr = audioBuffer.sampleRate || 44100;
-      const ch0 = audioBuffer.getChannelData(0);
-      const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
-      const dur = audioBuffer.duration || (ch0.length / sr);
-      if (dur < 5) return null;
-
-      // Diezmado limpio a ~2756 Hz (Nyquist ~1378 Hz > SI5 988 Hz) con ventana de 384 muestras (~139 ms) a 2 Hz
-      const decim = Math.max(1, Math.round(sr / 2756.25));
-      const srEff = sr / decim;
-      const winLen = 384;
-      const chromaFrameHz = 2; // 0.50s por frame (~3x más rápido que 4 Hz x 512)
-      const hopSrc = Math.max(1, Math.round(sr / chromaFrameHz));
-      const nChroma = Math.max(1, Math.floor(ch0.length / hopSrc));
-
-      // Precalcular coeficientes Goertzel para 36 semitonos (MIDI 48=DO3 a MIDI 83=SI5) + ventana Hann
-      const nBins = 36;
-      const binCoeffs = new Float32Array(nBins);
-      for (let b = 0; b < nBins; b++) {
-        const midi = 48 + b;
-        const freq = 440.0 * Math.pow(2, (midi - 69) / 12);
-        const omega = (2.0 * Math.PI * freq) / srEff;
-        binCoeffs[b] = 2.0 * Math.cos(omega);
-      }
-      const hann = new Float32Array(winLen);
-      for (let i = 0; i < winLen; i++) {
-        hann[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / (winLen - 1)));
-      }
-      const frameBuf = new Float32Array(winLen);
-      const rawChroma = new Float32Array(nChroma * 12);
-      const globalChroma = new Float64Array(12);
-
-      for (let cf = 0; cf < nChroma; cf++) {
-        const base = cf * hopSrc;
-        if (base + winLen * decim >= ch0.length) break;
-        let sq = 0;
-        for (let i = 0; i < winLen; i++) {
-          const idx = base + i * decim;
-          const s = 0.5 * (ch0[idx] + ch1[idx]) * hann[i];
-          frameBuf[i] = s;
-          sq += s * s;
-        }
-        if (sq < 1e-6) continue;
-
-        const rowOff = cf * 12;
-        for (let b = 0; b < nBins; b++) {
-          const coeff = binCoeffs[b];
-          let s1 = 0;
-          let s2 = 0;
-          for (let i = 0; i < winLen; i++) {
-            const s0 = frameBuf[i] + coeff * s1 - s2;
-            s2 = s1;
-            s1 = s0;
-          }
-          const power = Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2);
-          const pc = b % 12;
-          const octW = b < 12 ? 0.85 : (b < 24 ? 1.15 : 0.90);
-          const val = Math.sqrt(power) * octW;
-          rawChroma[rowOff + pc] += val;
-          globalChroma[pc] += val;
-        }
-      }
-
-      // Perfiles Krumhansl-Schmuckler para detectar la tonalidad exacta (Mayor o Menor)
-      const MAJ_PROF = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
-      const MIN_PROF = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
-      const NOTE_NAMES_ES = ['DO', 'DO#', 'RE', 'MIb', 'MI', 'FA', 'FA#', 'SOL', 'SOL#', 'LA', 'SIb', 'SI'];
-
-      let meanG = 0;
-      for (let p = 0; p < 12; p++) meanG += globalChroma[p];
-      meanG /= 12;
-
-      const corrProfile = (prof, shift) => {
-        let meanP = 0;
-        for (let p = 0; p < 12; p++) meanP += prof[p];
-        meanP /= 12;
-        let num = 0, denG = 0, denP = 0;
-        for (let p = 0; p < 12; p++) {
-          const dg = globalChroma[(p + shift) % 12] - meanG;
-          const dp = prof[p] - meanP;
-          num += dg * dp;
-          denG += dg * dg;
-          denP += dp * dp;
-        }
-        return num / (Math.sqrt(denG * denP) + 1e-9);
-      };
-
-      let bestKeyPc = 0;
-      let bestMode = 'major';
-      let bestCorr = -999;
-      for (let shift = 0; shift < 12; shift++) {
-        const cMaj = corrProfile(MAJ_PROF, shift);
-        if (cMaj > bestCorr) {
-          bestCorr = cMaj;
-          bestKeyPc = shift;
-          bestMode = 'major';
-        }
-        const cMin = corrProfile(MIN_PROF, shift);
-        if (cMin > bestCorr) {
-          bestCorr = cMin;
-          bestKeyPc = shift;
-          bestMode = 'minor';
-        }
-      }
-
-      const scaleOffsets = bestMode === 'major'
-        ? [0, 2, 4, 5, 7, 9, 11]
-        : [0, 2, 3, 5, 7, 8, 10];
-      const scaleMask = new Uint8Array(12);
-      for (const off of scaleOffsets) scaleMask[(bestKeyPc + off) % 12] = 1;
-
-      // Suavizado temporal (±1 frame = 0.75s) y extracción de los 4 tonos armónicos dominantes por frame
-      const chromaMaskFrames = new Uint16Array(nChroma);
-      const tmpScores = new Float32Array(12);
-      for (let cf = 0; cf < nChroma; cf++) {
-        const fLo = Math.max(0, cf - 1);
-        const fHi = Math.min(nChroma - 1, cf + 1);
-        for (let pc = 0; pc < 12; pc++) {
-          let sum = 0;
-          for (let k = fLo; k <= fHi; k++) {
-            const w = k === cf ? 1.4 : 0.8;
-            sum += rawChroma[k * 12 + pc] * w;
-          }
-          // Ligero sesgo armónico hacia la escala real de la canción
-          tmpScores[pc] = sum * (scaleMask[pc] ? 1.18 : 0.86);
-        }
-        const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].sort((a, b) => tmpScores[b] - tmpScores[a]);
-        const topVal = tmpScores[order[0]] || 0;
-        let mask = 0;
-        if (topVal > 1e-5) {
-          for (let r = 0; r < 4; r++) {
-            const pc = order[r];
-            if (r < 3 || tmpScores[pc] >= topVal * 0.48) {
-              mask |= (1 << pc);
-            }
-          }
-        } else {
-          // Respaldo: tríada tónica de la canción
-          mask |= (1 << bestKeyPc) | (1 << ((bestKeyPc + (bestMode === 'major' ? 4 : 3)) % 12)) | (1 << ((bestKeyPc + 7) % 12));
-        }
-        chromaMaskFrames[cf] = mask;
-      }
-
-      const rootName = NOTE_NAMES_ES[bestKeyPc] || 'DO';
-      return {
-        keyPc: bestKeyPc,
-        mode: bestMode,
-        keyNameEs: `${rootName} ${bestMode === 'major' ? 'mayor' : 'menor'}`,
-        keyShortEs: `${rootName}${bestMode === 'major' ? '' : 'm'}`,
-        scaleMask,
-        chromaMaskFrames,
-        chromaFrameHz
-      };
-    }
-
-    /**
-     * Constructor de Cintas Vocales Ancladas 100% al Audio Real (0.000 ms desfase, CERO dependencia de LRC):
-     * - Segmentos melódicos tonales ('melody'): voz centrada con F0 estable y alta claridad -> cuantizados
-     *   a la escala/acorde real de la canción para eliminar notas falsas de guitarra o armónicos.
-     * - Zonas de armonía libre / ritmo ('harmony'): voz cantada rápida, rasgada o sobre mezcla densa
-     *   donde el F0 monofónico no es seguro -> NUNCA inventa notas aleatorias; puntúa cualquier nota
-     *   afinada en el acorde/escala real del instante.
-     */
-    _buildAudioLockedVocalRibbons(dsp, actualDurSec = 195) {
-      if (!dsp || !dsp.vocEnergyDb || !dsp.midiFrames) return [];
-      const fps = dsp.frameHz || 100;
-      const nFrames = dsp.nFrames || dsp.vocEnergyDb.length;
-      const vDb = dsp.vocEnergyDb;
-      const vMidi = dsp.midiFrames;
-      const vClar = dsp.rawClarityFrames;
-      const vCent = dsp.centerRatioFrames;
-      const thVoc = Number.isFinite(dsp.thVoc) ? dsp.thVoc : -32;
-      const scaleMask = dsp.scaleMask;
-      const chromaMasks = dsp.chromaMaskFrames;
-      const chromaHz = dsp.chromaFrameHz || 4;
-      const baseCenterMidi = Number.isFinite(dsp.medianMidi) ? dsp.medianMidi : 62;
-
-      const getChordMaskAt = (sec) => {
-        if (!chromaMasks || chromaMasks.length === 0) return 0;
-        const idx = Math.max(0, Math.min(chromaMasks.length - 1, Math.floor(sec * chromaHz)));
-        return chromaMasks[idx];
-      };
-
-      const quantizeToMusicalScale = (rawM, sec) => {
-        const nearest = Math.round(rawM);
-        const pc = ((nearest % 12) + 12) % 12;
-        const cMask = getChordMaskAt(sec);
-        if ((cMask & (1 << pc)) !== 0) return nearest;
-        if (scaleMask && scaleMask[pc]) return nearest;
-        // Si está fuera de la escala y un semitono adyacente pertenece al acorde en vivo (<= 0.72 st), ajustar suavemente
-        let bestM = nearest;
-        let bestDist = 99;
-        for (const cand of [nearest - 1, nearest + 1]) {
-          const cPc = ((cand % 12) + 12) % 12;
-          const dist = Math.abs(rawM - cand);
-          const inChord = (cMask & (1 << cPc)) !== 0;
-          const inScale = Boolean(scaleMask && scaleMask[cPc]);
-          if (inChord && dist <= 0.85 && dist < bestDist) {
-            bestDist = dist;
-            bestM = cand;
-          } else if (inScale && dist <= 0.68 && dist < bestDist) {
-            bestDist = dist;
-            bestM = cand;
-          }
-        }
-        return bestM;
-      };
-
-      const pickNearestChordMidi = (refMidi, sec) => {
-        const cMask = getChordMaskAt(sec);
-        const base = Math.round(refMidi);
-        let bestM = base;
-        let bestScore = -1e9;
-        for (let m = base - 5; m <= base + 5; m++) {
-          const pc = ((m % 12) + 12) % 12;
-          const inChord = (cMask & (1 << pc)) !== 0;
-          const inScale = Boolean(scaleMask && scaleMask[pc]);
-          if (!inChord && !inScale) continue;
-          const sc = (inChord ? 4.0 : 1.5) - Math.abs(m - refMidi) * 0.65;
-          if (sc > bestScore) {
-            bestScore = sc;
-            bestM = m;
-          }
-        }
-        return bestM;
-      };
-
-      // Umbral dedicado de voz principal para cintas vocales: evita falsas notas en intros instrumentales suaves
-      const sortedVocE = Array.from(vDb).sort((a, b) => a - b);
-      const p90VocE = sortedVocE[Math.floor(sortedVocE.length * 0.90)] || -18;
-      const ribbonGateDb = Math.max(thVoc + 2.5, p90VocE - 13.5);
-
-      // Clasificar cada frame de 10 ms en: 0 = silencio/instrumental, 1 = voz armonía/ritmo, 2 = voz melódica tonal
-      const state = new Uint8Array(nFrames);
-      const qMidi = new Float32Array(nFrames);
-      for (let f = 0; f < nFrames; f++) {
-        const eDb = vDb[f];
-        const cent = vCent ? vCent[f] : 0.65;
-        const isVocalActive = eDb >= ribbonGateDb && cent >= 0.42;
-        if (!isVocalActive) continue;
-        const m = vMidi[f];
-        const cl = vClar ? vClar[f] : 0;
-        if (m >= 46 && m <= 82 && cl >= 0.61) {
-          state[f] = 2;
-          qMidi[f] = quantizeToMusicalScale(m, f / fps);
-        } else if (eDb >= ribbonGateDb + 1.6 && cent >= 0.48) {
-          state[f] = 1;
-        }
-      }
-
-      // Cerrar micro-cortes consonánticos de <= 70 ms dentro de una misma nota o frase vocal
-      const maxBridge = Math.round(0.07 * fps);
-      let fIdx = 0;
-      while (fIdx < nFrames) {
-        if (state[fIdx] === 0) {
-          const gStart = fIdx;
-          while (fIdx < nFrames && state[fIdx] === 0) fIdx++;
-          const gLen = fIdx - gStart;
-          if (gStart > 0 && fIdx < nFrames && gLen <= maxBridge) {
-            const leftSt = state[gStart - 1];
-            const rightSt = state[fIdx];
-            if (leftSt === 2 && rightSt === 2 && Math.abs(qMidi[gStart - 1] - qMidi[fIdx]) <= 1.0) {
-              for (let k = gStart; k < fIdx; k++) { state[k] = 2; qMidi[k] = qMidi[gStart - 1]; }
-            } else if (leftSt >= 1 && rightSt >= 1) {
-              for (let k = gStart; k < fIdx; k++) { state[k] = 1; }
-            }
-          }
-        } else {
-          fIdx++;
-        }
-      }
-
-      const ribbons = [];
-      let ribbonId = 0;
-      let lastCleanMidi = baseCenterMidi;
-      let f = 0;
-
-      while (f < nFrames) {
-        const st = state[f];
-        if (st === 0) {
-          f++;
-          continue;
-        }
-
-        if (st === 2) {
-          const segStart = f;
-          let sumM = qMidi[f];
-          let cnt = 1;
-          f++;
-          const maxFrames = Math.round(2.35 * fps);
-          while (f < nFrames && state[f] === 2 && (f - segStart) < maxFrames) {
-            const avgM = sumM / cnt;
-            if (Math.abs(qMidi[f] - avgM) > 1.35) break;
-            sumM += qMidi[f];
-            cnt++;
-            f++;
-          }
-          const durSeg = cnt / fps;
-          if (durSeg >= 0.17) {
-            const sSec = segStart / fps;
-            const eSec = Math.min(actualDurSec, (segStart + cnt) / fps);
-            const medMidi = quantizeToMusicalScale(sumM / cnt, 0.5 * (sSec + eSec));
-            lastCleanMidi = medMidi;
-            ribbons.push({
-              id: ribbonId++,
-              kind: 'melody',
-              startSec: +sSec.toFixed(3),
-              endSec: +eSec.toFixed(3),
-              midi: medMidi,
-              freqHz: Math.round(this.midiToFreqHz(medMidi)),
-              chordMask: getChordMaskAt(0.5 * (sSec + eSec)),
-              text: '',
-              displayText: '',
-              isGolden: false,
-              hitFrames: 0,
-              totalFrames: 0,
-              fillRatio: 0,
-              goldenAwarded: false,
-              dspReal: true
-            });
-          }
-        } else {
-          const segStart = f;
-          const maxFrames = Math.round(2.8 * fps);
-          while (f < nFrames && state[f] === 1 && (f - segStart) < maxFrames) f++;
-          const durSeg = (f - segStart) / fps;
-          if (durSeg >= 0.28) {
-            const sSec = segStart / fps;
-            const eSec = Math.min(actualDurSec, f / fps);
-            const harmMidi = pickNearestChordMidi(lastCleanMidi, 0.5 * (sSec + eSec));
-            ribbons.push({
-              id: ribbonId++,
-              kind: 'harmony',
-              startSec: +sSec.toFixed(3),
-              endSec: +eSec.toFixed(3),
-              midi: harmMidi,
-              freqHz: Math.round(this.midiToFreqHz(harmMidi)),
-              chordMask: getChordMaskAt(0.5 * (sSec + eSec)),
-              text: '',
-              displayText: '',
-              isGolden: false,
-              hitFrames: 0,
-              totalFrames: 0,
-              fillRatio: 0,
-              goldenAwarded: false,
-              dspReal: true
-            });
-          }
-        }
-      }
-
-      // Fusionar cintas adyacentes idénticas muy próximas (< 90 ms) y marcar notas doradas en finales melódicos sostenidos
-      const merged = [];
-      for (let i = 0; i < ribbons.length; i++) {
-        const cur = ribbons[i];
-        const prev = merged.length > 0 ? merged[merged.length - 1] : null;
-        if (
-          prev &&
-          prev.kind === cur.kind &&
-          (cur.startSec - prev.endSec) <= 0.09 &&
-          (cur.kind === 'harmony' || Math.abs(prev.midi - cur.midi) < 0.5) &&
-          (cur.endSec - prev.startSec) <= 2.9
-        ) {
-          prev.endSec = cur.endSec;
-        } else {
-          if (prev && cur.startSec < prev.endSec + 0.025) {
-            cur.startSec = +(prev.endSec + 0.025).toFixed(3);
-            if (cur.endSec < cur.startSec + 0.14) continue;
-          }
-          cur.id = merged.length;
-          merged.push(cur);
-        }
-      }
-
-      let melIdx = 0;
-      for (let i = 0; i < merged.length; i++) {
-        const r = merged[i];
-        if (r.kind === 'melody') {
-          const d = r.endSec - r.startSec;
-          if (d >= 0.52 && (melIdx % 5 === 2 || d >= 0.95)) {
-            r.isGolden = true;
-          }
-          melIdx++;
-        }
-      }
-
-      return merged;
-    }
-
-    /**
-     * Alineador Acústico de Sílabas Viterbi-DTW a 100 Hz (10 ms):
-     * Garantiza que NINGUNA línea ni sílaba empiece antes de `firstVocalSec` (saltando intros instrumentales)
-     * y ancla cada sílaba fonética a los picos de apertura vocálica reales (`vowelFlux`) del audio.
-     */
-    _alignSyllablesWithVocalProfile(key, linesArr, vocalProfile, actualDurSec = 195) {
-      if (!Array.isArray(linesArr) || linesArr.length === 0) return [];
-
-      // Clonar entradas sincronizando _origTimeSec al timeSec vigente para nunca mutar ni revertir calibraciones IA/manuales
-      const workLines = linesArr.map((l) => {
-        if (!l) return l;
-        const liveT = Number.isFinite(Number(l.timeSec)) ? Number(l.timeSec) : (Number(l._origTimeSec) || 0);
-        return {
-          ...l,
-          timeSec: liveT,
-          _origTimeSec: liveT
-        };
-      });
-
-      // Solo usar el fallback léxico heredado si NO disponemos de perfil acústico del audio real
-      // (antes sobrescribía endTimeSec a words*0.41+0.34s cortando estribillos sostenidos 2-3s antes).
-      if ((!vocalProfile || !vocalProfile.vocEnergyDb) && this.karaokeService && typeof this.karaokeService._computeAcousticSyllablesForLines === 'function') {
-        try {
-          this.karaokeService._computeAcousticSyllablesForLines(key, workLines);
-        } catch (_) {}
-      }
-
-      // Recolectar índices de líneas válidas (incluyendo barras guía silenciosas durante transcripción IA)
-      const validIndices = [];
-      for (let i = 0; i < workLines.length; i++) {
-        const l = workLines[i];
-        if (!l || l.isIntroCard || l.isMetadata || l.isCue) continue;
-        if (l._isAcousticVocalIsland && Array.isArray(l.singstarSyllables) && l.singstarSyllables.length > 0) {
-          validIndices.push(i);
-          continue;
-        }
-        const txt = repairSpanishBrokenAccents(String(l.text || '').trim());
-        if (!txt || /^[\(\[♪♫]/.test(txt)) continue;
-        validIndices.push(i);
-      }
-
-      const outLines = [];
-      let prevLineEndSec = 0;
-
-      for (let vi = 0; vi < validIndices.length; vi++) {
-        const li = validIndices[vi];
-        const line = workLines[li];
-        const origTimeSec = Number.isFinite(Number(line.timeSec))
-          ? Number(line.timeSec)
-          : (Number(line._origTimeSec) || 0);
-
-        // Barras guía silenciosas de islas vocales reales (sin texto inventado)
-        if (line._isAcousticVocalIsland && Array.isArray(line.singstarSyllables) && line.singstarSyllables.length > 0) {
-          outLines.push({
-            ...line,
-            _origTimeSec: origTimeSec
-          });
-          prevLineEndSec = Math.max(prevLineEndSec, (Number(line.endTimeSec) || origTimeSec) + 0.02);
-          continue;
-        }
-
-        const cleanText = repairSpanishBrokenAccents(String(line.text || '').trim());
-
-        if (line._isWhisperAudioDerived && Array.isArray(line.singstarSyllables) && line.singstarSyllables.length > 0) {
-          outLines.push({
-            ...line,
-            _origTimeSec: origTimeSec
-          });
-          prevLineEndSec = Math.max(prevLineEndSec, (Number(line.endTimeSec) || origTimeSec) + 0.02);
-          continue;
-        }
-
-        // Ancla temporal constante y verificada (SIN deformación decaying de intro)
-        const anchoredBaseSec = Math.max(0, Number(line.timeSec) || origTimeSec);
-
-        const defaultEndSpan = Math.max(
-          anchoredBaseSec + 7.2,
-          Number.isFinite(Number(line.endTimeSec)) && Number(line.endTimeSec) > anchoredBaseSec
-            ? (Number(line.endTimeSec) + 2.4)
-            : (anchoredBaseSec + 7.2)
-        );
-        let nextAnchoredSec = Math.min(actualDurSec, defaultEndSpan);
-        if (vi + 1 < validIndices.length) {
-          const nextLine = workLines[validIndices[vi + 1]];
-          const nextSec = Number(nextLine.timeSec);
-          if (Number.isFinite(nextSec)) {
-            nextAnchoredSec = Math.max(anchoredBaseSec + 0.50, nextSec);
-          }
-        }
-        if (Number.isFinite(Number(line._hardNextLineStartSec)) && Number(line._hardNextLineStartSec) > anchoredBaseSec + 0.45) {
-          nextAnchoredSec = Math.min(nextAnchoredSec, Number(line._hardNextLineStartSec));
-        }
-
-        // NUNCA permitir que prevLineEndSec arrastre la línea actual más allá de su ancla real
-        const rawStartSec = Math.min(
-          nextAnchoredSec - 0.40,
-          Math.max(anchoredBaseSec, Math.min(prevLineEndSec, anchoredBaseSec + 0.14))
-        );
-        const maxWindowEndSec = Math.max(rawStartSec + 0.42, Math.min(nextAnchoredSec - 0.04, rawStartSec + 11.0));
-
-        const hasFullStftProf = Boolean(vocalProfile && vocalProfile.hasStftViterbiMelody && vocalProfile.vocalFormantFlux);
-        const canUpgradeAcousticWords = Boolean((line._hasAcousticGeneratedWords || line._fromSegmentWhisper) && hasFullStftProf && !line._hasFullStftSyllables);
-
-        // Caso A: La línea tiene timestamps verificados por palabra (DTW real o LRC palabra a palabra) coherentes con rawStartSec
-        const hasCoherentVerifiedWords = Boolean(
-          !canUpgradeAcousticWords &&
-          !line._fromSegmentWhisper &&
-          (!line._hasAcousticGeneratedWords || line._whisperRefined) &&
-          Array.isArray(line.words) &&
-          line.words.length >= 2 &&
-          Number.isFinite(Number(line.words[0]?.timeSec)) &&
-          Math.abs(Number(line.words[0].timeSec) - rawStartSec) <= 0.85
-        );
-        if (hasCoherentVerifiedWords) {
-          const syls = [];
-          for (let wi = 0; wi < line.words.length; wi++) {
-            const w = line.words[wi];
-            const rawToken = repairSpanishBrokenAccents(String(w.text || ''));
-            const trimmed = rawToken.trim();
-            if (!trimmed) continue;
-            const sSec = Math.max(rawStartSec - 0.06, Number(w.timeSec) || rawStartSec);
-            const nextW = line.words[wi + 1];
-            let eSec = nextW
-              ? Math.max(sSec + 0.085, Math.min(maxWindowEndSec, Number(nextW.timeSec) - 0.012))
-              : Math.max(sSec + 0.15, Math.min(maxWindowEndSec, Number(w.endSec) || (sSec + 0.48)));
-
-            // En la última palabra: recortar sangrado de pausa o extender nota sostenida
-            if (!nextW && vocalProfile && vocalProfile.vocEnergyDb) {
-              if ((eSec - sSec) >= 1.15) {
-                eSec = this._findPhraseVocalEndSec(
-                  vocalProfile,
-                  sSec,
-                  Math.min(maxWindowEndSec, eSec),
-                  maxWindowEndSec,
-                  Math.max(0.95, eSec - sSec),
-                  Math.max(1, Math.round(trimmed.length / 2.5))
-                );
-              } else if ((maxWindowEndSec - eSec) >= 0.20) {
-                eSec = this._extendVoicedTailSec(
-                  vocalProfile,
-                  sSec,
-                  eSec,
-                  maxWindowEndSec,
-                  Math.max(0.85, eSec - sSec)
-                );
-              }
-            }
-
-            // Subdividir palabras polisilábicas en sílabas fonéticas ancladas a 10 ms (100 Hz)
-            const hasTrailingSpace = /\s$/.test(rawToken) || wi === line.words.length - 1;
-            const splitPieces = (trimmed.length >= 4 && hasTrailingSpace)
-              ? this._splitWordAndAlignSyllables100Hz(trimmed, sSec, eSec, vocalProfile)
-              : null;
-
-            if (Array.isArray(splitPieces) && splitPieces.length >= 2) {
-              for (let pi = 0; pi < splitPieces.length; pi++) {
-                const sp = splitPieces[pi];
-                syls.push({
-                  text: sp.text,
-                  displayText: (pi === splitPieces.length - 1) ? (hasTrailingSpace ? `${sp.text} ` : sp.text) : sp.text,
-                  startSec: sp.startSec,
-                  endSec: sp.endSec
-                });
-              }
-            } else {
-              syls.push({
-                text: trimmed,
-                displayText: rawToken.endsWith(' ') ? rawToken : (hasTrailingSpace ? `${trimmed} ` : trimmed),
-                startSec: +sSec.toFixed(3),
-                endSec: +eSec.toFixed(3)
-              });
-            }
-          }
-          if (syls.length > 0) {
-            prevLineEndSec = Math.min(nextAnchoredSec - 0.02, syls[syls.length - 1].endSec + 0.02);
-            outLines.push({
-              ...line,
-              _origTimeSec: origTimeSec,
-              text: cleanText,
-              timeSec: syls[0].startSec,
-              endTimeSec: syls[syls.length - 1].endSec,
-              words: syls.map(s => ({ timeSec: s.startSec, endSec: s.endSec, text: s.displayText })),
-              _hasFullStftSyllables: hasFullStftProf,
-              singstarSyllables: syls
-            });
-            continue;
-          }
-        }
-
-        // Caso B: Ajuste micro-acústico inteligente + Fin de frase VAD/STFT + Viterbi-DTW silábico 10 ms normalizado
-        const rawWords = cleanText.split(/\s+/).filter(Boolean);
-        const estSylCount = Math.max(2, rawWords.reduce((a, w) => a + Math.max(1, Math.round(w.length / 2.4)), 0));
-        const naturalMaxDur = Math.max(0.85, Math.min(8.5, estSylCount * 0.45 + 0.95));
-        const rawLineHintDur = Number.isFinite(Number(line.endTimeSec)) && Number(line.endTimeSec) > rawStartSec + 0.35
-          ? Math.min(11.0, Number(line.endTimeSec) - rawStartSec)
-          : naturalMaxDur;
-
-        let vocalStartSec = rawStartSec;
-        let vocalEndSec = Math.min(maxWindowEndSec, rawStartSec + Math.max(naturalMaxDur, rawLineHintDur));
-
-        if (vocalProfile && vocalProfile.vocEnergyDb) {
-          const fHz = vocalProfile.frameHz || 100;
-          const vDb = vocalProfile.vocEnergyDb;
-          const vFormOnset = vocalProfile.vocalFormantFlux;
-          const th = vocalProfile.thVoc - 1.5;
-          const fRaw = Math.max(0, Math.min(vDb.length - 1, Math.round(rawStartSec * fHz)));
-          const vadAtRaw = this._sampleVadAtFrame(vocalProfile, fRaw, fHz);
-          const alreadyVoicedAtRaw = (vadAtRaw >= 0)
-            ? (vadAtRaw >= 0.42 && vDb[fRaw] >= th - 2.0)
-            : (vDb[fRaw] >= th + 2.5);
-
-          // Si ya hay voz activa en rawStartSec, micro-ajustar solo [-80ms, +70ms] para no saltar nunca
-          // a la 2ª sílaba más fuerte ("las" -> "pa"). Si está en pausa/silencio, buscar entrada hasta +260ms.
-          const searchMinSec = Math.max(0, prevLineEndSec, rawStartSec - (alreadyVoicedAtRaw ? 0.08 : 0.14));
-          const searchMaxSec = Math.min(actualDurSec, nextAnchoredSec - 0.25, rawStartSec + (alreadyVoicedAtRaw ? 0.07 : 0.26));
-          const fSearch0 = Math.max(0, Math.floor(searchMinSec * fHz));
-          const fSearch1 = Math.min(vDb.length - 1, Math.ceil(Math.max(searchMinSec + 0.04, searchMaxSec) * fHz));
-
-          let bestOnsetF = -1;
-          let bestOnsetScore = -1e9;
-          if (!alreadyVoicedAtRaw) {
-            // Buscar el PRIMER ataque vocal real (transición de silencio/pausa a voz) en lugar del pico más alto
-            for (let f = fSearch0; f <= fSearch1; f++) {
-              const eDb = vDb[f];
-              const vv = this._sampleVadAtFrame(vocalProfile, f, fHz);
-              const isVocNow = eDb >= th && (vv < 0 || vv >= 0.36);
-              if (!isVocNow) continue;
-              const prevDb = vDb[Math.max(0, f - 4)];
-              const rise = Math.max(0, eDb - prevDb);
-              const rawFl = vocalProfile.vowelFlux ? vocalProfile.vowelFlux[f] : 0;
-              const flux = (vFormOnset && f < vFormOnset.length) ? (vFormOnset[f] * 0.60 + Math.min(6.0, rawFl) * 0.40) : rawFl;
-              // Favorecer el inicio temprano del bloque vocal (penalizar avanzar más allá del ataque inicial)
-              const distFromRaw = Math.abs((f / fHz) - rawStartSec);
-              const earlyBonus = (fSearch1 - f) / Math.max(1, fSearch1 - fSearch0) * 1.8;
-              const score = flux * 1.15 + rise * 0.45 + earlyBonus - distFromRaw * 5.0;
-              if (score > bestOnsetScore) {
-                bestOnsetScore = score;
-                bestOnsetF = f;
-              }
-            }
-          } else {
-            for (let f = fSearch0; f <= fSearch1; f++) {
-              const eDb = vDb[f];
-              if (eDb < th - 1.0) continue;
-              const rawFl = vocalProfile.vowelFlux ? vocalProfile.vowelFlux[f] : 0;
-              const flux = (vFormOnset && f < vFormOnset.length) ? (vFormOnset[f] * 0.65 + Math.min(6.0, rawFl) * 0.35) : rawFl;
-              const distSec = Math.abs((f / fHz) - rawStartSec);
-              const score = flux * 1.35 - distSec * 14.0;
-              if (score > bestOnsetScore) {
-                bestOnsetScore = score;
-                bestOnsetF = f;
-              }
-            }
-          }
-
-          if (bestOnsetF !== -1) {
-            const candidateStart = bestOnsetF / fHz;
-            const maxAllowedShift = alreadyVoicedAtRaw ? 0.085 : 0.27;
-            if (Math.abs(candidateStart - rawStartSec) <= maxAllowedShift) {
-              vocalStartSec = Math.max(prevLineEndSec, candidateStart - 0.01);
-            }
-          }
-
-          const hintEndSec = Math.min(maxWindowEndSec, vocalStartSec + Math.max(naturalMaxDur, rawLineHintDur));
-          vocalEndSec = this._findPhraseVocalEndSec(
-            vocalProfile,
-            vocalStartSec,
-            hintEndSec,
-            maxWindowEndSec,
-            Math.max(naturalMaxDur, rawLineHintDur * 0.94),
-            estSylCount
-          );
-        }
-
-        const spanMs = Math.max(420, Math.round((vocalEndSec - vocalStartSec) * 1000));
-        const tokens = (this.karaokeService && typeof this.karaokeService.tokenizePhraseIntoNaturalSyllables === 'function')
-          ? this.karaokeService.tokenizePhraseIntoNaturalSyllables(cleanText, spanMs)
-          : rawWords.map((w, idx) => ({ text: w, displayText: w + ' ', wordIdx: idx, isWordStart: true, isWordEnd: true, isStressed: true, isPhraseCadenceStress: idx === rawWords.length - 1, hasPunct: /[,.;:?!…]/.test(w), weight: 1.0 }));
-
-        const K = tokens.length;
-        if (K === 0) continue;
-
-        const syls = [];
-        if (vocalProfile && vocalProfile.vowelFlux && K >= 2) {
-          const fHz = vocalProfile.frameHz || 100;
-          const vDb = vocalProfile.vocEnergyDb;
-          const vFlux = vocalProfile.vowelFlux;
-          const vFormFlux = vocalProfile.vocalFormantFlux;
-          const vHarm = vocalProfile.vocalHarmonicDb;
-          const vMidi = vocalProfile.midiFrames;
-          const vClar = vocalProfile.rawClarityFrames;
-          const hasFormant = Boolean(vFormFlux && vFormFlux.length >= vFlux.length);
-          const thVoc = Number.isFinite(vocalProfile.thVoc) ? vocalProfile.thVoc : -32;
-          const f0 = Math.max(0, Math.floor(vocalStartSec * fHz));
-          const f1 = Math.min(vFlux.length - 1, Math.ceil(vocalEndSec * fHz));
-          const M = f1 - f0 + 1;
-          // Piso fonético realista (55-95 ms, nunca forzar 170 ms en sílabas rápidas!)
-          const minStepFrames = Math.max(Math.round(0.055 * fHz), Math.min(Math.round(0.095 * fHz), Math.floor(M / (K + 1.0))));
-          const sinalefaMinFrames = Math.max(3, Math.round(0.045 * fHz));
-
-          if (M >= K * Math.min(minStepFrames, sinalefaMinFrames)) {
-            // 1) Normalización por frase (p90) de flujo formántico, apertura vocálica, valle-ataque consonántico y salto tonal
-            const rawFormArr = new Float32Array(M);
-            const rawVowArr = new Float32Array(M);
-            const dipCueArr = new Float32Array(M);
-            const pitchBoostArr = new Float32Array(M);
-            const isSustainPlateau = new Uint8Array(M);
-            const prefSustain = new Int32Array(M + 1);
-            const nAllF = vDb.length;
-            let linePeakDb = thVoc;
-
-            for (let m = 0; m < M; m++) {
-              const fAbs = f0 + m;
-              const eDb = vDb[fAbs];
-              if (eDb > linePeakDb) linePeakDb = eDb;
-              const rFl = vFlux[fAbs] || 0;
-              const fFl = hasFormant ? (vFormFlux[fAbs] || 0) : rFl;
-              rawVowArr[m] = rFl;
-              rawFormArr[m] = fFl;
-
-              // Señal valle -> subida (articulación consonante-vocal típica entre sílabas rápidas)
-              const prevDip = Math.min(
-                vDb[Math.max(0, fAbs - 4)],
-                vDb[Math.max(0, fAbs - 3)],
-                vDb[Math.max(0, fAbs - 2)]
-              );
-              const nextHi = Math.max(eDb, vDb[Math.min(nAllF - 1, fAbs + 1)], vDb[Math.min(nAllF - 1, fAbs + 2)]);
-              const dipRise = Math.max(0, nextHi - prevDip);
-              dipCueArr[m] = Math.min(1.8, dipRise / 4.5);
-
-              let pitchChangeBoost = 0;
-              if (vMidi && fAbs >= 4 && fAbs + 4 < nAllF) {
-                const mPrev = vMidi[fAbs - 4];
-                const mNext = vMidi[fAbs + 4];
-                if (mPrev >= 45 && mNext >= 45) {
-                  const dP = Math.abs(mNext - mPrev);
-                  if (dP >= 1.25 && dP <= 10.0) {
-                    pitchChangeBoost = Math.min(2.0, dP * 0.42);
-                  }
-                }
-              }
-              pitchBoostArr[m] = pitchChangeBoost;
-            }
-
-            // Percentil 90 por frase para normalizar la escala de emisión (inmune a canciones suaves vs rock denso)
-            const sortedF = Float32Array.from(rawFormArr).sort();
-            const sortedV = Float32Array.from(rawVowArr).sort();
-            const p90Form = Math.max(0.8, sortedF[Math.floor(M * 0.90)] || 1.0);
-            const p90Vow = Math.max(0.8, sortedV[Math.floor(M * 0.90)] || 1.0);
-
-            const onsetCdf = new Float32Array(M + 1);
-            const effFluxArr = new Float32Array(M);
-            const lineVoiceFloorDb = Math.max(thVoc - 3.5, linePeakDb - 15.0);
-
-            for (let m = 0; m < M; m++) {
-              const fAbs = f0 + m;
-              const eDb = vDb[fAbs];
-              const voiced = eDb >= lineVoiceFloorDb;
-              const normForm = Math.min(2.4, rawFormArr[m] / p90Form);
-              const normVow = Math.min(2.4, rawVowArr[m] / p90Vow);
-              const pitchBoost = pitchBoostArr[m];
-
-              let plateau = 0;
-              if (hasFormant) {
-                const harmStable = !vHarm || (Math.abs(vHarm[fAbs] - vHarm[Math.max(0, fAbs - 5)]) < 3.4 && Math.abs(vHarm[fAbs] - vHarm[Math.min(nAllF - 1, fAbs + 5)]) < 3.4);
-                plateau = (voiced && normForm < 0.42 && dipCueArr[m] < 0.35 && harmStable && pitchBoost === 0) ? 1 : 0;
-              } else {
-                const ePrev = vDb[Math.max(0, fAbs - 5)];
-                const eNext = vDb[Math.min(nAllF - 1, fAbs + 5)];
-                const flatEnergy = Math.abs(eDb - ePrev) < 2.0 && Math.abs(eDb - eNext) < 2.0;
-                plateau = (voiced && normVow < 0.42 && flatEnergy && pitchBoost === 0) ? 1 : 0;
-              }
-              isSustainPlateau[m] = plateau;
-              prefSustain[m + 1] = prefSustain[m] + plateau;
-
-              // Escala unificada ~[0 .. 4.5] con picos limpios en ataques vocálicos/formánticos/tonales,
-              // atenuando caídas de final de nota (release/respiración) para no confundir el fin de una vocal sostenida con una sílaba nueva.
-              const ePreR = vDb[Math.max(0, fAbs - 3)];
-              const ePostR = vDb[Math.min(nAllF - 1, fAbs + 4)];
-              const isReleaseDecay = (ePostR < ePreR - 2.2) && (ePostR < linePeakDb - 4.5);
-              const rawEffFlux = hasFormant
-                ? (normForm * 1.85 + normVow * 0.95 + dipCueArr[m] * 0.65 + pitchBoost * 0.55)
-                : (normVow * 2.15 + dipCueArr[m] * 0.85 + pitchBoost * 0.50);
-              const effFlux = isReleaseDecay ? (rawEffFlux * 0.35) : rawEffFlux;
-              effFluxArr[m] = effFlux;
-
-              const act = plateau
-                ? 0.045
-                : (voiced ? (0.14 + effFlux * 1.15) : 0.035);
-              onsetCdf[m + 1] = onsetCdf[m] + act;
-            }
-
-            const totalAct = onsetCdf[M] || 1;
-            const prefPeakExcess = new Float32Array(M + 1);
-            for (let m = 0; m < M; m++) {
-              const ex = (!isSustainPlateau[m] && effFluxArr[m] > 1.80) ? (effFluxArr[m] - 1.80) : 0;
-              prefPeakExcess[m + 1] = prefPeakExcess[m] + ex;
-            }
-
-            // Medir la cola vocal sostenida final directamente desde el audio (último ataque articulatorio real)
-            // combinado con el ritmo fonético efectivo (descontando sinalefas vocal-vocal).
-            let effK = K;
-            for (let k = 1; k < K; k++) {
-              if (tokens[k].isSinalefaJoin) effK -= 0.72;
-            }
-            effK = Math.max(1.5, effK);
-            const phraseDurSec = Math.max(0.35, (f1 - f0) / fHz);
-            const minBodyM = Math.max(K * Math.min(minStepFrames, sinalefaMinFrames), Math.round(M * 0.22));
-            let lastArticM = M - 1;
-            for (let m = M - 14; m >= minBodyM; m--) {
-              const fAbs = f0 + m;
-              // Excluir caídas de final de nota (release/respiración): un ataque silábico real mantiene o sube energía
-              const ePre = vDb[Math.max(0, fAbs - 3)];
-              const ePost = vDb[Math.min(nAllF - 1, fAbs + 4)];
-              const notReleaseDecay = ePost >= ePre - 1.5 && ePost >= lineVoiceFloorDb + 1.5;
-              if (notReleaseDecay && !isSustainPlateau[m] && effFluxArr[m] >= 1.75 && rawVowArr[m] >= p90Vow * 0.35 && vDb[fAbs] >= lineVoiceFloorDb + 2.5) {
-                lastArticM = m;
-                break;
-              }
-            }
-            const audioTailSec = Math.max(0, (M - 1 - lastArticM) / fHz);
-            const priorTailSec = Math.min(2.2, phraseDurSec * 0.52, Math.max(0, phraseDurSec - effK * 0.46) * 0.72);
-            const reservedTailSec = audioTailSec >= 0.35
-              ? Math.min(2.55, phraseDurSec * 0.62, Math.max(priorTailSec * 0.75, Math.min(audioTailSec, priorTailSec + 1.15)))
-              : Math.min(priorTailSec, audioTailSec + 0.40);
-            const bodyDurSec = Math.max(0.32, phraseDurSec - reservedTailSec);
-            const bodyM = Math.max(K * Math.min(minStepFrames, sinalefaMinFrames), Math.min(M, Math.round(bodyDurSec * fHz)));
-            const bodyAct = onsetCdf[Math.min(M, bodyM)] || totalAct;
-
-            const frameForBodyCdfFrac = (frac) => {
-              const target = Math.max(0, Math.min(1, frac)) * bodyAct;
-              let lo = 0;
-              let hi = Math.max(0, bodyM - 1);
-              while (lo < hi) {
-                const mid = (lo + hi) >> 1;
-                if (onsetCdf[mid + 1] < target) lo = mid + 1;
-                else hi = mid;
-              }
-              return f0 + lo;
-            };
-
-            const totalW = tokens.reduce((acc, t) => acc + (Number(t.weight) || 1.0), 0) || K;
-            const avgBodySylSec = bodyDurSec / Math.max(1, effK);
-            const cdfBlend = Math.max(0.28, Math.min(0.76, (avgBodySylSec - 0.16) * 1.40));
-            const idealFrames = new Array(K);
-            let cumW = 0;
-            for (let k = 0; k < K; k++) {
-              const ratio = cumW / totalW;
-              const unifF = f0 + Math.round(ratio * Math.max(1, bodyM - minStepFrames));
-              const cdfF = frameForBodyCdfFrac(ratio);
-              idealFrames[k] = k === 0 ? f0 : Math.round((1 - cdfBlend) * unifF + cdfBlend * cdfF);
-              cumW += (Number(tokens[k].weight) || 1.0);
-            }
-            for (let k = 1; k < K; k++) {
-              const reqStep = tokens[k].isSinalefaJoin ? sinalefaMinFrames : minStepFrames;
-              if (idealFrames[k] < idealFrames[k - 1] + reqStep) {
-                idealFrames[k] = idealFrames[k - 1] + reqStep;
-              }
-            }
-
-            // 2) Programación dinámica Viterbi rápida (paso 20 ms si M > 140 + refinado 10 ms exacto)
-            const stride = M > 140 ? 2 : 1;
-            const Ms = Math.ceil(M / stride);
-            const minStepS = Math.max(1, Math.floor(minStepFrames / stride));
-            const sinalefaStepS = Math.max(1, Math.floor(sinalefaMinFrames / stride));
-            const dp = new Float32Array(K * Ms).fill(-1e9);
-            const back = new Int32Array(K * Ms).fill(-1);
-
-            for (let ms = 0; ms < Ms; ms++) {
-              const m = Math.min(M - 1, ms * stride);
-              const fAbs = f0 + m;
-              const dev = Math.abs(fAbs - idealFrames[0]) / Math.max(5, bodyM * 0.12);
-              if (dev <= 1.25) {
-                dp[ms] = effFluxArr[m] * 1.25 + (vDb[fAbs] - lineVoiceFloorDb) * 0.08 - dev * dev * 4.5;
-              }
-            }
-
-            const maxSustainSpanS = Math.ceil(Math.round(3.4 * fHz) / stride);
-            const maxUnstressedSpanS = Math.ceil(Math.round(1.35 * fHz) / stride);
-            for (let k = 1; k < K; k++) {
-              const reqStepF = tokens[k].isSinalefaJoin ? sinalefaMinFrames : minStepFrames;
-              const reqStepS = tokens[k].isSinalefaJoin ? sinalefaStepS : minStepS;
-              const expGapF = Math.max(reqStepF, idealFrames[k] - idealFrames[k - 1]);
-              const expGapS = Math.max(reqStepS, expGapF / stride);
-              const prevTok = tokens[k - 1];
-              const isPrevSustainCand = Boolean(prevTok.isStressed || prevTok.isPhraseCadenceStress || prevTok.hasPunct);
-              const maxGapS = Math.min(
-                Ms - 1,
-                Math.max(Math.round(expGapS * 3.0), (isPrevSustainCand || prevTok.isWordEnd) ? maxSustainSpanS : maxUnstressedSpanS)
-              );
-              const devScale = Math.max(12, bodyM * 0.44);
-
-              const msLo = Math.max(1, k * sinalefaStepS);
-              const msHi = Ms - (K - 1 - k) * sinalefaStepS;
-              for (let ms = msLo; ms < msHi; ms++) {
-                const m = Math.min(M - 1, ms * stride);
-                const fAbs = f0 + m;
-                const globalDev = Math.abs(fAbs - idealFrames[k]) / devScale;
-                if (globalDev > 2.60) continue;
-
-                // Penalizar cortar una nueva sílaba en medio de una meseta vocal sostenida estable
-                const plateauPen = isSustainPlateau[m] ? 2.15 : 0;
-                const emission = effFluxArr[m] * 1.48 + (vDb[fAbs] - lineVoiceFloorDb) * 0.06 - globalDev * globalDev * 1.05 - plateauPen;
-
-                const prevMin = Math.max((k - 1) * sinalefaStepS, ms - maxGapS);
-                const prevMax = ms - reqStepS;
-
-                let bestPrevScore = -1e9;
-                let bestPrevMs = -1;
-                for (let pms = prevMin; pms <= prevMax; pms++) {
-                  const prevVal = dp[(k - 1) * Ms + pms];
-                  if (prevVal <= -1e8) continue;
-                  const gapS = ms - pms;
-                  const gapSec = (gapS * stride) / fHz;
-                  const gapDiff = (gapS - expGapS) / Math.max(3, expGapS * 0.65);
-                  let transPen = gapDiff * gapDiff * 1.25;
-                  let sustainFrac = 0;
-                  if (gapS > expGapS * 1.12) {
-                    const pm = Math.min(M - 1, pms * stride);
-                    const innerLen = Math.max(1, (m - 2) - (pm + 2));
-                    const sustainCnt = (m - 2 > pm + 2) ? (prefSustain[m - 2] - prefSustain[pm + 2]) : 0;
-                    sustainFrac = sustainCnt / innerLen;
-                    if (sustainFrac >= 0.38) {
-                      const minFloor = isPrevSustainCand ? 0.12 : 0.25;
-                      transPen *= Math.max(minFloor, 1.0 - sustainFrac * 0.88);
-                    }
-                  }
-                  if (prevTok.isSinalefaJoin && !isPrevSustainCand && gapSec > 0.24) {
-                    const overSin = (gapSec - 0.22) / 0.15;
-                    transPen += Math.min(6.0, overSin * overSin * 1.45);
-                  } else if (!isPrevSustainCand && !prevTok.isWordEnd && gapSec > 0.44 && sustainFrac < 0.58) {
-                    const over = (gapSec - 0.38) / 0.24;
-                    transPen += Math.min(5.0, over * over * 1.05);
-                  }
-                  const cand = prevVal - transPen;
-                  if (cand > bestPrevScore) {
-                    bestPrevScore = cand;
-                    bestPrevMs = pms;
-                  }
-                }
-                if (bestPrevMs !== -1) {
-                  dp[k * Ms + ms] = bestPrevScore + emission;
-                  back[k * Ms + ms] = bestPrevMs;
-                }
-              }
-            }
-
-            // 3) Puntuación elástica de la ÚLTIMA sílaba [ms .. M-1]:
-            //    NUNCA empujar sílabas previas hacia atrás/adelante por culpa de un sostenido final largo
-            //    ("mi a-man-teeee", "a-mooooor", "sa-beeeer"); solo penalizar si aplasta la sílaba (<0.12s)
-            //    o si ignora ataques articulatorios fuertes dentro de la cola.
-            const minLastF = Math.max(4, Math.min(minStepFrames, Math.round(0.08 * fHz)));
-            const expLastMinSec = Math.max(0.14, (tokens[K - 1].weight / totalW) * bodyDurSec * 0.75);
-
-            let bestEndMs = -1;
-            let bestEndVal = -1e9;
-            for (let ms = (K - 1) * sinalefaStepS; ms < Ms; ms++) {
-              const baseV = dp[(K - 1) * Ms + ms];
-              if (baseV <= -1e8) continue;
-              const mStart = Math.min(M - 1, ms * stride);
-              const tailF = (M - 1) - mStart;
-              if (tailF < minLastF) continue;
-              const tailSec = tailF / fHz;
-
-              let tailPen = 0;
-              if (tailSec < expLastMinSec) {
-                const shortR = (expLastMinSec - tailSec) / Math.max(0.06, expLastMinSec);
-                tailPen += shortR * shortR * 2.2;
-              } else if (tailSec > 0.38) {
-                const pLo = Math.min(M - 1, mStart + 14);
-                const pHi = Math.max(pLo, M - 12);
-                const innerLen = Math.max(1, pHi - pLo);
-                const sustainFrac = (prefSustain[pHi] - prefSustain[pLo]) / innerLen;
-                const innerPeakAvg = (prefPeakExcess[pHi] - prefPeakExcess[pLo]) / innerLen;
-                // Solo penalizar si la cola contiene múltiples picos articulatorios no consumidos
-                if (sustainFrac < 0.36 && innerPeakAvg > 0.14) {
-                  tailPen += Math.min(4.2, innerPeakAvg * tailSec * 2.4);
-                } else {
-                  tailPen += Math.min(0.65, Math.max(0, tailSec - 1.6) * 0.16);
-                }
-              }
-              const score = baseV - tailPen;
-              if (score > bestEndVal) {
-                bestEndVal = score;
-                bestEndMs = ms;
-              }
-            }
-
-            if (bestEndMs !== -1 && bestEndVal > -1e7) {
-              const chosenFrames = new Array(K);
-              let curMs = bestEndMs;
-              for (let k = K - 1; k >= 0; k--) {
-                chosenFrames[k] = f0 + Math.min(M - 1, curMs * stride);
-                curMs = back[k * Ms + curMs];
-              }
-              // Refinamiento fino a 10 ms exactos sobre picos de ataque vocálico/formántico
-              if (stride > 1) {
-                for (let k = 1; k < K; k++) {
-                  const reqStepF = tokens[k].isSinalefaJoin ? sinalefaMinFrames : minStepFrames;
-                  const nextReqStepF = (k + 1 < K && tokens[k + 1].isSinalefaJoin) ? sinalefaMinFrames : minStepFrames;
-                  const loF = Math.max(chosenFrames[k - 1] + reqStepF, chosenFrames[k] - 3);
-                  const hiF = Math.min((k + 1 < K ? chosenFrames[k + 1] - nextReqStepF : f1 - minLastF), chosenFrames[k] + 3);
-                  let bF = chosenFrames[k];
-                  let bSc = -1e9;
-                  for (let f = loF; f <= hiF; f++) {
-                    const mIdx = Math.max(0, Math.min(M - 1, f - f0));
-                    const sc = effFluxArr[mIdx] * 1.5 - (isSustainPlateau[mIdx] ? 2.0 : 0);
-                    if (sc > bSc) { bSc = sc; bF = f; }
-                  }
-                  chosenFrames[k] = bF;
-                }
-              }
-
-              // Recorte limpio de pausas respiratorias internas entre palabras (sin estirar barras sobre silencios >= 160 ms)
-              const breathFloorDb = Math.max(thVoc - 2.0, linePeakDb - 11.5);
-              const minBreathF = Math.round(0.16 * fHz);
-
-              for (let k = 0; k < K; k++) {
-                const sSec = chosenFrames[k] / fHz;
-                const nextSec = (k + 1 < K) ? (chosenFrames[k + 1] / fHz) : vocalEndSec;
-                let eSec = (k + 1 < K)
-                  ? Math.max(sSec + 0.06, Math.min(vocalEndSec, nextSec - 0.012))
-                  : Math.max(sSec + 0.08, vocalEndSec);
-
-                if (k + 1 < K && tokens[k].isWordEnd && (eSec - sSec) >= 0.42) {
-                  const fStopScan = chosenFrames[k] + Math.max(minStepFrames, Math.round(0.14 * fHz));
-                  let unvoicedTail = 0;
-                  for (let f = chosenFrames[k + 1] - 2; f >= fStopScan; f--) {
-                    const tonalOk = Boolean(vMidi && vMidi[f] >= 45 && (!vClar || vClar[f] >= 0.38));
-                    const vv = this._sampleVadAtFrame(vocalProfile, f, fHz);
-                    const vadSilent = vv >= 0 && vv < 0.26;
-                    if ((vDb[f] < breathFloorDb && !tonalOk) || (vadSilent && vDb[f] < linePeakDb - 8.5)) {
-                      unvoicedTail++;
-                    } else {
-                      break;
-                    }
-                  }
-                  if (unvoicedTail >= minBreathF) {
-                    const trimmedEnd = (chosenFrames[k + 1] - unvoicedTail + 2) / fHz;
-                    if (trimmedEnd >= sSec + 0.14 && trimmedEnd < eSec - 0.10) {
-                      eSec = trimmedEnd;
-                    }
-                  }
-                }
-
-                syls.push({
-                  text: String(tokens[k].text || tokens[k].displayText || '').trim(),
-                  displayText: tokens[k].displayText || (tokens[k].text + (tokens[k].isWordEnd ? ' ' : '')),
-                  startSec: +sSec.toFixed(3),
-                  endSec: +eSec.toFixed(3)
-                });
-              }
-            }
-          }
-        }
-
-        if (syls.length === 0) {
-          const totalW = tokens.reduce((acc, t) => acc + (Number(t.weight) || 1.0), 0) || K;
-          const spanSec = Math.max(0.40, vocalEndSec - vocalStartSec);
-          let cursor = vocalStartSec;
-          for (let k = 0; k < K; k++) {
-            const wRatio = (Number(tokens[k].weight) || 1.0) / totalW;
-            const dSec = Math.max(0.095, spanSec * wRatio);
-            const sSec = cursor;
-            const eSec = (k === K - 1) ? vocalEndSec : Math.min(vocalEndSec, sSec + dSec - 0.012);
-            syls.push({
-              text: String(tokens[k].text || tokens[k].displayText || '').trim(),
-              displayText: tokens[k].displayText || (tokens[k].text + (tokens[k].isWordEnd ? ' ' : '')),
-              startSec: +sSec.toFixed(3),
-              endSec: +Math.max(sSec + 0.085, eSec).toFixed(3)
-            });
-            cursor += dSec;
-          }
-        }
-
-        prevLineEndSec = Math.min(nextAnchoredSec - 0.02, syls[syls.length - 1].endSec + 0.02);
-        const syncedLineWords = syls.map(s => ({
-          timeSec: s.startSec,
-          endSec: s.endSec,
-          text: s.displayText
-        }));
-        outLines.push({
-          ...line,
-          _origTimeSec: origTimeSec,
-          text: cleanText,
-          timeSec: syls[0].startSec,
-          endTimeSec: syls[syls.length - 1].endSec,
-          words: syncedLineWords,
-          _hasAcousticGeneratedWords: true,
-          _hasFullStftSyllables: hasFullStftProf,
-          singstarSyllables: syls
-        });
-      }
-
-      return outLines;
-    }
-
-    /**
-     * Publica de forma segura las sílabas alineadas hacia KaraokeLyricsService
-     * SIN provocar jamás recursión con renderLinesToDom -> onLyricsUpdated.
-     */
-    _commitAlignedLinesToKaraoke(key, outLines, meta = null) {
-      if (!key || !this.karaokeService || !Array.isArray(outLines)) return;
-      const cleanLines = outLines.filter(
-        (l) => l && !l._isAcousticVocalIsland && !l._isFallbackPlaceholder && String(l.text || '').trim().length > 0
-      );
-      if (cleanLines.length < 2) return;
-      if (typeof this.karaokeService.applyWhisperVerifiedLines === 'function') {
-        const targetTrack = (meta && meta.track) || this.karaokeService.currentTrack || this.currentTrack || null;
-        this.karaokeService.applyWhisperVerifiedLines(targetTrack, key, cleanLines, meta || {});
-        return;
-      }
-      this.karaokeService.cache.set(key, cleanLines.map(l => ({ ...l })));
-      if (this.karaokeService.currentTrackKey === key) {
-        this.karaokeService.currentLyrics = cleanLines.map(l => ({ ...l }));
-        this.karaokeService.activeLineIndex = -1;
-        this.karaokeService.renderLinesToDom({ skipSingStarNotify: true });
-      }
-    }
-
-    /**
-     * Construye las barras de sílabas y la escala vertical monotónica:
-     * NUNCA envuelve módulo 12 nota por nota. Las notas graves tienen menor MIDI (abajo)
-     * y las notas agudas tienen mayor MIDI (arriba).
-     */
-    _applyStudioAnalysisToStage(studioData, userOffsetSec = 0, resetStats = true) {
-      if (!studioData || !Array.isArray(studioData.acousticLines)) return;
-
-      const dsp = studioData.dspContour;
-      this.hasAcousticSyllables = true;
-      this.audioRibbons = []; // SingStar puro sobre la letra sincronizada del cantante (sin barras desconectadas ni modo armonía)
-
-      // Si el perfil STFT tiene salienceGrid y aún no se refinó sobre estas frases de letra, refinar al instante (<25ms)
-      if (dsp && dsp.salienceGrid && !dsp.isLyricViterbiRefined && studioData.acousticLines.length >= 2 && typeof this._refineVocalMelodyWithSyncedLyrics === 'function') {
-        this._refineVocalMelodyWithSyncedLyrics(dsp, studioData.acousticLines);
-      }
-      this.hasDspMelody = Boolean(dsp && dsp.voicedCount >= 10);
-
-      this.centerMidi = (dsp && Number.isFinite(dsp.medianMidi)) ? dsp.medianMidi : 62;
-      this.songKeyPc = (dsp && Number.isFinite(dsp.songKeyPc)) ? dsp.songKeyPc : -1;
-      this.songMode = (dsp && dsp.songMode) ? dsp.songMode : '';
-      this.songKeyNameEs = (dsp && dsp.songKeyNameEs) ? dsp.songKeyNameEs : '';
-      this.songKeyShortEs = (dsp && dsp.songKeyShortEs) ? dsp.songKeyShortEs : '';
-      this.songScaleMask = (dsp && dsp.scaleMask) ? dsp.scaleMask : null;
-      this.chromaMaskFrames = (dsp && dsp.chromaMaskFrames) ? dsp.chromaMaskFrames : null;
-      this.chromaFrameHz = (dsp && dsp.chromaFrameHz) ? dsp.chromaFrameHz : 4;
-
-      const badge = document.getElementById('ssProDspBadge');
-      if (badge) {
-        badge.textContent = (dsp && dsp.hasStftViterbiMelody)
-          ? `VOZ STFT + VITERBI${this.songKeyNameEs ? ' · ' + this.songKeyNameEs.toUpperCase() : ''}`
-          : (this.hasDspMelody ? 'MELODÍA VOCAL REAL' : 'ESPERANDO AUDIO');
-      }
-
-      const snapToCleanVocalMidi = (rawM, sec) => {
-        const nearest = Math.round(rawM);
-        const frac = rawM - nearest;
-        const pc = ((nearest % 12) + 12) % 12;
-        if (this.songScaleMask && !this.songScaleMask[pc] && Math.abs(frac) >= 0.28) {
-          const alt = nearest + (frac > 0 ? 1 : -1);
-          const altPc = ((alt % 12) + 12) % 12;
-          if (this.songScaleMask[altPc]) return alt;
-        }
-        return nearest;
-      };
-
-      const notes = [];
-      const phrases = [];
-      let noteId = 0;
-      let goldenTotal = 0;
-      let minSongMidi = 999;
-      let maxSongMidi = -999;
-      let lastKnownPhraseMidi = this.centerMidi;
-
-      for (let li = 0; li < studioData.acousticLines.length; li++) {
-        const line = studioData.acousticLines[li];
-        const rawSyls = Array.isArray(line.singstarSyllables) ? line.singstarSyllables : [];
-        if (rawSyls.length === 0) continue;
-
-        const phraseLen = rawSyls.length;
-
-        // 1) Muestrear el tono Viterbi real sobre el núcleo vocálico de cada sílaba de la frase
-        const sampledMidis = new Array(phraseLen).fill(null);
-        for (let si = 0; si < phraseLen; si++) {
-          const syl = rawSyls[si];
-          if (this.hasDspMelody && dsp) {
-            const m = this._sampleMonotonicMidiInWindow(dsp, syl.startSec, syl.endSec);
-            if (Number.isFinite(m)) {
-              sampledMidis[si] = m;
-            }
-          }
-        }
-
-        // 2) Rellenar sílabas consonánticas muy cortas sin F0 únicamente interpolando entre vecinas vocalizadas
-        // de la MISMA frase (CERO notas aleatorias por semilla hash)
-        for (let si = 0; si < phraseLen; si++) {
-          if (Number.isFinite(sampledMidis[si])) continue;
-          let prevIdx = -1;
-          for (let k = si - 1; k >= 0; k--) {
-            if (Number.isFinite(sampledMidis[k])) { prevIdx = k; break; }
-          }
-          let nextIdx = -1;
-          for (let k = si + 1; k < phraseLen; k++) {
-            if (Number.isFinite(sampledMidis[k])) { nextIdx = k; break; }
-          }
-          if (prevIdx >= 0 && nextIdx >= 0) {
-            const ratio = (si - prevIdx) / (nextIdx - prevIdx);
-            sampledMidis[si] = sampledMidis[prevIdx] + ratio * (sampledMidis[nextIdx] - sampledMidis[prevIdx]);
-          } else if (prevIdx >= 0) {
-            sampledMidis[si] = sampledMidis[prevIdx];
-          } else if (nextIdx >= 0) {
-            sampledMidis[si] = sampledMidis[nextIdx];
-          } else {
-            sampledMidis[si] = lastKnownPhraseMidi;
-          }
-        }
-
-        const phraseSyls = [];
-        for (let si = 0; si < phraseLen; si++) {
-          const syl = rawSyls[si];
-          const startSec = Math.max(0, syl.startSec - userOffsetSec);
-          const endSec = Math.max(startSec + 0.10, syl.endSec - userOffsetSec);
-          const durSec = endSec - startSec;
-
-          let targetMidi = sampledMidis[si];
-          if (si > 0 && phraseSyls.length > 0) {
-            const prev = phraseSyls[phraseSyls.length - 1].midi;
-            const delta = targetMidi - prev;
-            // Evitar saltos físicos imposibles dentro de una misma frase (>9 semitonos instantáneos)
-            if (Math.abs(delta) > 9.5) {
-              if (Math.abs(delta - 12) <= 3.0) targetMidi -= 12;
-              else if (Math.abs(delta + 12) <= 3.0) targetMidi += 12;
-              else targetMidi = prev + Math.sign(delta) * 7.0;
-            }
-          }
-
-          const cleanMidi = snapToCleanVocalMidi(targetMidi, 0.5 * (syl.startSec + syl.endSec));
-          lastKnownPhraseMidi = cleanMidi;
-
-          // División melismática inteligente por mesetas reales de tono (inmune al vibrato):
-          // Si una sílaba sostenida (>=0.68s) mantiene 1 nota fija (incluso con vibrato ±0.7 st), conserva
-          // UNA sola barra continua; si cambia de nota >=2 semitonos (melisma asimétrico de 2-4 notas),
-          // corta en el instante exacto de la inflexión vocal (NO 50/50 fijo).
-          let melismaSegs = null;
-          if (this.hasDspMelody && dsp && durSec >= 0.68) {
-            melismaSegs = this._splitSustainedSyllableByPitchPlateaus(
-              dsp,
-              syl.startSec,
-              syl.endSec,
-              userOffsetSec,
-              cleanMidi,
-              snapToCleanVocalMidi
-            );
-          }
-
-          const isGolden = (si === phraseLen - 1 && durSec >= 0.32 && (li % 2 === 1)) || (durSec >= 0.62 && si === phraseLen - 1) || durSec >= 1.45;
-          if (isGolden) goldenTotal++;
-
-          if (Array.isArray(melismaSegs) && melismaSegs.length >= 2) {
-            for (let mi = 0; mi < melismaSegs.length; mi++) {
-              const mp = melismaSegs[mi];
-              let segMidi = mp.midi;
-              if (phraseSyls.length > 0) {
-                const prevM = phraseSyls[phraseSyls.length - 1].midi;
-                const dSeg = segMidi - prevM;
-                if (Math.abs(dSeg) > 9.5) {
-                  if (Math.abs(dSeg - 12) <= 3.0) segMidi -= 12;
-                  else if (Math.abs(dSeg + 12) <= 3.0) segMidi += 12;
-                  else segMidi = snapToCleanVocalMidi(prevM + Math.sign(dSeg) * 7.0, 0.5 * (mp.s + mp.e));
-                }
-              }
-              minSongMidi = Math.min(minSongMidi, segMidi);
-              maxSongMidi = Math.max(maxSongMidi, segMidi);
-              lastKnownPhraseMidi = segMidi;
-              const noteObj = {
-                id: noteId++,
-                lineIdx: li,
-                wordIdx: si,
-                text: mi === 0 ? syl.text : '—',
-                displayText: mi === 0 ? (syl.displayText || (syl.text + ' ')) : '',
-                isMelismaTail: mi > 0,
-                startSec: +mp.s.toFixed(3),
-                endSec: +mp.e.toFixed(3),
-                midi: segMidi,
-                freqHz: Math.round(this.midiToFreqHz(segMidi)),
-                isGolden: isGolden && mi === melismaSegs.length - 1,
-                hitSec: 0,
-                hitFrames: 0,
-                totalFrames: 0,
-                fillRatio: 0,
-                goldenAwarded: false,
-                dspReal: true
-              };
-              notes.push(noteObj);
-              phraseSyls.push(noteObj);
-            }
-          } else {
-            minSongMidi = Math.min(minSongMidi, cleanMidi);
-            maxSongMidi = Math.max(maxSongMidi, cleanMidi);
-            const noteObj = {
-              id: noteId++,
-              lineIdx: li,
-              wordIdx: si,
-              text: syl.text,
-              displayText: syl.displayText || (syl.text + ' '),
-              startSec: +startSec.toFixed(3),
-              endSec: +endSec.toFixed(3),
-              midi: cleanMidi,
-              freqHz: Math.round(this.midiToFreqHz(cleanMidi)),
-              isGolden,
-              hitSec: 0,
-              hitFrames: 0,
-              totalFrames: 0,
-              fillRatio: 0,
-              goldenAwarded: false,
-              dspReal: Boolean(this.hasDspMelody && dsp)
-            };
-            notes.push(noteObj);
-            phraseSyls.push(noteObj);
-          }
-        }
-
-        if (phraseSyls.length > 0) {
-          phrases.push({
-            lineIdx: li,
-            text: line.text,
-            startSec: phraseSyls[0].startSec,
-            endSec: phraseSyls[phraseSyls.length - 1].endSec,
-            syllables: phraseSyls,
-            judged: false
-          });
-        }
-      }
-
-      // Fijar la escala vertical de agudeza (DO4, SI4, etc.) UNA SOLA VEZ al elegir canción:
-      // rango robusto (p2..p98 con guardia de outliers ±2 st, margen ±2.5 st, ventana entera 14-24 st)
-      // bloqueado para toda la reproducción de esta pista.
-      const axisTrackKey = String(studioData.key || this.currentTrackKey || '');
-      const shouldLockAxis = Boolean(
-        !this._lockedAxisTrackKey ||
-        this._lockedAxisTrackKey !== axisTrackKey ||
-        (!this._lockedAxisHasDsp && this.hasDspMelody)
-      );
-      if (shouldLockAxis) {
-        const midiVals = [];
-        for (let ni = 0; ni < notes.length; ni++) {
-          const mv = Number(notes[ni].midi);
-          if (Number.isFinite(mv)) midiVals.push(mv);
-        }
-        if (midiVals.length >= 4 && minSongMidi < maxSongMidi && Number.isFinite(minSongMidi)) {
-          midiVals.sort((a, b) => a - b);
-          const p02 = midiVals[Math.floor((midiVals.length - 1) * 0.02)];
-          const p98 = midiVals[Math.ceil((midiVals.length - 1) * 0.98)];
-          const effMin = Math.max(minSongMidi, p02 - 2);
-          const effMax = Math.min(maxSongMidi, p98 + 2);
-          const midPoint = Math.round(0.5 * (effMin + effMax));
-          const rawHalf = Math.ceil(Math.max(effMax - midPoint, midPoint - effMin) + 2.5);
-          const halfSpan = Math.max(7, Math.min(12, rawHalf)); // 14 .. 24 semitonos fijos
-          this.centerMidi = midPoint;
-          this.axisMinMidi = midPoint - halfSpan;
-          this.axisMaxMidi = midPoint + halfSpan;
-        } else {
-          const baseMid = Number.isFinite(this.centerMidi) ? Math.round(this.centerMidi) : 62;
-          this.centerMidi = baseMid;
-          this.axisMinMidi = baseMid - 9;
-          this.axisMaxMidi = baseMid + 9;
-        }
-        this._camMinMidi = this.axisMinMidi;
-        this._camMaxMidi = this.axisMaxMidi;
-        this._lockedAxisTrackKey = axisTrackKey;
-        this._lockedAxisHasDsp = Boolean(this.hasDspMelody);
-      }
-
-      this.pitchNotes = notes;
-      this.phraseWindows = phrases;
-      this.goldenTotalCount = Math.max(1, goldenTotal);
-      this._lastTeleprompterLineIdx = -2;
-      this._lastTeleprompterSylIdx = -2;
-
-      if (resetStats) {
-        this.resetSessionStats();
-      }
-    }
-
-    /**
-     * Detector de Mesetas Melismáticas por Cambio de Tono (inmune al vibrato):
-     * Analiza el contorno Viterbi a 25 Hz dentro de una sílaba sostenida (>= 0.68s),
-     * aplica filtro de mediana de 5 frames (200 ms) para absorber el vibrato natural y
-     * detecta únicamente saltos reales de nota (>= 2 semitonos) en su instante exacto.
-     */
-    _splitSustainedSyllableByPitchPlateaus(dsp, rawStartSec, rawEndSec, userOffsetSec, baseMidi, snapFn) {
-      if (!dsp || !dsp.midiFrames) return null;
-      const rawDur = rawEndSec - rawStartSec;
-      if (rawDur < 0.68) return null;
-
-      const fps = dsp.frameHz || 100;
-      const stepF = Math.max(1, Math.round(0.04 * fps)); // 25 Hz (40 ms)
-      const fStart = Math.max(0, Math.floor((rawStartSec + 0.03) * fps));
-      const fEnd = Math.min(dsp.midiFrames.length - 1, Math.ceil((rawEndSec - 0.03) * fps));
-      if (fEnd - fStart < stepF * 10) return null;
-
-      const vDb = dsp.vocEnergyDb;
-      const vClar = dsp.rawClarityFrames;
-      const thVoc = Number.isFinite(dsp.thVoc) ? dsp.thVoc : -32;
-
-      const pts = [];
-      for (let f = fStart; f <= fEnd; f += stepF) {
-        const m = dsp.midiFrames[f];
-        if (m < 44 || m > 84) continue;
-        const clar = vClar ? Math.max(0.15, vClar[f] || 0.35) : 0.6;
-        const eDb = vDb ? vDb[f] : thVoc;
-        const eW = Math.max(0.18, Math.min(3.2, (eDb - (thVoc - 6.0)) / 10.0));
-        pts.push({ sec: f / fps, rawM: m, m, w: clar * eW });
-      }
-      if (pts.length < 10) return null;
-
-      // Filtro de mediana de 5 puntos (~200ms) -> absorbe vibrato 4.5-7 Hz preservando escalones melismáticos nítidos
-      const nPts = pts.length;
-      const medWin = [];
-      for (let i = 0; i < nPts; i++) {
-        medWin.length = 0;
-        const lo = Math.max(0, i - 2);
-        const hi = Math.min(nPts - 1, i + 2);
-        for (let j = lo; j <= hi; j++) medWin.push(pts[j].rawM);
-        medWin.sort((a, b) => a - b);
-        pts[i].m = medWin[medWin.length >> 1];
-      }
-
-      const weightedMedian = (i0, i1) => {
-        const arr = [];
-        let totW = 0;
-        for (let i = i0; i <= i1; i++) {
-          arr.push({ m: pts[i].m, w: pts[i].w });
-          totW += pts[i].w;
-        }
-        if (arr.length === 0 || totW <= 0) return { med: baseMidi, totW: 0 };
-        arr.sort((a, b) => a.m - b.m);
-        const half = totW * 0.5;
-        let acc = 0;
-        for (let i = 0; i < arr.length; i++) {
-          acc += arr[i].w;
-          if (acc >= half) return { med: arr[i].m, totW };
-        }
-        return { med: arr[arr.length - 1].m, totW };
-      };
-
-      const l1Error = (i0, i1, targetM) => {
-        let err = 0;
-        for (let i = i0; i <= i1; i++) {
-          err += pts[i].w * Math.abs(pts[i].m - targetM);
-        }
-        return err;
-      };
-
-      const minPlateauSec = 0.22;
-      const minPlateauPts = 4;
-      const maxSegs = rawDur >= 2.2 ? 4 : (rawDur >= 1.3 ? 3 : 2);
-
-      const segmentIndices = (i0, i1, budget) => {
-        const span = pts[i1].sec - pts[i0].sec;
-        const { med: mAll, totW } = weightedMedian(i0, i1);
-        const cAll = snapFn(mAll, 0.5 * (pts[i0].sec + pts[i1].sec));
-        if (budget <= 1 || span < (minPlateauSec * 2 + 0.02) || (i1 - i0 + 1) < (minPlateauPts * 2)) {
-          return [{ i0, i1, midi: cAll }];
-        }
-
-        const errAll = l1Error(i0, i1, cAll);
-        let bestK = -1;
-        let bestGain = 0;
-        let bestCL = cAll;
-        let bestCR = cAll;
-
-        for (let k = i0 + minPlateauPts - 1; k <= i1 - minPlateauPts; k++) {
-          const leftDur = pts[k].sec - pts[i0].sec;
-          const rightDur = pts[i1].sec - pts[k + 1].sec;
-          if (leftDur < minPlateauSec || rightDur < minPlateauSec) continue;
-
-          const { med: mL } = weightedMedian(i0, k);
-          const { med: mR } = weightedMedian(k + 1, i1);
-          const cL = snapFn(mL, 0.5 * (pts[i0].sec + pts[k].sec));
-          const cR = snapFn(mR, 0.5 * (pts[k + 1].sec + pts[i1].sec));
-          const stepSt = Math.abs(cR - cL);
-          const isValidSemitoneStep = (stepSt === 1 && leftDur >= 0.45 && rightDur >= 0.45 && Math.abs(mR - mL) >= 0.85);
-          if ((!isValidSemitoneStep && stepSt < 2) || stepSt > 7) continue;
-
-          const errSplit = l1Error(i0, k, cL) + l1Error(k + 1, i1, cR);
-          const gain = errAll - errSplit;
-          const reqGain = isValidSemitoneStep ? (0.34 * totW) : (0.42 * totW);
-          if (gain >= reqGain && gain > bestGain) {
-            bestGain = gain;
-            bestK = k;
-            bestCL = cL;
-            bestCR = cR;
-          }
-        }
-
-        if (bestK === -1) {
-          return [{ i0, i1, midi: cAll }];
-        }
-
-        if (budget <= 2) {
-          return [
-            { i0, i1: bestK, midi: bestCL },
-            { i0: bestK + 1, i1, midi: bestCR }
-          ];
-        }
-
-        const leftSpan = pts[bestK].sec - pts[i0].sec;
-        const rightSpan = pts[i1].sec - pts[bestK + 1].sec;
-        const leftBudget = leftSpan >= rightSpan ? Math.ceil(budget * 0.5) : Math.floor(budget * 0.5);
-        const rightBudget = Math.max(1, budget - leftBudget);
-        return [
-          ...segmentIndices(i0, bestK, Math.max(1, leftBudget)),
-          ...segmentIndices(bestK + 1, i1, rightBudget)
-        ];
-      };
-
-      const rawSegs = segmentIndices(0, nPts - 1, maxSegs);
-      if (rawSegs.length < 2) return null;
-
-      // Fusionar segmentos adyacentes que cuantizaron a la misma nota MIDI
-      const merged = [];
-      for (const seg of rawSegs) {
-        const prev = merged.length > 0 ? merged[merged.length - 1] : null;
-        if (prev && Math.abs(prev.midi - seg.midi) < 1) {
-          prev.i1 = seg.i1;
-        } else {
-          merged.push({ ...seg });
-        }
-      }
-      if (merged.length < 2) return null;
-
-      const stageStart = Math.max(0, rawStartSec - userOffsetSec);
-      const stageEnd = Math.max(stageStart + 0.24, rawEndSec - userOffsetSec);
-      const outSegs = [];
-      for (let mIdx = 0; mIdx < merged.length; mIdx++) {
-        const cur = merged[mIdx];
-        const next = merged[mIdx + 1];
-        const s = mIdx === 0
-          ? stageStart
-          : Math.max(stageStart + 0.18, 0.5 * (pts[merged[mIdx - 1].i1].sec + pts[cur.i0].sec) - userOffsetSec);
-        const rawE = next
-          ? (0.5 * (pts[cur.i1].sec + pts[next.i0].sec) - userOffsetSec)
-          : stageEnd;
-        const e = next
-          ? Math.max(s + 0.16, Math.min(stageEnd - 0.18, rawE - 0.012))
-          : Math.max(s + 0.16, stageEnd);
-        outSegs.push({ s: +s.toFixed(3), e: +e.toFixed(3), midi: cur.midi });
-      }
-      return outSegs;
-    }
-
-    _sampleMonotonicMidiInWindow(dsp, startSec, endSec) {
-      if (!dsp || !dsp.midiFrames) return null;
-      const dur = Math.max(0.04, endSec - startSec);
-      // Muestrear el núcleo vocálico de la sílaba (recortando ataque consonántico inicial y caída final)
-      const coreStart = dur >= 0.16 ? (startSec + dur * 0.12) : startSec;
-      const coreEnd = dur >= 0.16 ? (endSec - dur * 0.08) : endSec;
-      const fps = dsp.frameHz || 100;
-      const f0 = Math.max(0, Math.min(dsp.midiFrames.length - 1, Math.floor(coreStart * fps)));
-      const f1 = Math.max(f0, Math.min(dsp.midiFrames.length - 1, Math.ceil(coreEnd * fps)));
-      const vDb = dsp.vocEnergyDb;
-      const vClar = dsp.rawClarityFrames;
-      const thVoc = Number.isFinite(dsp.thVoc) ? dsp.thVoc : -32;
-
-      const weighted = [];
-      let totalW = 0;
-      for (let f = f0; f <= f1; f++) {
-        const m = dsp.midiFrames[f];
-        if (m < 44 || m > 84) continue;
-        const clar = vClar ? Math.max(0.15, vClar[f] || 0.35) : 0.6;
-        const eDb = vDb ? vDb[f] : thVoc;
-        const eW = Math.max(0.15, Math.min(3.5, (eDb - (thVoc - 6.0)) / 10.0));
-        const w = clar * eW;
-        weighted.push({ m, w });
-        totalW += w;
-      }
-      if (weighted.length === 0 || totalW <= 0) return null;
-      weighted.sort((a, b) => a.m - b.m);
-      const halfW = totalW * 0.5;
-      let acc = 0;
-      for (let i = 0; i < weighted.length; i++) {
-        acc += weighted[i].w;
-        if (acc >= halfW) return weighted[i].m;
-      }
-      return weighted[weighted.length - 1].m;
-    }
-
-    /**
-     * Sincroniza de vuelta hacia KaraokeLyricsService las sílabas calibradas a 100 Hz (STFT + formantes)
-     * para que el barrido sílaba a sílaba de Karaoke y las barras de SingStar vayan 100% a la par al milisegundo.
-     */
-    _syncCalibratedSyllablesBackToKaraoke(key, calibratedLines) {
-      if (!key || !this.karaokeService || !Array.isArray(calibratedLines) || calibratedLines.length < 2) return;
-      const clean = calibratedLines.filter(
-        l => l && !l._isAcousticVocalIsland && !l._isFallbackPlaceholder && String(l.text || '').trim().length > 0
-      );
-      if (clean.length < 2) return;
-      const cloned = clean.map(l => ({
-        ...l,
-        words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined,
-        singstarSyllables: Array.isArray(l.singstarSyllables) ? l.singstarSyllables.map(s => ({ ...s })) : undefined
-      }));
-      if (this.karaokeService.cache) {
-        this.karaokeService.cache.set(key, cloned);
-      }
-      if (this.karaokeService.currentTrackKey === key) {
-        this.karaokeService.currentLyrics = cloned.map(l => ({ ...l, elasticOffsetSec: 0 }));
-        this.karaokeService.activeLineIndex = -1;
-        try {
-          this.karaokeService.renderLinesToDom({ skipSingStarNotify: true });
-          const curSec = this.audioEngine ? (this.audioEngine.getCurrentSongTimeSec() || 0) : (this.karaokeService._lastSyncAudioSec || 0);
-          if (typeof this.karaokeService.syncTime === 'function') {
-            this.karaokeService.syncTime(curSec, { forceScroll: false });
-          }
-        } catch (_) {}
-      }
-    }
-
-    /**
-     * Acoplamiento en vivo garantizado desde Karaoke -> SingStar:
-     * Recibe calibraciones IA Whisper, Vocal-VAD rígido, caché v4 o anclas manuales del usuario,
-     * preserva SIEMPRE la melodía vocal real (`dspContour` STFT+Viterbi) si existe, precalienta
-     * silenciosamente STFT+Viterbi al 100% en cuanto Karaoke bloquea la pista (para que SingStar
-     * cargue instantáneamente sin puerta ni esperas) y mantiene ambos modos 100% a la par.
-     */
-    syncFromKaraokeCalibration(track, key, alignedLines, meta = {}) {
-      if (!key || !Array.isArray(alignedLines) || alignedLines.length === 0) return false;
-      const cleanLines = alignedLines.filter(
-        l => l && !l._isAcousticVocalIsland && !l._isFallbackPlaceholder && String(l.text || '').trim().length > 0
-      );
-      if (cleanLines.length === 0) return false;
-
-      const existing = this.studioAnalysisCache.get(key) || null;
-      const isUserCalibration = Boolean(meta.isUserCalibration || cleanLines.some(l => l && l._isUserMultiAnchor));
-      const isWhisperIncoming = Boolean(meta.isWhisperVerified || cleanLines.some(l => l && l._isWhisperAligned));
-
-      // No degradar un bloqueo Whisper completo con una llegada tardía no-Whisper salvo calibración manual del usuario
-      if (existing && existing.isWhisperVerified && !isWhisperIncoming && !isUserCalibration) {
-        return false;
-      }
-
-      const effDsp = (existing?.dspContour && existing.dspContour.voicedCount >= 10)
-        ? existing.dspContour
-        : ((this._activeDecodedTrackKey === key && this._activeDecodedBundle?.vocalDspProfile?.voicedCount >= 10)
-            ? this._activeDecodedBundle.vocalDspProfile
-            : (existing?.dspContour || null));
-
-      const dur = Number(meta.audioDurSec) || existing?.actualDurSec || (this.audioEngine ? (this.audioEngine.getRealDurationSec(track) || 195) : 195);
-      const hasFullDsp = Boolean(effDsp && effDsp.voicedCount >= 10);
-      const hasStftDsp = Boolean(hasFullDsp && effDsp.hasStftViterbiMelody);
-
-      if (hasStftDsp && typeof this._refineVocalMelodyWithSyncedLyrics === 'function' && (!effDsp.isLyricViterbiRefined || isUserCalibration || isWhisperIncoming)) {
-        try { this._refineVocalMelodyWithSyncedLyrics(effDsp, cleanLines); } catch (_) {}
-      }
-
-      const hasReadyFullSyls = !isUserCalibration && isWhisperIncoming && cleanLines.every(
-        l => Array.isArray(l.singstarSyllables) && l.singstarSyllables.length > 0 && (!hasStftDsp || l._hasFullStftSyllables === true)
-      );
-      const acousticLines = hasReadyFullSyls
-        ? cleanLines.map(l => ({ ...l }))
-        : this._alignSyllablesWithVocalProfile(key, cleanLines, effDsp, dur);
-
-      const isWhisperFinal = Boolean(isWhisperIncoming || (isUserCalibration && existing?.isWhisperVerified));
-      const isVadFinal = Boolean(meta.isVocalVadLocked || existing?.isVocalVadLocked);
-      const isCompleteSync = Boolean((isWhisperFinal || isVadFinal || isUserCalibration) && meta.isComplete !== false);
-      const isFullyReady100 = Boolean(isCompleteSync && hasStftDsp && acousticLines.length >= 2);
-
-      const studioData = {
-        ...(existing || {}),
-        track: track || existing?.track || this.karaokeService?.currentTrack || null,
-        key,
-        actualDurSec: dur,
-        dspContour: effDsp,
-        acousticLines,
-        hasDspMelody: hasFullDsp,
-        hasStftViterbiMelody: hasStftDsp,
-        hasAcousticSyllables: true,
-        hasPlaceholderLyrics: false,
-        hasUnalignedPlainLyrics: false,
-        isAudioTranscribed: Boolean(isWhisperIncoming || existing?.isAudioTranscribed),
-        isWhisperVerified: isWhisperFinal,
-        isVocalVadLocked: isVadFinal,
-        vadShiftSec: Number.isFinite(Number(meta.vadShiftSec)) ? Number(meta.vadShiftSec) : (existing?.vadShiftSec || 0),
-        isPiecewise: Boolean(meta.isPiecewise || existing?.isPiecewise),
-        spreadSec: Number.isFinite(Number(meta.spreadSec)) ? Number(meta.spreadSec) : (existing?.spreadSec || 0),
-        bucketCount: Number.isFinite(Number(meta.bucketCount)) ? Number(meta.bucketCount) : (existing?.bucketCount || 0),
-        shiftSec: Number.isFinite(Number(meta.shiftSec)) ? Number(meta.shiftSec) : (existing?.shiftSec || 0),
-        slope: Number.isFinite(Number(meta.slope)) ? Number(meta.slope) : (existing?.slope || 1.0),
-        isFullySynced100: isFullyReady100
-      };
-      this._putStudioAnalysisCache(key, studioData);
-
-      if (hasStftDsp && acousticLines.length >= 2 && !isUserCalibration) {
-        this._syncCalibratedSyllablesBackToKaraoke(key, acousticLines);
-      }
-
-      if (this.isActive && this.currentTrackKey === key) {
-        const effOff = Number(this.karaokeService?.timeOffsetSec || 0);
-        const offBadge = document.getElementById('ssProOffsetBadge');
-        if (offBadge) offBadge.textContent = `${effOff >= 0 ? '+' : ''}${effOff.toFixed(2)}s`;
-        this._applyStudioAnalysisToStage(studioData, effOff, false);
-        this._lastTeleprompterLineIdx = -2;
-        this._lastTeleprompterSylIdx = -2;
-        if (meta.statusLabel) {
-          this._setSyncStatusChip(meta.statusLabel, meta.statusState || 'ready');
-        }
-        if ((!studioData.hasDspMelody || !studioData.hasStftViterbiMelody) && studioData.track) {
-          this._attachBackgroundDspMelodyForActiveStage(studioData.track, key).catch(() => {});
-        }
-      } else if (isCompleteSync && !isFullyReady100 && studioData.track) {
-        // Karaoke ya terminó de sincronizar esta canción: precalentar STFT+Viterbi + sílabas 100 Hz en segundo plano
-        // (reutilizando el AudioBuffer ya decodificado -> 0 ms de re-decodificación) para que SingStar cargue instantáneo.
-        const isCurrentPlayingTrack = Boolean(
-          (this.karaokeService && this.karaokeService.currentTrackKey === key) ||
-          (this.audioEngine && this.audioEngine.currentTrack && this.karaokeService?._makeKey(this.audioEngine.currentTrack) === key)
-        );
-        if (isCurrentPlayingTrack && !this.isActiveWhisperFor(key)) {
-          this._attachBackgroundDspMelodyForActiveStage(studioData.track, key).catch(() => {});
-        }
-      }
-      return true;
-    }
-
-    /**
-     * Extrae la curva melódica vocal STFT+Viterbi y calibra las sílabas a 100 Hz en segundo plano
-     * sin reiniciar ni interferir con Whisper, marcando la pista lista al 100% (`isFullySynced100 = true`)
-     * para que entrar en SingStar tras Karaoke sea instantáneo y ambos modos compartan sílabas idénticas.
-     */
-    async _attachBackgroundDspMelodyForActiveStage(track, key) {
-      if (!track || !key) return false;
-      if (this._bgDspKey === key && this._bgDspPromise) {
-        return await this._bgDspPromise;
-      }
-      const existing = this.studioAnalysisCache.get(key);
-      if (existing && existing.hasDspMelody && existing.hasStftViterbiMelody && existing.isFullySynced100 && existing.dspContour && existing.dspContour.voicedCount >= 10) {
-        return true;
-      }
-
-      this._bgDspKey = key;
-      const bgTask = (async () => {
-        try {
-          let blob = null;
-          if (this.audioEngine) {
-            if (this.audioEngine.currentTrack && this.karaokeService?._makeKey(this.audioEngine.currentTrack) === key && this.audioEngine.fullTrackBlob && this.audioEngine.fullTrackBlob.size >= 40000) {
-              blob = this.audioEngine.fullTrackBlob;
-            } else if (typeof this.audioEngine._getCachedFullBlobForTrack === 'function') {
-              blob = this.audioEngine._getCachedFullBlobForTrack(track);
-            }
-          }
-          if (!blob || blob.size < 40000) {
-            const stKar = this.karaokeService?.trackCalibrationState?.get(key);
-            if (stKar && stKar.audioBlob instanceof Blob && stKar.audioBlob.size >= 40000) {
-              blob = stKar.audioBlob;
-            }
-          }
-          if (!blob || blob.size < 40000) return false;
-
-          const decoded = await this._decodeAudioBlobSinglePass(track, key, blob, null, null, {
-            needPitchProfile: true,
-            needMono16k: false
-          });
-          if (!decoded || !decoded.vocalDspProfile || decoded.vocalDspProfile.voicedCount < 10) return false;
-
-          const latest = this.studioAnalysisCache.get(key);
-          const curLines = latest?.acousticLines || this.karaokeService?.cache?.get(key) || this.karaokeService?.currentLyrics || [];
-          if (!Array.isArray(curLines) || curLines.length === 0 || this._isPlaceholderLyrics(curLines) || this._isUnalignedPlainLyrics(curLines)) return false;
-
-          const dur = decoded.actualDurSec || latest?.actualDurSec || 195;
-          if (typeof this._refineVocalMelodyWithSyncedLyrics === 'function') {
-            try { this._refineVocalMelodyWithSyncedLyrics(decoded.vocalDspProfile, curLines); } catch (_) {}
-          }
-          const alreadyFull = Boolean(
-            latest?.isWhisperVerified &&
-            curLines.every(l => l && l._hasFullStftSyllables === true && Array.isArray(l.singstarSyllables) && l.singstarSyllables.length > 0)
-          );
-          const nextLines = alreadyFull
-            ? curLines
-            : this._alignSyllablesWithVocalProfile(key, curLines, decoded.vocalDspProfile, dur);
-
-          const isVerifiedSync = Boolean(
-            latest?.isWhisperVerified ||
-            latest?.isVocalVadLocked ||
-            (this.karaokeService && this.karaokeService.isWhisperVerifiedFor(key, dur)) ||
-            (curLines[0] && curLines[0]._vocalVadVerified === true)
-          );
-          const hasStft = Boolean(decoded.vocalDspProfile.hasStftViterbiMelody);
-          const updated = {
-            ...(latest || {
-              track,
-              key,
-              hasAcousticSyllables: true,
-              hasPlaceholderLyrics: false,
-              hasUnalignedPlainLyrics: false
-            }),
-            actualDurSec: dur,
-            dspContour: decoded.vocalDspProfile,
-            acousticLines: nextLines,
-            hasDspMelody: true,
-            hasStftViterbiMelody: hasStft,
-            isWhisperVerified: Boolean(latest?.isWhisperVerified || (this.karaokeService && this.karaokeService.isWhisperVerifiedFor(key, dur))),
-            isVocalVadLocked: Boolean(latest?.isVocalVadLocked || (curLines[0] && curLines[0]._vocalVadVerified === true)),
-            isFullySynced100: Boolean(isVerifiedSync && hasStft && nextLines.length >= 2)
-          };
-          this._putStudioAnalysisCache(key, updated);
-          this._syncCalibratedSyllablesBackToKaraoke(key, nextLines);
-          if (this.isActive && this.currentTrackKey === key) {
-            const effOff = Number(this.karaokeService?.timeOffsetSec || 0);
-            this._applyStudioAnalysisToStage(updated, effOff, false);
-          }
-          return true;
-        } catch (_) {
-          return false;
-        } finally {
-          if (this._bgDspKey === key) {
-            this._bgDspKey = '';
-            this._bgDspPromise = null;
-          }
-        }
-      })();
-      this._bgDspPromise = bgTask;
-      return await bgTask;
-    }
-
-    onLyricsUpdated(track, lyricsLines, userOffsetSec = 0) {
-      if (this._inOnLyricsUpdated) return;
-      if (!track || !Array.isArray(lyricsLines) || lyricsLines.length === 0) return;
-      this._inOnLyricsUpdated = true;
-      try {
-        const key = this.karaokeService ? this.karaokeService._makeKey(track) : String(track.id || track.title || '');
-        const safeOffset = Number.isFinite(Number(userOffsetSec)) ? Number(userOffsetSec) : 0;
-        const offBadge = document.getElementById('ssProOffsetBadge');
-        if (offBadge) {
-          offBadge.textContent = `${safeOffset >= 0 ? '+' : ''}${safeOffset.toFixed(2)}s`;
-        }
-        const isPlaceholder = this._isPlaceholderLyrics(lyricsLines);
-        const isPlainUnaligned = !isPlaceholder && this._isUnalignedPlainLyrics(lyricsLines);
-        const incomingHasWhisper = !isPlaceholder && lyricsLines.some(l => l && l._isWhisperAligned);
-        const incomingIsUserCalib = !isPlaceholder && lyricsLines.some(l => l && l._isUserMultiAnchor);
-        const incomingHasWhisperSyls = incomingHasWhisper && !incomingIsUserCalib && lyricsLines.every(
-          l => !l || l._isFallbackPlaceholder || (Array.isArray(l.singstarSyllables) && l.singstarSyllables.length > 0)
-        );
-        if (this.studioAnalysisCache.has(key)) {
-          const cached = this.studioAnalysisCache.get(key);
-          // Protección absoluta: si el estudio ya está verificado con Whisper real y llega una actualización no-Whisper
-          // (p.ej. offset manual, traducción o llegada tardía de LRCLIB), NO machacar las sílabas verificadas
-          // salvo si es una calibración multi-ancla explícita del usuario; únicamente re-aplicar el nuevo offset al escenario.
-          if (cached.isWhisperVerified && !incomingHasWhisper && !incomingIsUserCalib) {
-            if (this.isActive && key === this.currentTrackKey) {
-              this._applyStudioAnalysisToStage(cached, safeOffset, false);
-            }
-            return;
-          }
-          // Nunca sobreescribir letras reales ya transcritas con placeholders o texto plano sin tiempos
-          if (!isPlaceholder && !(isPlainUnaligned && cached.isAudioTranscribed && !cached.hasPlaceholderLyrics)) {
-            if (incomingHasWhisperSyls) {
-              cached.acousticLines = lyricsLines
-                .filter(l => l && !l._isFallbackPlaceholder && String(l.text || '').trim().length > 0)
-                .map(l => ({ ...l }));
-              cached.isWhisperVerified = true;
-              cached.isAudioTranscribed = true;
-              cached.hasPlaceholderLyrics = false;
-              cached.hasUnalignedPlainLyrics = false;
-            } else {
-              const dur = cached.actualDurSec || (this.audioEngine ? (this.audioEngine.getRealDurationSec(track) || 195) : 195);
-              cached.acousticLines = this._alignSyllablesWithVocalProfile(key, lyricsLines, cached.dspContour, dur);
-              cached.hasPlaceholderLyrics = false;
-              cached.hasUnalignedPlainLyrics = isPlainUnaligned;
-            }
-          }
-          if (this.isActive && key === this.currentTrackKey) {
-            this._applyStudioAnalysisToStage(cached, safeOffset, false);
-          }
-          return;
-        }
-        if (this.isActive && key === this.currentTrackKey && !isPlaceholder && !isPlainUnaligned) {
-          const dur = this.audioEngine ? (this.audioEngine.getRealDurationSec(track) || 195) : 195;
-          const stageLines = incomingHasWhisperSyls
-            ? lyricsLines.filter(l => l && !l._isFallbackPlaceholder && String(l.text || '').trim().length > 0).map(l => ({ ...l }))
-            : this._alignSyllablesWithVocalProfile(key, lyricsLines, null, dur);
-          this._applyStudioAnalysisToStage({
-            track,
-            key,
-            dspContour: null,
-            acousticLines: stageLines,
-            hasDspMelody: false,
-            hasAcousticSyllables: true,
-            hasPlaceholderLyrics: false,
-            hasUnalignedPlainLyrics: false,
-            isWhisperVerified: incomingHasWhisperSyls
-          }, safeOffset, false);
-
-          if (!this.isPreparingSong && this._activePrepKey !== key && !this.isActiveWhisperFor(key)) {
-            this._prepareTrackInStudio(track, false).catch(() => {});
-          }
-        }
-      } finally {
-        this._inOnLyricsUpdated = false;
-      }
-    }
-
-    _hashTrackSeed(track) {
-      const str = `${track?.title || ''}_${track?.artist || ''}`.toLowerCase();
-      let h = 2166136261;
-      for (let i = 0; i < str.length; i++) {
-        h ^= str.charCodeAt(i);
-        h = Math.imul(h, 16777619);
-      }
-      return Math.abs(h);
-    }
-
-    /**
-     * Muestreo del micrófono en vivo con algoritmo YIN CMND a tasa completa (44.1 / 48 kHz)
-     * tanto en Android Nativo (AudioRecord 44.1 kHz con AEC/NS) como en WebAudio:
-     * - Puerta de ruido adaptativa bidireccional + rechazo del sangrado del altavoz del móvil.
-     * - Si cantas más agudo, tu indicador SIEMPRE sube.
-     * - Si cantas más grave, tu indicador SIEMPRE baja.
-     */
-    _sampleLiveVoiceOrGuide(curSongSec, activeNote, nowMs) {
-      if (this.voiceGuideDemo) {
-        this._setMicDotLive(true);
-        if (activeNote) {
-          const vib = Math.sin(nowMs * 0.028) * 0.14;
-          this.rawUserMidi = activeNote.midi + vib;
-          this.liveUserMidi = this.rawUserMidi;
-          this.smoothedUserMidi = this.liveUserMidi;
-          this.liveUserFreqHz = Math.round(this.midiToFreqHz(this.liveUserMidi));
-          this.liveUserRms = 0.08;
-          this.liveSemitoneDelta = vib;
-          this.liveNoteLabel = this.midiToNoteNameEs(this.liveUserMidi);
-          this.liveStatusText = 'PILOTO DEMO AFINADO';
-          this.liveStatusTier = 'perfect';
-          return;
-        }
-        this.liveUserMidi = null;
-        this.liveUserFreqHz = 0;
-        this.liveUserRms = 0;
-        this.liveNoteLabel = '--';
-        this.liveStatusText = 'ESPERANDO SÍLABA...';
-        this.liveStatusTier = 'idle';
-        return;
-      }
-
-      let detectedFreqHz = 0;
-      let detectedClarity = 0;
-      let rms = 0;
-      let hasMicSignal = false;
-      let nativeVoicedFlag = null;
-      let nativeNoiseFloor = 0;
-      let nativeGateThreshold = 0;
-
-      // 1) Lectura de baja latencia desde el motor nativo Android AudioRecord MPM/NSDF (autoridad única de puerta vocal)
-      if (window.AndroidNative && typeof window.AndroidNative.pollVocalMic === 'function') {
-        try {
-          const rawStr = String(window.AndroidNative.pollVocalMic() || '').trim();
-          if (rawStr) {
-            let telem = null;
-            if (rawStr.startsWith('{')) {
-              telem = JSON.parse(rawStr);
-            } else if (rawStr.includes('|')) {
-              const parts = rawStr.split('|');
-              const st = parts[0] || 'idle';
-              telem = {
-                active: st === 'running',
-                state: st,
-                permissionGranted: st !== 'denied' && st !== 'requesting',
-                freqHz: parseFloat(parts[1]) || 0,
-                clarity: parseFloat(parts[2]) || 0,
-                rms: parseFloat(parts[3]) || 0
-              };
-            }
-            if (telem) {
-              if (!telem.active && telem.permissionGranted && (nowMs - (this._lastNativeMicRetryMs || 0)) > 1500) {
-                this._lastNativeMicRetryMs = nowMs;
-                if (typeof window.AndroidNative.startVocalMic === 'function') {
-                  window.AndroidNative.startVocalMic();
-                }
-              }
-              this.micPermissionDenied = (telem.state === 'denied');
-              this._usingNativeAndroidMic = Boolean(telem.active);
-              this._setMicDotLive(Boolean(telem.active));
-              if (telem.active) {
-                hasMicSignal = true;
-                rms = Number(telem.rms) || 0;
-                detectedFreqHz = Number(telem.freqHz) || 0;
-                detectedClarity = Number(telem.clarity) || 0;
-                if (typeof telem.voiced === 'boolean') {
-                  nativeVoicedFlag = telem.voiced;
-                }
-                if (Number.isFinite(Number(telem.noiseFloor)) && Number(telem.noiseFloor) > 0) {
-                  nativeNoiseFloor = Number(telem.noiseFloor);
-                }
-                if (Number.isFinite(Number(telem.gateThreshold)) && Number(telem.gateThreshold) > 0) {
-                  nativeGateThreshold = Number(telem.gateThreshold);
-                }
-              }
-            }
-          }
-        } catch (_) {}
-      }
-
-      // 2) Respaldo WebAudio API con captura cruda sin AGC/NS y detector MPM/NSDF (75 Hz - 1050 Hz)
-      if (!hasMicSignal && this.micAnalyser && this.micTimeBuf && this.micAudioCtx) {
-        hasMicSignal = true;
-        this._usingNativeAndroidMic = false;
-        this._setMicDotLive(true);
-        this.micAnalyser.getFloatTimeDomainData(this.micTimeBuf);
-        const buf = this.micTimeBuf;
-        const n = buf.length;
-        let sumSq = 0;
-        for (let i = 0; i < n; i++) {
-          const v = buf[i];
-          sumSq += v * v;
-        }
-        rms = Math.sqrt(sumSq / n);
-
-        // Ventana de calibración rápida del ruido ambiente (0.45s al abrir o al pulsar Calibrar Ruido)
-        if (this._webMicRecalibFrames > 0) {
-          this._webMicRecalibFrames--;
-          this.noiseFloorRms = Math.max(0.0024, Math.min(0.032, 0.80 * this.noiseFloorRms + 0.20 * rms));
-          this.speakerBleedRms = Math.max(0.0026, Math.min(0.035, 0.80 * (this.speakerBleedRms || 0.0040) + 0.20 * rms));
-          this.liveUserRms = rms;
-          this.liveUserMidi = null;
-          this.liveUserFreqHz = 0;
-          this.liveNoteLabel = '--';
-          this.liveStatusText = 'CALIBRANDO RUIDO AMBIENTE...';
-          this.liveStatusTier = 'idle';
-          this._lastRawWebMicFreq = 0;
-          this._voicedConfirmStreak = 0;
-          this._wasMicVoiced = false;
-          if (this._webMicMedianBuf) this._webMicMedianBuf.length = 0;
-          return;
-        }
-
-        const sr = this.micAudioCtx.sampleRate || 44100;
-        const detected = this._detectMicPitchYinCmnd(buf, sr);
-        if (detected) {
-          detectedFreqHz = detected.freqHz;
-          detectedClarity = detected.clarity;
-        }
-      }
-
-      if (!hasMicSignal) {
-        this.liveUserMidi = null;
-        this.liveUserFreqHz = 0;
-        this.liveUserRms = 0;
-        this.liveNoteLabel = '--';
-        this.liveStatusText = this.micPermissionDenied ? 'PULSA AQUÍ PARA ACTIVAR MIC' : 'PULSA AQUÍ O CANTA AL MIC';
-        this.liveStatusTier = 'idle';
-        this._lastRawWebMicFreq = 0;
-        this._wasMicVoiced = false;
-        return;
-      }
-
-      this.liveUserRms = rms;
-      const isPlaying = Boolean(this.audioEngine && this.audioEngine.isPlaying());
-      const useAuthoritativeNativeGate = Boolean(this._usingNativeAndroidMic && nativeVoicedFlag !== null);
-
-      let isFrameVoiced = false;
-      let gateThreshold = 0.0085;
-
-      if (useAuthoritativeNativeGate) {
-        // PUERTA ÚNICA AUTORITARIA: el hilo nativo AudioRecord ya aplicó MPM/NSDF + histéresis Schmitt + freeze 450ms
-        // + filtro de mediana 3 frames. Nunca re-filtrar ni recortar notas suaves en JS.
-        if (nativeNoiseFloor > 0) {
-          this.noiseFloorRms = Math.max(0.0020, Math.min(0.036, nativeNoiseFloor));
-        }
-        gateThreshold = nativeGateThreshold > 0
-          ? nativeGateThreshold
-          : Math.max(0.0042, this.noiseFloorRms * Math.max(1.35, Math.min(3.80, 2.05 / Math.max(0.45, Number(this.micSensitivity) || 1.0))));
-        this._lastGateThresholdRms = gateThreshold;
-        this.liveGateThreshold = gateThreshold;
-        isFrameVoiced = Boolean(nativeVoicedFlag === true && detectedFreqHz >= 75 && detectedFreqHz <= 1050);
-        this._voicedConfirmStreak = isFrameVoiced ? 2 : 0;
-        this._wasMicVoiced = isFrameVoiced;
-        if (isFrameVoiced) {
-          this._noiseFloorFreezeUntilMs = nowMs + 450;
-        }
-      } else {
-        // Respaldo WebAudio con congelamiento del suelo de ruido durante 450 ms tras voz (protege consonantes s/t/p/k)
-        // e histéresis Schmitt (umbral de sostenimiento = 62% del umbral de ataque).
-        const floorFrozen = nowMs < (this._noiseFloorFreezeUntilMs || 0);
-        const isLikelyUnvoiced = (detectedFreqHz < 75 || detectedClarity < 0.58);
-
-        if (rms < this.noiseFloorRms) {
-          this.noiseFloorRms = Math.max(0.0022, 0.94 * this.noiseFloorRms + 0.06 * rms);
-        } else if (!floorFrozen && isLikelyUnvoiced) {
-          const alphaUp = (!activeNote && isPlaying) ? 0.055 : 0.025;
-          this.noiseFloorRms = Math.max(0.0022, Math.min(0.028, (1 - alphaUp) * this.noiseFloorRms + alphaUp * rms));
-        }
-
-        if (isPlaying && !floorFrozen && (!activeNote || isLikelyUnvoiced)) {
-          const bleedAlpha = rms > this.speakerBleedRms ? 0.045 : 0.04;
-          this.speakerBleedRms = Math.max(0.0024, Math.min(0.032, (1 - bleedAlpha) * (this.speakerBleedRms || 0.0040) + bleedAlpha * rms));
-        } else if (!isPlaying) {
-          this.speakerBleedRms = Math.max(0.0024, (this.speakerBleedRms || 0.0040) * 0.96);
-        }
-
-        const sens = Math.max(0.45, Math.min(1.80, Number(this.micSensitivity) || 1.0));
-        const gateMult = Math.max(1.30, Math.min(4.00, 2.05 / sens));
-        const effectiveFloor = Math.max(
-          0.0028,
-          this.noiseFloorRms,
-          isPlaying ? (this.speakerBleedRms || 0) * 0.92 : 0
-        );
-        const wasRecentlyVoiced = Boolean(
-          this._wasMicVoiced &&
-          this._lastVoicedWallMs > 0 &&
-          (nowMs - this._lastVoicedWallMs) <= 260
-        );
-        const onsetGate = Math.max(0.0042, Math.min(0.068, effectiveFloor * gateMult));
-        const sustainGate = onsetGate * 0.60;
-        gateThreshold = wasRecentlyVoiced ? sustainGate : onsetGate;
-        this._lastGateThresholdRms = onsetGate;
-        this.liveGateThreshold = onsetGate;
-
-        const minClarity = wasRecentlyVoiced ? 0.50 : 0.62;
-        const rawFrameVoiced = (
-          rms >= gateThreshold &&
-          detectedFreqHz >= 75 &&
-          detectedFreqHz <= 1050 &&
-          detectedClarity >= minClarity
-        );
-
-        if (rawFrameVoiced) {
-          this._noiseFloorFreezeUntilMs = nowMs + 450;
-          const rawFreq = detectedFreqHz;
-          let isStableOnset = false;
-          if (this._lastRawWebMicFreq > 0) {
-            const ratio = rawFreq / this._lastRawWebMicFreq;
-            isStableOnset = (ratio >= 0.80 && ratio <= 1.25);
-            this._voicedConfirmStreak = isStableOnset
-              ? Math.min(10, (this._voicedConfirmStreak || 0) + 1)
-              : (wasRecentlyVoiced ? 2 : 1);
-          } else {
-            this._voicedConfirmStreak = 1;
-          }
-          this._lastRawWebMicFreq = rawFreq;
-          isFrameVoiced = (this._voicedConfirmStreak >= 2 || wasRecentlyVoiced);
-
-          if (!this._webMicMedianBuf) this._webMicMedianBuf = [];
-          if (!isFrameVoiced && !isStableOnset) {
-            this._webMicMedianBuf.length = 0;
-          }
-          this._webMicMedianBuf.push(rawFreq);
-          if (this._webMicMedianBuf.length > 3) this._webMicMedianBuf.shift();
-          if (isFrameVoiced && this._webMicMedianBuf.length === 3) {
-            const a = this._webMicMedianBuf[0];
-            const b = this._webMicMedianBuf[1];
-            const c = this._webMicMedianBuf[2];
-            detectedFreqHz = (a <= b)
-              ? (b <= c ? b : (a <= c ? c : a))
-              : (a <= c ? a : (b <= c ? c : b));
-          }
-        } else {
-          this._voicedConfirmStreak = 0;
-          this._lastRawWebMicFreq = 0;
-          if (this._webMicMedianBuf) this._webMicMedianBuf.length = 0;
-          isFrameVoiced = false;
-        }
-        this._wasMicVoiced = isFrameVoiced;
-      }
-
-      if (!isFrameVoiced) {
-        if (nowMs - this._lastVoicedWallMs <= 185 && Number.isFinite(this._lastVoicedMidi) && rms >= gateThreshold * 0.64) {
-          this.liveUserMidi = this._lastVoicedMidi;
-          return;
-        }
-        this.liveUserMidi = null;
-        this.liveUserFreqHz = 0;
-        this.liveNoteLabel = '--';
-        this.liveStatusText = activeNote ? 'CANTA LA SÍLABA' : 'ESCUCHA Y CANTA';
-        this.liveStatusTier = 'idle';
-        return;
-      }
-
-      const silenceBeforeOnsetMs = this._lastVoicedWallMs > 0 ? (nowMs - this._lastVoicedWallMs) : 9999;
-
-      this.liveUserFreqHz = Math.round(detectedFreqHz);
-      const rawMidi = 69 + 12 * Math.log2(detectedFreqHz / 440);
-      this.rawUserMidi = rawMidi;
-      this.liveNoteLabel = this.midiToNoteNameEs(rawMidi);
-
-      // Calcular el desplazamiento de octava de registro SIN teletransportaciones a mitad de frase:
-      // - En modo Auto: buffer de 180 muestras; solo calibra al primer bloqueo (>=24 muestras)
-      //   o tras una pausa de silencio >= 1200ms si la desviación es >= 8.5 semitonos.
-      let octaveShift = 0;
-      if (this.octaveRegisterMode === '-12') {
-        octaveShift = 12; // Voz 1 octava más grave que la canción -> proyecta +12 en el pentagrama
-      } else if (this.octaveRegisterMode === '+12') {
-        octaveShift = -12; // Voz 1 octava más aguda -> proyecta -12
-      } else if (this.octaveRegisterMode === '0') {
-        octaveShift = 0;
-      } else {
-        this._userRawMidiSamples.push(rawMidi);
-        if (this._userRawMidiSamples.length > 180) {
-          this._userRawMidiSamples.shift();
-        }
-        const refCenter = Number.isFinite(this.centerMidi) ? this.centerMidi : 62;
-        const canInitialLock = !this._hasInitialOctaveLock && this._userRawMidiSamples.length >= 24;
-        const canBetweenPhraseUpdate = Boolean(this._hasInitialOctaveLock && silenceBeforeOnsetMs >= 1200 && this._userRawMidiSamples.length >= 36);
-        if (canInitialLock || canBetweenPhraseUpdate) {
-          const sorted = this._userRawMidiSamples.slice().sort((a, b) => a - b);
-          const userMed = sorted[Math.floor(sorted.length * 0.5)];
-          const idealShift = Math.round((refCenter - userMed) / 12) * 12;
-          if (canInitialLock) {
-            this.autoDetectedOctaveShift = idealShift;
-            this._hasInitialOctaveLock = true;
-          } else if (Math.abs((userMed + this.autoDetectedOctaveShift) - refCenter) >= 8.5 && idealShift !== this.autoDetectedOctaveShift) {
-            this.autoDetectedOctaveShift = idealShift;
-          }
-        } else if (!this._hasInitialOctaveLock && this._userRawMidiSamples.length === 1) {
-          // Estimación provisional única en el 1er frame sin cambiar de octava mientras se canta
-          this.autoDetectedOctaveShift = Math.round((refCenter - rawMidi) / 12) * 12;
-        }
-        octaveShift = this.autoDetectedOctaveShift;
-      }
-
-      // Proyección estrictamente monotónica en pantalla: rawMidi + octaveShift
-      // Cantar más agudo SIEMPRE aumenta mappedMidi (sube); cantar más grave SIEMPRE disminuye mappedMidi (baja)
-      const mappedMidi = rawMidi + octaveShift;
-
-      if (!Number.isFinite(this.smoothedUserMidi)) {
-        this.smoothedUserMidi = mappedMidi;
-      } else {
-        const step = mappedMidi - this.smoothedUserMidi;
-        const alpha = Math.abs(step) > 8.5 ? 0.28 : 0.52;
-        this.smoothedUserMidi = this.smoothedUserMidi + alpha * step;
-      }
-
-      this.liveUserMidi = this.smoothedUserMidi;
-      this._lastVoicedMidi = this.smoothedUserMidi;
-      this._lastVoicedWallMs = nowMs;
-
-      const refMidi = activeNote ? activeNote.midi : this.centerMidi;
-      this.liveSemitoneDelta = this.liveUserMidi - refMidi;
-
-      // Detección de Vibrato natural (4.2 - 8.0 Hz dentro de ±1.25 semitonos)
-      if (activeNote && Math.abs(this.liveSemitoneDelta) <= 1.25) {
-        this._vibratoHistory.push({ tMs: nowMs, delta: this.liveSemitoneDelta });
-        while (this._vibratoHistory.length > 0 && (nowMs - this._vibratoHistory[0].tMs) > 440) {
-          this._vibratoHistory.shift();
-        }
-        if (this._vibratoHistory.length >= 10 && (nowMs - this._lastVibratoAwardMs) > 1650) {
-          let zeroCrossings = 0;
-          let maxSwing = 0;
-          for (let i = 1; i < this._vibratoHistory.length; i++) {
-            const d0 = this._vibratoHistory[i - 1].delta;
-            const d1 = this._vibratoHistory[i].delta;
-            maxSwing = Math.max(maxSwing, Math.abs(d1));
-            if ((d0 < 0 && d1 >= 0) || (d0 >= 0 && d1 < 0)) zeroCrossings++;
-          }
-          if (zeroCrossings >= 3 && maxSwing >= 0.18 && maxSwing <= 0.95) {
-            this._lastVibratoAwardMs = nowMs;
-            this.score += 150 * this.multiplier;
-            this._spawnPopup('VIBRATO PROFESIONAL', `+${150 * this.multiplier} PTS`, '#38bdf8', 1100);
-          }
-        }
-      }
-    }
-
-    /**
-     * Detector de Frecuencia Fundamental MPM (McLeod Pitch Method / NSDF con Key-Maxima k=0.88).
-     * Idéntico al motor nativo Android (MainActivity.kt):
-     * - Diezmado limpio 2x (44.1/48 kHz -> 22.05/24 kHz) con promedio anti-aliasing y eliminación de DC.
-     * - Cálculo exacto O(1) incremental de m'(tau) y NSDF n'(tau) = 2*r'(tau)/m'(tau) en 75 Hz - 1050 Hz.
-     * - Selección Key-Maxima (k = 0.88): inmune a saltos de octava en voces con fundamental débil y 2º/3º armónico fuerte.
-     */
-    _detectMicPitchYinCmnd(buf, sr) {
-      if (!buf || buf.length < 512 || !sr) return null;
-      const doDecim2 = (sr >= 40000 && buf.length >= 1024);
-      const srEff = doDecim2 ? (sr * 0.5) : sr;
-      const N = doDecim2 ? Math.min(1024, buf.length >> 1) : Math.min(1024, buf.length);
-
-      if (!this._mpmWorkBuf || this._mpmWorkBuf.length < N) {
-        this._mpmWorkBuf = new Float32Array(N);
-      }
-      const x = this._mpmWorkBuf;
-
-      let mean = 0;
-      if (doDecim2) {
-        for (let i = 0; i < N; i++) {
-          const v = 0.5 * (buf[i << 1] + buf[(i << 1) + 1]);
-          x[i] = v;
-          mean += v;
-        }
-      } else {
-        for (let i = 0; i < N; i++) {
-          const v = buf[i];
-          x[i] = v;
-          mean += v;
-        }
-      }
-      mean /= N;
-
-      let sqSum = 0;
-      let diff1Sq = 0;
-      x[0] -= mean;
-      sqSum += x[0] * x[0];
-      for (let i = 1; i < N; i++) {
-        const s = x[i] - mean;
-        x[i] = s;
-        sqSum += s * s;
-        const d = s - x[i - 1];
-        diff1Sq += d * d;
-      }
-      if (sqSum < 1e-8) return null;
-
-      // Rechazar retumbos subgraves o siseo/ruido blanco no periódico
-      const hfRatio = diff1Sq / sqSum;
-      const srScale = 22050 / Math.max(12000, srEff);
-      const minVocalHfRatio = 0.00018 * srScale * srScale;
-      if (hfRatio < minVocalHfRatio || hfRatio > 1.75) return null;
-
-      const minTau = Math.max(4, Math.floor(srEff / 1050)); // ~1050 Hz (C6)
-      const maxTau = Math.min(N - 64, Math.ceil(srEff / 75)); // ~75 Hz (D2)
-      if (maxTau <= minTau + 2) return null;
-
-      if (!this._mpmNsdfBuf || this._mpmNsdfBuf.length < maxTau + 2) {
-        this._mpmNsdfBuf = new Float32Array(maxTau + 2);
-      }
-      const nsdf = this._mpmNsdfBuf;
-      nsdf[0] = 1.0;
-
-      // Acumulador incremental exacto m'(tau) = sum_{i=0}^{N-1-tau} (x[i]^2 + x[i+tau]^2)
-      let m = 2.0 * sqSum;
-      for (let tau = 1; tau <= maxTau; tau++) {
-        const a = x[tau - 1];
-        const b = x[N - tau];
-        m -= (a * a + b * b);
-        if (m <= 1e-10) {
-          nsdf[tau] = 0;
-          continue;
-        }
-        let r = 0;
-        const limit = N - tau;
-        for (let i = 0; i < limit; i++) {
-          r += x[i] * x[i + tau];
-        }
-        nsdf[tau] = (2.0 * r) / m;
-      }
-
-      // Buscar primer cruce descendente por cero antes de recolectar Key-Maxima
-      let startTau = 1;
-      while (startTau < maxTau && nsdf[startTau] > 0) {
-        startTau++;
-      }
-      if (startTau >= maxTau - 2) return null;
-
-      const keyMaxima = [];
-      let nMax = -1.0;
-      let inPositive = false;
-      let curPeakTau = -1;
-      let curPeakVal = -1.0;
-
-      for (let tau = startTau; tau <= maxTau; tau++) {
-        const v = nsdf[tau];
-        if (v > 0) {
-          if (!inPositive) {
-            inPositive = true;
-            curPeakTau = tau;
-            curPeakVal = v;
-          } else if (v > curPeakVal) {
-            curPeakVal = v;
-            curPeakTau = tau;
-          }
-        } else if (inPositive) {
-          if (curPeakTau >= minTau && curPeakTau < maxTau && curPeakVal > 0) {
-            keyMaxima.push({ tau: curPeakTau, val: curPeakVal });
-            if (curPeakVal > nMax) nMax = curPeakVal;
-          }
-          inPositive = false;
-          curPeakTau = -1;
-          curPeakVal = -1.0;
-        }
-      }
-      if (inPositive && curPeakTau >= minTau && curPeakTau < maxTau && curPeakVal > 0) {
-        keyMaxima.push({ tau: curPeakTau, val: curPeakVal });
-        if (curPeakVal > nMax) nMax = curPeakVal;
-      }
-
-      if (keyMaxima.length === 0 || nMax < 0.48) return null;
-
-      // Key-Maxima k = 0.88: elegir el PRIMER máximo local que supere 0.88 * nMax
-      const threshold = 0.88 * nMax;
-      let chosen = null;
-      for (let i = 0; i < keyMaxima.length; i++) {
-        if (keyMaxima[i].val >= threshold) {
-          chosen = keyMaxima[i];
-          break;
-        }
-      }
-      if (!chosen || chosen.tau < minTau || chosen.tau >= maxTau) return null;
-
-      // Interpolación parabólica sub-muestra sobre NSDF
-      const y1 = nsdf[chosen.tau - 1];
-      const y2 = nsdf[chosen.tau];
-      const y3 = nsdf[chosen.tau + 1];
-      const denom = 2.0 * (y1 - 2.0 * y2 + y3);
-      const shift = Math.abs(denom) > 1e-6 ? ((y1 - y3) / denom) : 0;
-      const refinedTau = Math.max(minTau, chosen.tau + Math.max(-0.5, Math.min(0.5, shift)));
-      const freqHz = srEff / refinedTau;
-
-      if (!Number.isFinite(freqHz) || freqHz < 75 || freqHz > 1050) return null;
-      return {
-        freqHz,
-        clarity: Math.max(0, Math.min(1, chosen.val))
-      };
-    }
-
-    _startRenderLoop() {
-      if (this.rafId) cancelAnimationFrame(this.rafId);
-      this._lastFrameMs = performance.now();
-      const loop = (nowMs) => {
-        if (!this.isActive) return;
-        this._tickAndRender(nowMs);
-        this.rafId = requestAnimationFrame(loop);
-      };
-      this.rafId = requestAnimationFrame(loop);
-    }
-
-    _stopRenderLoop() {
-      if (this.rafId) {
-        cancelAnimationFrame(this.rafId);
-        this.rafId = null;
-      }
-    }
-
-    _spawnPopup(text, subText = '', color = '#fde047', durMs = 1050) {
-      this.floatingPopups.push({
-        text,
-        subText,
-        color,
-        bornMs: performance.now(),
-        durMs
-      });
-      if (this.floatingPopups.length > 4) {
-        this.floatingPopups.shift();
-      }
-    }
-
-    _spawnHitParticles(x, y, color, count = 4) {
-      for (let i = 0; i < count; i++) {
-        const angle = (Math.random() * Math.PI * 2);
-        const speed = 0.8 + Math.random() * 2.8;
-        this.particles.push({
-          x,
-          y: y + (Math.random() - 0.5) * 8,
-          vx: -1.0 + Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - 0.4,
-          r: 2.0 + Math.random() * 2.6,
-          color,
-          life: 0,
-          maxLife: 18 + Math.floor(Math.random() * 14)
-        });
-      }
-      if (this.particles.length > 90) {
-        this.particles.splice(0, this.particles.length - 90);
-      }
-    }
-
-    _triggerHaptic(ms = 14) {
-      try {
-        if (window.AndroidNative && typeof window.AndroidNative.vibrate === 'function') {
-          window.AndroidNative.vibrate(ms);
-        }
-      } catch (_) {}
-    }
-
-    _getLiveChordMaskAt(sec) {
-      if (!this.chromaMaskFrames || this.chromaMaskFrames.length === 0) return 0;
-      const idx = Math.max(0, Math.min(this.chromaMaskFrames.length - 1, Math.floor(Math.max(0, sec) * (this.chromaFrameHz || 4))));
-      return this.chromaMaskFrames[idx] || 0;
-    }
-
-    _tickAndRender(nowMs) {
-      const dtSec = Math.min(0.08, Math.max(0.004, (nowMs - (this._lastFrameMs || nowMs)) / 1000));
-      this._lastFrameMs = nowMs;
-
-      const gateBlocked = Boolean(this.isWaitingFor100SyncGate);
-      if (gateBlocked) {
-        // Evitar consumir CPU/GPU renderizando el canvas a 60 fps detrás de la pantalla de carga opaca
-        this._updateAudibleToneGuideSynth(null, false);
-        return;
-      }
-
-      const isPlaying = Boolean(this.audioEngine && this.audioEngine.isPlaying());
-      const rawCurSec = this.audioEngine ? this.audioEngine.getCurrentSongTimeSec() : 0;
-      let curSec = rawCurSec;
-      if (this._isScrubbingTimeline && Number.isFinite(this._scrubPreviewSec)) {
-        curSec = this._scrubPreviewSec;
-      } else if (this._scrubCommitLatch) {
-        if (nowMs < this._scrubCommitLatch.untilMs && Math.abs(rawCurSec - this._scrubCommitLatch.sec) > 0.35) {
-          curSec = this._scrubCommitLatch.sec;
-        } else {
-          this._scrubCommitLatch = null;
-        }
-      }
-
-      // SingStar puro: las barras y la puntuación corresponden 100% a las sílabas reales de la letra cantada
-      const sourceNotes = this.pitchNotes;
-
-      let activeNote = null;
-      for (let i = 0; i < sourceNotes.length; i++) {
-        const n = sourceNotes[i];
-        if (curSec + 0.055 >= n.startSec && curSec - 0.055 <= n.endSec) {
-          activeNote = n;
-          break;
-        }
-      }
-
-      if (activeNote) {
-        this.liveTargetKicker = 'META';
-        this.liveTargetNoteLabel = this.midiToNoteNameEs(activeNote.midi);
-        this.liveTargetNoteHz = `${activeNote.freqHz} Hz`;
-      } else {
-        this.liveTargetKicker = 'META';
-        this.liveTargetNoteLabel = '--';
-        this.liveTargetNoteHz = this.songKeyNameEs || '';
-      }
-
-      // Actualizar sintetizador de Tono Guía Audible y muestreo vocal solo cuando la puerta 100% está abierta
-      this._updateAudibleToneGuideSynth(activeNote, isPlaying);
-      if (!gateBlocked) {
-        this._sampleLiveVoiceOrGuide(curSec, activeNote, nowMs);
-      }
-
-      // Evaluación Melódica Pura contra la nota real del cantante (100% independiente de FPS para sílabas sostenidas)
-      if (isPlaying && activeNote) {
-        activeNote.totalFrames++;
-        const noteDurSec = Math.max(0.10, activeNote.endSec - activeNote.startSec);
-        const isSustainedNote = noteDurSec >= 0.80;
-        const fpsNorm = Math.min(2.5, Math.max(0.4, dtSec * 60));
-        if (!Number.isFinite(activeNote.hitSec)) activeNote.hitSec = 0;
-
-        if (Number.isFinite(this.liveUserMidi)) {
-          const directDelta = this.liveUserMidi - activeNote.midi;
-          const octaveFlexDelta = this.octaveRegisterMode === 'auto'
-            ? (directDelta - Math.round(directDelta / 12) * 12)
-            : directDelta;
-          const evalDelta = Math.abs(octaveFlexDelta) < Math.abs(directDelta) ? octaveFlexDelta : directDelta;
-          const absDelta = Math.abs(evalDelta);
-          this.liveSemitoneDelta = evalDelta;
-          this.sungFramesCount++;
-
-          const perfectTol = isSustainedNote ? 1.15 : 1.05;
-          const goodTol = isSustainedNote ? 2.08 : 2.0;
-
-          if (absDelta <= perfectTol) {
-            this.liveStatusText = 'AFINACIÓN EXACTA';
-            this.liveStatusTier = 'perfect';
-            activeNote.hitFrames += 1.20 * fpsNorm;
-            activeNote.hitSec += dtSec * 1.22;
-            this.tunedFramesCount += 1.0;
-            this.streak++;
-            this.maxStreak = Math.max(this.maxStreak, this.streak);
-            this.feverMeter = Math.min(100, this.feverMeter + dtSec * 20);
-            this.score += Math.round((activeNote.isGolden ? 28 : 16) * fpsNorm * this.multiplier);
-          } else if (absDelta <= goodTol) {
-            this.liveStatusText = 'AFINADO';
-            this.liveStatusTier = 'good';
-            activeNote.hitFrames += 0.94 * fpsNorm;
-            activeNote.hitSec += dtSec * 0.96;
-            this.tunedFramesCount += 0.88;
-            this.streak++;
-            this.maxStreak = Math.max(this.maxStreak, this.streak);
-            this.feverMeter = Math.min(100, this.feverMeter + dtSec * 12);
-            this.score += Math.round((activeNote.isGolden ? 18 : 10) * fpsNorm * this.multiplier);
-          } else if (absDelta <= 3.05) {
-            this.liveStatusText = evalDelta > 0 ? 'CASI · BAJA' : 'CASI · SUBE';
-            this.liveStatusTier = 'near';
-            activeNote.hitFrames += 0.45 * fpsNorm;
-            activeNote.hitSec += dtSec * 0.48;
-            this.tunedFramesCount += 0.45;
-            this.score += Math.round(5 * fpsNorm * this.multiplier);
-          } else {
-            this.liveStatusText = evalDelta > 0 ? 'AGUDO · BAJA' : 'GRAVE · SUBE';
-            this.liveStatusTier = 'off';
-            this.streak = Math.max(0, this.streak - 1);
-            this.feverMeter = Math.max(0, this.feverMeter - dtSec * 10);
-          }
-        }
-
-        const targetFillSec = Math.max(0.09, noteDurSec * 0.80);
-        activeNote.fillRatio = Math.min(1, activeNote.hitSec / targetFillSec);
-
-        if (activeNote.isGolden && !activeNote.goldenAwarded && activeNote.fillRatio >= 0.68) {
-          activeNote.goldenAwarded = true;
-          this.goldenHitCount++;
-          const bonus = 350 * this.multiplier;
-          this.score += bonus;
-          this._triggerHaptic(28);
-          this._spawnPopup('NOTA DORADA COMPLETADA', `+${bonus} PTS`, '#fde047', 1250);
-        }
-      } else if (isPlaying && !activeNote) {
-        // Entre frases cantadas (instrumental / pausa): sin penalización jamás
-        this.liveStatusText = 'ESCUCHA Y CANTA';
-        this.liveStatusTier = 'idle';
-      }
-
-      // Actualizar multiplicador y estado Fiebre Vocal
-      const wasFever = this.isFever;
-      if (this.feverMeter >= 95) {
-        this.isFever = true;
-      } else if (this.feverMeter <= 22) {
-        this.isFever = false;
-      }
-      if (this.isFever && isPlaying) {
-        this.feverMeter = Math.max(20, this.feverMeter - dtSec * 4.5);
-      }
-
-      const baseMult = this.streak >= 90 ? 4 : (this.streak >= 45 ? 3 : (this.streak >= 18 ? 2 : 1));
-      this.multiplier = this.isFever ? (baseMult * 2) : baseMult;
-      if (!wasFever && this.isFever) {
-        this._triggerHaptic(35);
-        this._spawnPopup('FIEBRE VOCAL X' + this.multiplier, 'DOBLE PUNTUACIÓN ACTIVA', '#38bdf8', 1350);
-      }
-
-      const fsModal = document.getElementById('singstarFullscreenModal');
-      if (fsModal) {
-        fsModal.classList.toggle('fever-mode', Boolean(this.isActive && this.isFever));
-      }
-
-      // Evaluar final de cada frase cantada directamente sobre sus sílabas
-      if (isPlaying) {
-        for (let pIdx = 0; pIdx < this.phraseWindows.length; pIdx++) {
-          const pw = this.phraseWindows[pIdx];
-          if (!pw.judged && curSec > pw.endSec + 0.08 && curSec < pw.endSec + 0.85) {
-            pw.judged = true;
-            let fillSum = 0;
-            let count = 0;
-            let userAttempted = false;
-            for (let ni = 0; ni < pw.syllables.length; ni++) {
-              const n = pw.syllables[ni];
-              fillSum += n.fillRatio;
-              count++;
-              if ((n.hitSec || 0) > 0 || n.hitFrames > 0) userAttempted = true;
-            }
-            if (count > 0 && userAttempted) {
-              const avgFill = fillSum / count;
-              if (avgFill >= 0.78) {
-                const b = 400 * this.multiplier;
-                this.score += b;
-                this._triggerHaptic(22);
-                this._spawnPopup('FRASE MAGISTRAL', `+${b} PTS`, '#fde047', 1150);
-              } else if (avgFill >= 0.52) {
-                const b = 250 * this.multiplier;
-                this.score += b;
-                this._spawnPopup('GRAN AFINACIÓN', `+${b} PTS`, '#34d399', 1000);
-              } else if (avgFill >= 0.28) {
-                const b = 120 * this.multiplier;
-                this.score += b;
-                this._spawnPopup('BIEN CANTADO', `+${b} PTS`, '#38bdf8', 900);
-              }
-            }
-          }
-        }
-      }
-
-      if (isPlaying && Number.isFinite(this.liveUserMidi)) {
-        this.voiceTrail.push({
-          sec: curSec,
-          midi: this.liveUserMidi,
-          tier: this.liveStatusTier,
-          rms: this.liveUserRms
-        });
-      }
-      while (this.voiceTrail.length > 0 && (curSec - this.voiceTrail[0].sec > 1.85 || this.voiceTrail[0].sec > curSec + 0.2)) {
-        this.voiceTrail.shift();
-      }
-
-      if (this.displayScore < this.score) {
-        this.displayScore = Math.min(this.score, this.displayScore + Math.max(3, Math.ceil((this.score - this.displayScore) * 0.25)));
-      }
-
-      this._updateHudDom(false, curSec, isPlaying);
-      this._updateFullScreenTeleprompter(curSec);
-
-      const proCanvas = document.getElementById('singstarProCanvas');
-      if (proCanvas) {
-        this._renderProHighwayCanvas(proCanvas, curSec, activeNote, nowMs, true);
-      }
-      const miniCanvas = document.getElementById('npSingstarPitchCanvas');
-      if (miniCanvas && !proCanvas) {
-        this._renderProHighwayCanvas(miniCanvas, curSec, activeNote, nowMs, false);
-      }
-    }
-
-    _updateFullScreenTeleprompter(curSec) {
-      const prevEl = document.getElementById('ssProTeleprompterPrev');
-      const curEl = document.getElementById('ssProTeleprompterCurrent');
-      const nextEl = document.getElementById('ssProTeleprompterNext');
-      if (!curEl || this.phraseWindows.length === 0) return;
-
-      let activePhraseIdx = -1;
-      for (let i = 0; i < this.phraseWindows.length; i++) {
-        const pw = this.phraseWindows[i];
-        const nextStart = (i + 1 < this.phraseWindows.length) ? this.phraseWindows[i + 1].startSec : (pw.endSec + 4.0);
-        if (curSec >= pw.startSec - 0.85 && curSec < Math.max(pw.endSec + 0.35, nextStart - 0.15)) {
-          activePhraseIdx = i;
-          break;
-        }
-      }
-      if (activePhraseIdx === -1) {
-        for (let i = 0; i < this.phraseWindows.length; i++) {
-          if (this.phraseWindows[i].startSec > curSec) {
-            activePhraseIdx = i;
-            break;
-          }
-        }
-      }
-      if (activePhraseIdx === -1) activePhraseIdx = this.phraseWindows.length - 1;
-
-      const phrase = this.phraseWindows[activePhraseIdx];
-      if (!phrase) return;
-
-      let activeSylIdx = -1;
-      for (let s = 0; s < phrase.syllables.length; s++) {
-        const syl = phrase.syllables[s];
-        if (curSec >= syl.startSec - 0.03 && curSec <= syl.endSec + 0.04) {
-          activeSylIdx = s;
-          break;
-        } else if (curSec > syl.endSec) {
-          activeSylIdx = s;
-        }
-      }
-
-      if (activePhraseIdx !== this._lastTeleprompterLineIdx) {
-        this._lastTeleprompterLineIdx = activePhraseIdx;
-        this._lastTeleprompterSylIdx = -2;
-
-        if (prevEl) {
-          let prevText = '';
-          for (let pi = activePhraseIdx - 1; pi >= 0; pi--) {
-            const pt = String(this.phraseWindows[pi]?.text || '').trim();
-            if (pt) { prevText = pt; break; }
-          }
-          prevEl.textContent = prevText;
-        }
-
-        const hasPhraseText = Boolean(String(phrase.text || '').trim());
-        if (hasPhraseText) {
-          const wordGroups = [];
-          let curWordSpans = [];
-          for (let sIdx = 0; sIdx < phrase.syllables.length; sIdx++) {
-            const syl = phrase.syllables[sIdx];
-            if (syl.isMelismaTail) continue;
-            const rawDisp = String(syl.displayText || syl.text || '');
-            const endsWord = /\s$/.test(rawDisp);
-            const cleanDisp = rawDisp.replace(/\s+$/, '');
-            curWordSpans.push(`<span class="singstar-fs-syl" data-syl-idx="${sIdx}">${escapeHtmlSafe(cleanDisp)}</span>`);
-            if (endsWord || sIdx === phrase.syllables.length - 1) {
-              wordGroups.push(`<span class="singstar-fs-word">${curWordSpans.join('')}</span>`);
-              curWordSpans = [];
-            }
-          }
-          if (curWordSpans.length > 0) {
-            wordGroups.push(`<span class="singstar-fs-word">${curWordSpans.join('')}</span>`);
-          }
-          curEl.innerHTML = wordGroups.join('');
-        } else {
-          curEl.textContent = 'Canta la letra siguiendo la melodía del cantante';
-        }
-
-        let nextTextPhrase = null;
-        for (let ni = activePhraseIdx + 1; ni < this.phraseWindows.length; ni++) {
-          if (String(this.phraseWindows[ni]?.text || '').trim()) {
-            nextTextPhrase = this.phraseWindows[ni];
-            break;
-          }
-        }
-        if (nextEl) {
-          nextEl.textContent = nextTextPhrase
-            ? nextTextPhrase.text
-            : '';
-        }
-      }
-
-      if (activeSylIdx !== this._lastTeleprompterSylIdx) {
-        this._lastTeleprompterSylIdx = activeSylIdx;
-        const spans = curEl.querySelectorAll('.singstar-fs-syl');
-        for (let s = 0; s < spans.length; s++) {
-          const sp = spans[s];
-          const sIdx = Number(sp.getAttribute('data-syl-idx'));
-          const syl = Number.isFinite(sIdx) ? phrase.syllables[sIdx] : phrase.syllables[s];
-          if (!syl) continue;
-          const nextSyl = phrase.syllables[sIdx + 1];
-          const effEnd = (nextSyl && nextSyl.isMelismaTail) ? nextSyl.endSec : syl.endSec;
-          const isCurrent = Boolean(curSec >= syl.startSec - 0.03 && curSec <= effEnd + 0.05);
-          const isPast = Boolean(curSec > effEnd + 0.05);
-          sp.classList.toggle('active', isCurrent);
-          sp.classList.toggle('sung', isPast);
-        }
-      }
-    }
-
-    _updateHudDom(force = false, curSec = 0, isPlaying = false) {
-      const statusClass = 'np-singstar-pitch-status' + (
-        this.liveStatusTier === 'perfect' ? ' tuned-perfect' :
-        this.liveStatusTier === 'good' ? ' tuned-good' :
-        this.liveStatusTier === 'near' ? ' tuned-near' :
-        this.liveStatusTier === 'off' ? ' tuned-off' : ''
-      );
-
-      for (const id of ['npSingstarMicNote', 'ssProLiveNote']) {
-        const el = document.getElementById(id);
-        if (el) el.textContent = this.liveNoteLabel || '--';
-      }
-      const hzEl = document.getElementById('ssProLiveHz');
-      if (hzEl) {
-        hzEl.textContent = this.liveUserFreqHz > 0 ? `${this.liveUserFreqHz} Hz` : '0 Hz';
-      }
-      const lvlFill = document.getElementById('ssProMicLevelFill');
-      if (lvlFill) {
-        const rmsNow = Math.max(0, Number(this.liveUserRms) || 0);
-        const dbNow = 20 * Math.log10(rmsNow + 1e-5);
-        const pct = Math.max(0, Math.min(100, ((dbNow + 52) / 44) * 100));
-        lvlFill.style.width = `${pct.toFixed(1)}%`;
-        lvlFill.classList.toggle('voiced', Boolean(Number.isFinite(this.liveUserMidi) && this.liveUserFreqHz > 0));
-      }
-      const gateMark = document.getElementById('ssProMicGateMark');
-      if (gateMark) {
-        const gateNow = Math.max(0.002, Number(this._lastGateThresholdRms || this.liveGateThreshold) || 0.0085);
-        const gateDb = 20 * Math.log10(gateNow + 1e-5);
-        const gatePct = Math.max(4, Math.min(92, ((gateDb + 52) / 44) * 100));
-        gateMark.style.left = `${gatePct.toFixed(1)}%`;
-      }
-      const targetKickerEl = document.getElementById('ssProTargetKicker');
-      if (targetKickerEl) {
-        targetKickerEl.textContent = this.liveTargetKicker || 'META';
-      }
-      const targetEl = document.getElementById('ssProTargetNote');
-      if (targetEl) {
-        targetEl.textContent = this.liveTargetNoteLabel || '--';
-      }
-      const targetHzEl = document.getElementById('ssProTargetHz');
-      if (targetHzEl) {
-        targetHzEl.textContent = this.liveTargetNoteHz || '';
-      }
-      for (const id of ['npSingstarMicStatus', 'ssProMicStatus']) {
-        const el = document.getElementById(id);
-        if (el) {
-          el.textContent = this.liveStatusText || 'CANTA';
-          el.className = statusClass;
-        }
-      }
-      for (const id of ['npSingstarComboBadge', 'ssProComboBadge']) {
-        const el = document.getElementById(id);
-        if (el) {
-          el.textContent = this.isFever ? `x${this.multiplier}` : `x${this.multiplier}`;
-          el.classList.toggle('fever', this.isFever);
-        }
-      }
-      for (const id of ['npSingstarScoreVal', 'ssProScoreVal']) {
-        const el = document.getElementById(id);
-        if (el) {
-          el.textContent = this.displayScore.toLocaleString();
-        }
-      }
-
-      const playPauseLbl = document.getElementById('ssProPlayPauseLabel');
-      if (playPauseLbl && this._lastPlayPauseIconState !== isPlaying) {
-        this._lastPlayPauseIconState = isPlaying;
-        playPauseLbl.innerHTML = isPlaying
-          ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
-          : '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
-      }
-
-      if (this.audioEngine && !this._isScrubbingTimeline) {
-        const dur = Math.max(1, this.audioEngine.getRealDurationSec(this.audioEngine.currentTrack) || 195);
-        this._updateTimelineScrubVisuals(curSec, dur);
-      }
-    }
-
-    /**
-     * Renderizador Broadcast Studio de Pista de Afinación con Escala Vertical Fija por Canción:
-     * - Escala vertical de agudeza (DO4, SI4, etc.) fijada una sola vez al elegir canción
-     *   sin desplazamientos ni zoom vertical durante la reproducción.
-     * - Barras horizontales limpias con separación garantizada (cero burbujas solapadas) y curvas melódicas suaves.
-     * - Etiquetas sin colisiones con halo de contraste y riel cromático minimalista.
-     */
-    _renderProHighwayCanvas(canvas, curSec, activeNote, nowMs, isFullScreen = true) {
-      const rect = canvas.getBoundingClientRect();
-      const cssW = Math.max(300, Math.round(rect.width || 800));
-      const cssH = Math.max(140, Math.round(rect.height || 360));
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const pw = Math.round(cssW * dpr);
-      const ph = Math.round(cssH * dpr);
-
-      if (canvas.width !== pw || canvas.height !== ph) {
-        canvas.width = pw;
-        canvas.height = ph;
-      }
-
-      const ctx = canvas.getContext('2d');
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, cssW, cssH);
-
-      const isCompact = cssW < 520;
-      const pianoRollW = isFullScreen ? (isCompact ? 42 : 54) : 36;
-      const playheadX = pianoRollW + Math.round((cssW - pianoRollW) * (isCompact ? 0.21 : 0.23));
-      const lookaheadSec = isFullScreen ? (isCompact ? 2.45 : 3.15) : 2.6;
-      const pxPerSec = (cssW - playheadX) / lookaheadSec;
-
-      const highwayNotes = this.pitchNotes;
-
-      // 0. Escala vertical estrictamente fija por canción (calculada una sola vez en _applyStudioAnalysisToStage)
-      const minMidi = Number.isFinite(this.axisMinMidi) ? this.axisMinMidi : 53;
-      const maxMidi = Number.isFinite(this.axisMaxMidi) ? this.axisMaxMidi : 71;
-      this._camMinMidi = minMidi;
-      this._camMaxMidi = maxMidi;
-      const midiSpan = Math.max(12, maxMidi - minMidi);
-      const topPad = isFullScreen ? 42 : 16;
-      const botPad = isFullScreen ? 24 : 14;
-      const usableH = Math.max(80, cssH - topPad - botPad);
-      const semitoneStepH = usableH / midiSpan;
-
-      // Función estrictamente monotónica: mayor MIDI (más agudo) -> menor Y (más arriba)
-      const midiToY = (midiVal) => {
-        const rel = (midiVal - minMidi) / midiSpan;
-        const clamped = Math.max(0.03, Math.min(0.97, rel));
-        return topPad + (1 - clamped) * usableH;
-      };
-
-      // 1. Guías limpias de octava (DO) y quinta (SOL)
-      for (let m = Math.ceil(minMidi); m <= Math.floor(maxMidi); m++) {
-        const noteInOct = ((m % 12) + 12) % 12;
-        if (noteInOct !== 0 && noteInOct !== 7) continue;
-        const yLine = Math.round(midiToY(m)) + 0.5;
-        const isC = (noteInOct === 0);
-        ctx.strokeStyle = isC ? 'rgba(245, 197, 66, 0.16)' : 'rgba(255, 255, 255, 0.05)';
-        ctx.lineWidth = isC ? 1 : 0.8;
-        ctx.beginPath();
-        ctx.moveTo(pianoRollW, yLine);
-        ctx.lineTo(cssW, yLine);
-        ctx.stroke();
-      }
-
-      // Destello suave horizontal en el carril de la nota objetivo activa
-      if (activeNote) {
-        const laneY = midiToY(activeNote.midi);
-        const laneH = Math.max(24, semitoneStepH * 2.0);
-        const laneGrad = ctx.createLinearGradient(pianoRollW, laneY - laneH * 0.5, pianoRollW, laneY + laneH * 0.5);
-        laneGrad.addColorStop(0, 'rgba(56, 189, 248, 0)');
-        laneGrad.addColorStop(0.5, activeNote.isGolden ? 'rgba(250, 204, 21, 0.09)' : 'rgba(56, 189, 248, 0.085)');
-        laneGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-        ctx.fillStyle = laneGrad;
-        ctx.fillRect(pianoRollW, laneY - laneH * 0.5, cssW - pianoRollW, laneH);
-      }
-
-      // Marcas sutiles de compás (1s) únicamente en el borde inferior
-      const firstBeatSec = Math.floor(curSec);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 1;
-      for (let gs = firstBeatSec; gs <= curSec + lookaheadSec + 1; gs += 1) {
-        const gx = Math.round(playheadX + (gs - curSec) * pxPerSec) + 0.5;
-        if (gx <= pianoRollW || gx > cssW) continue;
-        ctx.beginPath();
-        ctx.moveTo(gx, cssH - 13);
-        ctx.lineTo(gx, cssH - 7);
-        ctx.stroke();
-      }
-
-      // Precalcular geometría limpia sin solapamiento para todas las sílabas visibles
-      const minVisSec = curSec - 1.1;
-      const maxVisSec = curSec + lookaheadSec + 0.45;
-      const barH = isFullScreen ? Math.max(13, Math.min(18, Math.round(semitoneStepH * 0.60))) : 11;
-      const visNotes = [];
-
-      for (let i = 0; i < highwayNotes.length; i++) {
-        const n = highwayNotes[i];
-        if (n.endSec < minVisSec) continue;
-        if (n.startSec > maxVisSec) break;
-
-        const x1 = playheadX + (n.startSec - curSec) * pxPerSec;
-        const rawX2 = playheadX + (n.endSec - curSec) * pxPerSec;
-        const nextN = (i + 1 < highwayNotes.length) ? highwayNotes[i + 1] : null;
-        let x2 = Math.max(x1 + (isCompact ? 12 : 15), rawX2);
-        if (nextN) {
-          const nextX1 = playheadX + (nextN.startSec - curSec) * pxPerSec;
-          if (nextX1 - x1 > 6) {
-            x2 = Math.min(x2, nextX1 - 3);
-          }
-        }
-        x2 = Math.max(x1 + 6, x2);
-        visNotes.push({
-          n,
-          x1,
-          x2,
-          w: x2 - x1,
-          cy: midiToY(n.midi),
-          isCurrent: Boolean(activeNote && activeNote.id === n.id)
-        });
-      }
-
-      // 2. Conectores melódicos suaves (curvas Bézier) entre sílabas consecutivas y enlaces melismáticos sostenidos
-      ctx.save();
-      for (let i = 1; i < visNotes.length; i++) {
-        const prev = visNotes[i - 1];
-        const curr = visNotes[i];
-        const isMelLink = Boolean(curr.n.isMelismaTail && curr.n.lineIdx === prev.n.lineIdx && curr.n.wordIdx === prev.n.wordIdx);
-        if (!isMelLink && (curr.n.startSec - prev.n.endSec) > 0.55) continue;
-        if (curr.n.lineIdx !== prev.n.lineIdx) continue;
-        const gapX = curr.x1 - prev.x2;
-        if (!isMelLink && gapX <= 1) continue;
-        if (!isMelLink && gapX < 6 && Math.abs(curr.cy - prev.cy) > semitoneStepH * 4.5) continue;
-        const startX = isMelLink ? Math.min(prev.x2, curr.x1 - 2) : prev.x2;
-        const midX = 0.5 * (startX + curr.x1);
-        ctx.strokeStyle = isMelLink
-          ? (curr.n.isGolden ? 'rgba(250, 204, 21, 0.72)' : 'rgba(56, 189, 248, 0.65)')
-          : 'rgba(148, 163, 184, 0.22)';
-        ctx.lineWidth = isMelLink ? 2.4 : 1.5;
-        ctx.beginPath();
-        ctx.moveTo(startX, prev.cy);
-        ctx.bezierCurveTo(midX, prev.cy, midX, curr.cy, curr.x1, curr.cy);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // 3. Barras de Sílabas Cantadas con Etiqueta Limpia y Relleno de Afinación
-      ctx.font = isFullScreen
-        ? (isCompact ? '700 10.5px Outfit, Montserrat, -apple-system, sans-serif' : '700 11.5px Outfit, Montserrat, -apple-system, sans-serif')
-        : '700 9.5px Outfit, Montserrat, -apple-system, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'bottom';
-
-      const placedLabels = [];
-
-      for (let i = 0; i < visNotes.length; i++) {
-        const item = visNotes[i];
-        const { n, x1, x2, w, cy, isCurrent } = item;
-        const thisRadius = barH * 0.5;
-        const y = cy - barH * 0.5;
-        const isPast = curSec > n.endSec;
-
-        ctx.save();
-        if (isCurrent || n.isGolden) {
-          ctx.shadowColor = n.isGolden ? 'rgba(250, 204, 21, 0.38)' : 'rgba(56, 189, 248, 0.42)';
-          ctx.shadowBlur = isCurrent ? 14 : 8;
-        }
-
-        ctx.beginPath();
-        if (ctx.roundRect) {
-          ctx.roundRect(x1, y, w, barH, thisRadius);
-        } else {
-          ctx.rect(x1, y, w, barH);
-        }
-
-        if (n.isGolden) {
-          ctx.fillStyle = isCurrent ? 'rgba(133, 77, 14, 0.90)' : 'rgba(78, 45, 12, 0.78)';
-        } else {
-          ctx.fillStyle = isCurrent
-            ? 'rgba(22, 34, 54, 0.95)'
-            : (isPast ? 'rgba(15, 20, 32, 0.62)' : 'rgba(19, 26, 40, 0.86)');
-        }
-        ctx.fill();
-        ctx.shadowBlur = 0;
-
-        // Brillo especular superior sutil + progreso afinado
-        ctx.save();
-        ctx.clip();
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
-        ctx.fillRect(x1, y, w, Math.max(2, barH * 0.32));
-
-        const progress = Math.max(
-          n.fillRatio,
-          (isCurrent && (this.liveStatusTier === 'perfect' || this.liveStatusTier === 'good'))
-            ? Math.min(1, Math.max(0, (curSec - n.startSec) / Math.max(0.10, n.endSec - n.startSec)))
-            : 0
-        );
-        if (progress > 0.01) {
-          const fillW = w * Math.min(1, progress);
-          const fillGrad = ctx.createLinearGradient(x1, y, x1 + fillW, y);
-          if (n.isGolden) {
-            fillGrad.addColorStop(0, '#f59e0b');
-            fillGrad.addColorStop(0.65, '#fde047');
-            fillGrad.addColorStop(1, '#fffef0');
-          } else if (this.isFever) {
-            fillGrad.addColorStop(0, '#0284c7');
-            fillGrad.addColorStop(0.6, '#38bdf8');
-            fillGrad.addColorStop(1, '#e0f2fe');
-          } else {
-            fillGrad.addColorStop(0, '#10b981');
-            fillGrad.addColorStop(0.65, '#34d399');
-            fillGrad.addColorStop(1, '#fde047');
-          }
-          ctx.fillStyle = fillGrad;
-          ctx.fillRect(x1, y, fillW, barH);
-        }
-        ctx.restore();
-
-        // Contorno limpio de la barra silábica
-        ctx.beginPath();
-        if (ctx.roundRect) {
-          ctx.roundRect(x1, y, w, barH, thisRadius);
-        } else {
-          ctx.rect(x1, y, w, barH);
-        }
-        ctx.strokeStyle = n.isGolden
-          ? (isCurrent ? '#fef08a' : 'rgba(250, 204, 21, 0.78)')
-          : (isCurrent ? '#38bdf8' : (isPast ? 'rgba(148, 163, 184, 0.22)' : 'rgba(226, 232, 240, 0.32)'));
-        ctx.lineWidth = isCurrent ? 1.8 : 1.05;
-        ctx.stroke();
-        ctx.restore();
-
-        // Etiqueta limpia con la sílaba real de la letra sobre la barra
-        const lbl = n.isMelismaTail ? '' : String(n.text || '').trim();
-        if (lbl && x2 > pianoRollW + 10 && x1 < cssW - 10) {
-          const textX = Math.max(pianoRollW + 6, x1 + 3);
-          const tw = ctx.measureText(lbl).width;
-          const labelY = Math.max(20, y - 4);
-          let collides = false;
-          for (let p = 0; p < placedLabels.length; p++) {
-            const pl = placedLabels[p];
-            if (Math.abs(labelY - pl.y) < 16 && textX < pl.x2 + 6 && (textX + tw) > pl.x1 - 6) {
-              collides = true;
-              break;
-            }
-          }
-          if (!collides || (isCurrent && textX >= pianoRollW + 6)) {
-            ctx.save();
-            ctx.lineJoin = 'round';
-            ctx.lineWidth = 3.0;
-            ctx.strokeStyle = 'rgba(7, 9, 16, 0.90)';
-            ctx.strokeText(lbl, textX, labelY);
-            ctx.fillStyle = isCurrent
-              ? '#fde047'
-              : (n.fillRatio >= 0.5 ? '#86efac' : (isPast ? 'rgba(148, 163, 184, 0.55)' : '#e2e8f0'));
-            ctx.fillText(lbl, textX, labelY);
-            ctx.restore();
-            placedLabels.push({ x1: textX, x2: textX + tw, y: labelY });
-          }
-        }
-      }
-
-      // 3.5. Píldora limpia de cuenta atrás en intros o descansos instrumentales (> 1.8s, 100% anclada al audio real)
-      if (isFullScreen && !activeNote && highwayNotes.length > 0) {
-        let nextNote = null;
-        let prevEndSec = 0;
-        for (let i = 0; i < highwayNotes.length; i++) {
-          const pn = highwayNotes[i];
-          if (pn.startSec > curSec) {
-            nextNote = pn;
-            if (i > 0) prevEndSec = Math.max(0, highwayNotes[i - 1].endSec || 0);
-            break;
-          }
-        }
-        if (nextNote) {
-          const waitSec = nextNote.startSec - curSec;
-          if (waitSec > 1.8 && waitSec <= 55) {
-            const gapSpan = Math.max(1.8, nextNote.startSec - prevEndSec);
-            const prog = Math.max(0, Math.min(1, 1 - (waitSec / gapSpan)));
-            const pillW = Math.min(256, Math.max(186, (cssW - pianoRollW) * 0.56));
-            const pillH = 42;
-            const pillX = pianoRollW + Math.round(((cssW - pianoRollW) - pillW) * 0.5);
-            const pillY = Math.round(cssH * 0.5 - pillH * 0.5);
-
-            ctx.save();
-            ctx.beginPath();
-            if (ctx.roundRect) {
-              ctx.roundRect(pillX, pillY, pillW, pillH, 12);
-            } else {
-              ctx.rect(pillX, pillY, pillW, pillH);
-            }
-            ctx.fillStyle = 'rgba(10, 12, 20, 0.86)';
-            ctx.fill();
-            ctx.strokeStyle = waitSec <= 3.5 ? 'rgba(253, 224, 71, 0.65)' : 'rgba(255, 255, 255, 0.14)';
-            ctx.lineWidth = 1.2;
-            ctx.stroke();
-
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.font = '800 11px Outfit, Montserrat, -apple-system, sans-serif';
-            ctx.fillStyle = waitSec <= 3.5 ? '#fde047' : '#e2e8f0';
-            const label = waitSec <= 3.5
-              ? `PREPÁRATE · ${waitSec.toFixed(1)}s`
-              : `ENTRADA VOCAL EN ${Math.ceil(waitSec)}s`;
-            ctx.fillText(label, pillX + pillW * 0.5, pillY + 15);
-
-            const trackX = pillX + 16;
-            const trackW = pillW - 32;
-            const trackY = pillY + 29;
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
-            ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(trackX, trackY, trackW, 4, 2);
-            else ctx.rect(trackX, trackY, trackW, 4);
-            ctx.fill();
-            const barGrad = ctx.createLinearGradient(trackX, trackY, trackX + trackW, trackY);
-            barGrad.addColorStop(0, '#38bdf8');
-            barGrad.addColorStop(1, '#fde047');
-            ctx.fillStyle = barGrad;
-            ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(trackX, trackY, Math.max(4, Math.round(trackW * prog)), 4, 2);
-            else ctx.rect(trackX, trackY, Math.max(4, Math.round(trackW * prog)), 4);
-            ctx.fill();
-            ctx.restore();
-          }
-        }
-      }
-
-      // 4. Haz luminoso del Playhead (Momento Presente)
-      const beamGlow = ctx.createLinearGradient(playheadX - 10, 0, playheadX + 10, 0);
-      beamGlow.addColorStop(0, 'rgba(253, 224, 71, 0)');
-      beamGlow.addColorStop(0.5, this.isFever ? 'rgba(56, 189, 248, 0.14)' : 'rgba(253, 224, 71, 0.12)');
-      beamGlow.addColorStop(1, 'rgba(253, 224, 71, 0)');
-      ctx.fillStyle = beamGlow;
-      ctx.fillRect(playheadX - 10, 0, 20, cssH);
-
-      const laserGrad = ctx.createLinearGradient(0, 0, 0, cssH);
-      laserGrad.addColorStop(0, 'rgba(253, 224, 71, 0.05)');
-      laserGrad.addColorStop(0.5, this.isFever ? 'rgba(56, 189, 248, 0.92)' : 'rgba(253, 224, 71, 0.88)');
-      laserGrad.addColorStop(1, 'rgba(253, 224, 71, 0.05)');
-      ctx.strokeStyle = laserGrad;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(playheadX, 0);
-      ctx.lineTo(playheadX, cssH);
-      ctx.stroke();
-
-      // 5. Estela luminosa afinada de la voz del cantante
-      if (this.voiceTrail.length >= 2) {
-        ctx.save();
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        for (let i = 1; i < this.voiceTrail.length; i++) {
-          const p0 = this.voiceTrail[i - 1];
-          const p1 = this.voiceTrail[i];
-          if (p1.sec - p0.sec > 0.18 || Math.abs(p1.midi - p0.midi) > 5.0) continue;
-          const x0 = playheadX + (p0.sec - curSec) * pxPerSec;
-          const y0 = midiToY(p0.midi);
-          const x1 = playheadX + (p1.sec - curSec) * pxPerSec;
-          const y1 = midiToY(p1.midi);
-          if (x1 < pianoRollW) continue;
-          const ageAlpha = Math.max(0.08, 1 - (curSec - p1.sec) / 1.85);
-
-          ctx.strokeStyle = p1.tier === 'perfect'
-            ? `rgba(253, 224, 71, ${(ageAlpha * 0.95).toFixed(2)})`
-            : (p1.tier === 'good'
-                ? `rgba(52, 211, 153, ${(ageAlpha * 0.92).toFixed(2)})`
-                : (p1.tier === 'near'
-                    ? `rgba(251, 191, 36, ${(ageAlpha * 0.85).toFixed(2)})`
-                    : `rgba(251, 113, 133, ${(ageAlpha * 0.80).toFixed(2)})`));
-          ctx.lineWidth = (isFullScreen ? 4.2 : 3.0) * ageAlpha + 1.0;
-          ctx.beginPath();
-          ctx.moveTo(Math.max(pianoRollW, x0), y0);
-          ctx.lineTo(Math.max(pianoRollW, x1), y1);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // 6. Orbe Vocal en el Playhead + indicador direccional sutil si está grave/agudo
-      if (Number.isFinite(this.liveUserMidi)) {
-        const orbY = midiToY(this.liveUserMidi);
-        const isTuned = (this.liveStatusTier === 'perfect' || this.liveStatusTier === 'good');
-        const orbColor = this.liveStatusTier === 'perfect'
-          ? '#fde047'
-          : (this.liveStatusTier === 'good' ? '#34d399' : (this.liveStatusTier === 'near' ? '#fbbf24' : '#fb7185'));
-
-        if (isTuned && activeNote) {
-          this._spawnHitParticles(playheadX, orbY, activeNote.isGolden ? '#fde047' : (this.isFever ? '#38bdf8' : orbColor), this.liveStatusTier === 'perfect' ? 3 : 1);
-        }
-
-        const pulseR = (isFullScreen ? 10 : 7.5) + Math.min(7, this.liveUserRms * 58);
-        const halo = ctx.createRadialGradient(playheadX, orbY, 2, playheadX, orbY, pulseR * 1.65);
-        halo.addColorStop(0, '#ffffff');
-        halo.addColorStop(0.36, orbColor);
-        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = halo;
-        ctx.beginPath();
-        ctx.arc(playheadX, orbY, pulseR * 1.65, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = orbColor;
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        ctx.arc(playheadX, orbY, isFullScreen ? 5.6 : 4.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        if (isFullScreen && activeNote && (this.liveStatusTier === 'near' || this.liveStatusTier === 'off')) {
-          const targetY = midiToY(activeNote.midi);
-          const dir = targetY < orbY ? -1 : 1;
-          ctx.save();
-          ctx.strokeStyle = orbColor;
-          ctx.lineWidth = 2;
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          const cx = playheadX;
-          const cyArrow = orbY + dir * 14;
-          ctx.beginPath();
-          ctx.moveTo(cx - 4, cyArrow - dir * 3);
-          ctx.lineTo(cx, cyArrow);
-          ctx.lineTo(cx + 4, cyArrow - dir * 3);
-          ctx.stroke();
-          ctx.restore();
-        }
-      }
-
-      // 7. Riel Cromático Minimalista Izquierdo (Graves abajo -> Agudos arriba, cero clutter)
-      ctx.fillStyle = 'rgba(8, 10, 16, 0.86)';
-      ctx.fillRect(0, 0, pianoRollW, cssH);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(pianoRollW - 0.5, 0);
-      ctx.lineTo(pianoRollW - 0.5, cssH);
-      ctx.stroke();
-
-      const blackKeyIndices = new Set([1, 3, 6, 8, 10]);
-      ctx.font = isFullScreen
-        ? (isCompact ? '700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace' : '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace')
-        : '700 7.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-
-      const targetRoundedMidi = activeNote ? Math.round(activeNote.midi) : -999;
-      for (let m = Math.ceil(minMidi); m <= Math.floor(maxMidi); m++) {
-        const y = midiToY(m);
-        const noteInOct = ((m % 12) + 12) % 12;
-        const isBlack = blackKeyIndices.has(noteInOct);
-        const isTarget = (m === targetRoundedMidi);
-
-        // Indicador sutil de tecla en el borde derecho del riel
-        ctx.fillStyle = isTarget
-          ? '#38bdf8'
-          : (isBlack ? 'rgba(255, 255, 255, 0.04)' : 'rgba(255, 255, 255, 0.14)');
-        const keyW = isTarget ? 7 : (isBlack ? 4 : 6);
-        ctx.fillRect(pianoRollW - keyW - 1, y - Math.min(6, semitoneStepH * 0.36), keyW, Math.min(12, semitoneStepH * 0.72));
-
-        const showLabel = isTarget || (
-          semitoneStepH >= 17
-            ? !isBlack
-            : (noteInOct === 0 || noteInOct === 4 || noteInOct === 7 || noteInOct === 9)
-        );
-        if (showLabel && y > 16 && y < cssH - 16) {
-          if (isTarget) {
-            ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
-            ctx.beginPath();
-            if (ctx.roundRect) ctx.roundRect(3, y - 8, pianoRollW - 12, 16, 4);
-            else ctx.rect(3, y - 8, pianoRollW - 12, 16);
-            ctx.fill();
-          }
-          ctx.fillStyle = isTarget ? '#7dd3fc' : (noteInOct === 0 ? '#f5c542' : 'rgba(148, 163, 184, 0.72)');
-          ctx.fillText(this.midiToNoteNameEs(m), pianoRollW - 11, y);
-        }
-      }
-
-      // 8. Partículas
-      for (let i = this.particles.length - 1; i >= 0; i--) {
-        const pt = this.particles[i];
-        pt.x += pt.vx;
-        pt.y += pt.vy;
-        pt.vy += 0.06;
-        pt.life++;
-        if (pt.life >= pt.maxLife) {
-          this.particles.splice(i, 1);
-          continue;
-        }
-        const alpha = 1 - (pt.life / pt.maxLife);
-        ctx.fillStyle = pt.color;
-        ctx.globalAlpha = alpha;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.r * alpha, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-
-      // 9. Barra inferior minimalista de Fiebre Vocal
-      const feverW = Math.round((cssW - pianoRollW - 16) * (this.feverMeter / 100));
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
-      ctx.fillRect(pianoRollW + 8, cssH - 4, cssW - pianoRollW - 16, 2.5);
-      if (feverW > 0) {
-        const fGrad = ctx.createLinearGradient(pianoRollW + 8, 0, pianoRollW + 8 + feverW, 0);
-        fGrad.addColorStop(0, '#f59e0b');
-        fGrad.addColorStop(0.5, '#fde047');
-        fGrad.addColorStop(1, '#38bdf8');
-        ctx.fillStyle = fGrad;
-        ctx.fillRect(pianoRollW + 8, cssH - 4, feverW, 2.5);
-      }
-
-      // 10. Popups cinéticos de juicio (despejados debajo de la barra superior y chip de sincro)
-      for (let i = this.floatingPopups.length - 1; i >= 0; i--) {
-        const pop = this.floatingPopups[i];
-        const age = nowMs - pop.bornMs;
-        if (age >= pop.durMs) {
-          this.floatingPopups.splice(i, 1);
-          continue;
-        }
-        const t = age / pop.durMs;
-        const alpha = t < 0.15 ? (t / 0.15) : (t > 0.75 ? (1 - (t - 0.75) / 0.25) : 1);
-        const liftY = (isCompact ? 44 : 30) - t * 10;
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-        ctx.textAlign = 'right';
-        ctx.font = isFullScreen ? (isCompact ? '800 13px Outfit, Montserrat, sans-serif' : '900 15px Outfit, Montserrat, sans-serif') : '900 12px Outfit, Montserrat, sans-serif';
-        ctx.fillStyle = pop.color || '#fde047';
-        ctx.fillText(pop.text, cssW - 14, liftY);
-        if (pop.subText) {
-          ctx.font = isFullScreen ? (isCompact ? '600 10px Outfit, Montserrat, sans-serif' : '700 11px Outfit, Montserrat, sans-serif') : '700 9.5px Outfit, Montserrat, sans-serif';
-          ctx.fillStyle = '#cbd5e1';
-          ctx.fillText(pop.subText, cssW - 14, liftY + (isCompact ? 13 : 15));
-        }
-        ctx.restore();
-      }
-    }
-
-    openSummaryOverlay() {
-      const accPct = this.sungFramesCount > 0
-        ? Math.min(100, Math.round((this.tunedFramesCount / this.sungFramesCount) * 100))
-        : (this.score > 0 ? 78 : 0);
-
-      let rank = 'C';
-      let rankTitle = 'CALENTANDO LA VOZ';
-      if (accPct >= 88 && this.score >= 4500) {
-        rank = 'S+';
-        rankTitle = 'LEYENDA DEL ESCENARIO';
-      } else if (accPct >= 76 && this.score >= 2200) {
-        rank = 'S';
-        rankTitle = 'ESTRELLA DE ORO';
-      } else if (accPct >= 62 && this.score >= 900) {
-        rank = 'A';
-        rankTitle = 'SOLISTA AFINADO';
-      } else if (accPct >= 42 || this.score >= 300) {
-        rank = 'B';
-        rankTitle = 'BUEN RITMO VOCAL';
-      }
-
-      const totalEarnedClefs = this.score >= 150
-        ? Math.min(35, Math.max(3, Math.floor(this.score / 420) + this.goldenHitCount * 2 + (accPct >= 80 ? 5 : 2)))
-        : 0;
-      const unclaimedClefs = Math.max(0, totalEarnedClefs - this.sessionClefsClaimed);
-      if (unclaimedClefs > 0) {
-        this.sessionClefsClaimed += unclaimedClefs;
-        if (typeof window.addClefs === 'function') {
-          window.addClefs(unclaimedClefs);
-        }
-        if (typeof window.showSuccessToast === 'function') {
-          window.showSuccessToast(`Has ganado +${unclaimedClefs} Claves de Sol cantando en SingStar`);
-        }
-      }
-
-      for (const prefix of ['npSingstar', 'ssFs']) {
-        const rankBadge = document.getElementById(`${prefix}RankBadge`);
-        const rankTitleEl = document.getElementById(`${prefix}RankTitle`);
-        const rankSubEl = document.getElementById(`${prefix}RankSub`);
-        const statAcc = document.getElementById(`${prefix}StatAcc`);
-        const statGolden = document.getElementById(`${prefix}StatGolden`);
-        const statStreak = document.getElementById(`${prefix}StatStreak`);
-        const statClefs = document.getElementById(`${prefix}StatClefs`);
-
-        if (rankBadge) rankBadge.textContent = rank;
-        if (rankTitleEl) rankTitleEl.textContent = rankTitle;
-        if (rankSubEl) rankSubEl.textContent = `Puntuación Vocal: ${this.score.toLocaleString()} pts`;
-        if (statAcc) statAcc.textContent = `${accPct}%`;
-        if (statGolden) statGolden.textContent = `${this.goldenHitCount}/${this.goldenTotalCount}`;
-        if (statStreak) statStreak.textContent = String(this.maxStreak);
-        if (statClefs) statClefs.textContent = `+${this.sessionClefsClaimed}`;
-      }
-
-      const fsSum = document.getElementById('singstarFsSummaryView');
-      if (fsSum) fsSum.classList.remove('hidden');
-      const miniSum = document.getElementById('npSingstarSummaryOverlay');
-      if (miniSum) miniSum.classList.remove('hidden');
-    }
-
-    closeSummaryOverlay(resetStats = false) {
-      const fsSum = document.getElementById('singstarFsSummaryView');
-      if (fsSum) fsSum.classList.add('hidden');
-      const miniSum = document.getElementById('npSingstarSummaryOverlay');
-      if (miniSum) miniSum.classList.add('hidden');
-      if (resetStats) {
-        this.resetSessionStats();
+        this._animateScrollTo(box, 0, 280);
       }
     }
   }
@@ -17680,7 +7221,7 @@
 
         this._updatePlayerProgressUI(curSongSec, fullDur);
         this._updateMediaSessionPosition(curSongSec, fullDur);
-        if (this.karaokeService) {
+        if (this.karaokeService && !this.karaokeService._rafId) {
           this.karaokeService.syncTime(curSongSec);
         }
         if (window.DiscoverHomeApp && typeof window.DiscoverHomeApp.syncActiveVideoclipPlayback === 'function') {
@@ -17764,7 +7305,7 @@
         }
         if (!this.isPlaying()) return;
         const curSec = this.getCurrentSongTimeSec();
-        if (this.karaokeService) {
+        if (this.karaokeService && !this.karaokeService._rafId) {
           this.karaokeService.syncTime(curSec);
         }
         if (this.activeSourceType === 'yt_bridge') {
@@ -17774,9 +7315,6 @@
             this._updateMediaSessionPosition(curSec, fullDur);
           }
           if (curSec >= fullDur - 0.5 && (!this._lastSeekWallMs || (performance.now() - this._lastSeekWallMs) > 2000)) {
-            if (window.SingStarVocalEngine && window.SingStarVocalEngine.isActive && window.SingStarVocalEngine.score >= 150) {
-              window.SingStarVocalEngine.openSummaryOverlay();
-            }
             this.handleTrackEnded();
           }
         }
@@ -17794,9 +7332,6 @@
 
       this.fullAudio.addEventListener('ended', () => {
         if (this.activeSourceType === 'full' && (!this._lastSeekWallMs || (performance.now() - this._lastSeekWallMs) > 2000)) {
-          if (window.SingStarVocalEngine && window.SingStarVocalEngine.isActive && window.SingStarVocalEngine.score >= 150) {
-            window.SingStarVocalEngine.openSummaryOverlay();
-          }
           this.handleTrackEnded();
         }
       });
@@ -18149,7 +7684,7 @@
     /**
      * Reproduce SIEMPRE la canción COMPLETA desde 0:00 (sin previews de 30s ni bucles cortos)
      * Devuelve o espera el Blob EXACTO de la fuente que se está reproduciendo actualmente,
-     * evitando que SingStar descargue YouTube mientras el reproductor reproduce SoundCloud u otro stream directo.
+     * evitando descargar otra fuente distinta mientras el reproductor reproduce SoundCloud u otro stream directo.
      */
     async getOrAwaitExactPlayingBlob(track, timeoutMs = 16000) {
       if (!track) return null;
@@ -18266,7 +7801,7 @@
         this._activeServerRaceCtrl = null;
       }
 
-      // Descarga silenciosa del Blob EXACTO del mismo stream en reproducción (SOLO para análisis DSP / Whisper / SingStar).
+      // Descarga silenciosa del Blob EXACTO del mismo stream en reproducción (para calibración acústica DSP del Karaoke y modo Piano).
       // REGLAS DE ORO:
       // 1) JAMÁS reemplaza fullAudio.src ni mata yt_bridge a mitad de reproducción (0 cortes ni cambios de volumen).
       // 2) BLOQUEO DE FUENTE EXACTA: si hay activeStreamUrl (p.ej. SoundCloud CDN sin cabeceras CORS), reintenta
@@ -18643,7 +8178,7 @@
             if (window.DiscoverHomeApp && typeof window.DiscoverHomeApp.syncActiveVideoclipPlayback === 'function') {
               window.DiscoverHomeApp.syncActiveVideoclipPlayback('play');
             }
-            // Descargar solo el audio del MISMO videoId para DSP/SingStar sin interrumpir ni cortar yt_bridge
+            // Descargar solo el audio del MISMO videoId para calibración DSP de Karaoke sin interrumpir ni cortar yt_bridge
             attachBackgroundDspBlobOnly('', { excludeServer: false, videoIdOnly: winner.videoId });
             return true;
           }
@@ -19175,7 +8710,7 @@
       if (existing && existing.size >= 80000) return existing;
 
       // Por defecto excluir Render en precargas en segundo plano, pero respetarlo cuando se solicita explícitamente
-      // (p.ej. SingStar o respaldo DSP de yt_bridge que pasan allowServer: true o excludeServer: false)
+      // (p.ej. respaldo DSP de yt_bridge que pasa allowServer: true o excludeServer: false)
       const excludeServer = (options && (options.allowServer === true || options.excludeServer === false)) ? false : true;
       if (!this._inflightFullPreloads) this._inflightFullPreloads = new Map();
       const baseKey = String(track.id || `${track.title}__${track.artist}`);
@@ -20384,16 +9919,13 @@
   const graphService = new ExternalMusicGraphService();
   const dnaEngine = new AnalogDNAEngine(graphService);
   const karaokeService = new KaraokeLyricsService();
-  const singstarEngine = new SingStarVocalEngine(karaokeService);
   const dualStreamEngine = new DualStreamAudioEngine(graphService, dnaEngine, karaokeService);
-  singstarEngine.attachAudioEngine(dualStreamEngine);
 
   window.ExternalMusicGraphService = graphService;
   window.AnalogDNAEngine = dnaEngine;
   window.UserMusicDNA = dnaEngine;
   window.KaraokeLyricsService = karaokeService;
   window.UniversalKaraokeService = karaokeService;
-  window.SingStarVocalEngine = singstarEngine;
   window.DualStreamAudioEngine = dualStreamEngine;
   window.dualStreamEngine = dualStreamEngine;
 
@@ -21873,13 +11405,6 @@
           <span class="sp-opt-label">Compartir</span>
         </button>
 
-        <button type="button" class="sp-opt-row" onclick="window.DiscoverHomeApp.handleTrackOptionAction('singstar_mic')">
-          <span class="sp-opt-icon gold">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-          </span>
-          <span class="sp-opt-label font-extrabold text-[#fde047]">Cantar en Modo SingStar (Micrófono)</span>
-        </button>
-
         <button type="button" class="sp-opt-row" onclick="window.DiscoverHomeApp.handleTrackOptionAction('karaoke_es')">
           <span class="sp-opt-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="15" x2="11" y2="15"/><line x1="13" y1="15" x2="17" y2="15"/><line x1="7" y1="11" x2="17" y2="11"/></svg>
@@ -22029,11 +11554,6 @@
           navigator.clipboard.writeText(shareText).catch(() => {});
           if (typeof window.showSuccessToast === 'function') window.showSuccessToast(`Copiado: ${shareText}`);
         }
-      } else if (action === 'singstar_mic') {
-        if (!dualStreamEngine.currentTrack || dualStreamEngine.currentTrack.id !== tr.id) {
-          dualStreamEngine.playTrack(tr);
-        }
-        this.openNowPlayingModal('singstar');
       } else if (action === 'karaoke_es') {
         if (!dualStreamEngine.currentTrack || dualStreamEngine.currentTrack.id !== tr.id) {
           dualStreamEngine.playTrack(tr);
@@ -23486,65 +13006,10 @@
       return karaokeService.toggleTranslation();
     },
 
-    KARAOKE_HOLD_TIP_KEY: 'beatstar_karaoke_hold_tip_seen_v1',
-
-    maybeShowKaraokeHoldTip() {
-      if (this._karaokeHoldTipShownSession) return false;
-      let alreadySeen = false;
-      try {
-        alreadySeen = localStorage.getItem('beatstar_karaoke_hold_tip_seen_v1') === '1';
-      } catch (_) {}
-      if (alreadySeen) return false;
-
-      const banner = document.getElementById('npKaraokeHoldTipBanner');
-      if (!banner) return false;
-
-      // Marcar como visto inmediatamente la primera vez que se muestra al entrar en Karaoke
-      this._karaokeHoldTipShownSession = true;
-      try {
-        localStorage.setItem('beatstar_karaoke_hold_tip_seen_v1', '1');
-      } catch (_) {}
-
-      banner.classList.remove('hidden');
-      return true;
-    },
-
-    dismissKaraokeOnboardingTip(markSeen = true) {
-      if (markSeen) {
-        this._karaokeHoldTipShownSession = true;
-        try {
-          localStorage.setItem('beatstar_karaoke_hold_tip_seen_v1', '1');
-        } catch (_) {}
+    resumeKaraokeAutoScroll() {
+      if (karaokeService && typeof karaokeService.resumeAutoScroll === 'function') {
+        karaokeService.resumeAutoScroll();
       }
-      const banner = document.getElementById('npKaraokeHoldTipBanner');
-      if (banner) {
-        banner.classList.add('hidden');
-      }
-    },
-
-    syncKaraokeLineByHold(lineIdx) {
-      if (!karaokeService || typeof karaokeService.calibrateToHeldLine !== 'function') return null;
-      if (!dualStreamEngine.currentTrack && !this.getActiveCrateTrack()) return null;
-
-      const curSec = dualStreamEngine.getCurrentSongTimeSec();
-      const newOffset = karaokeService.calibrateToHeldLine(lineIdx, curSec);
-      if (newOffset === null) return null;
-
-      karaokeService._userScrollingUntil = 0;
-      karaokeService._userManualScrollUntil = 0;
-      this.dismissKaraokeOnboardingTip(true);
-
-      try {
-        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          navigator.vibrate(25);
-        }
-      } catch (_) {}
-
-      if (typeof window.showSuccessToast === 'function') {
-        const sign = newOffset >= 0 ? '+' : '';
-        window.showSuccessToast(`Letra sincronizada (${sign}${newOffset.toFixed(1)}s)`);
-      }
-      return newOffset;
     },
 
     _updateKaraokeAmbientBackdrop(track = null) {
@@ -23562,20 +13027,22 @@
       const modal = document.getElementById('nowPlayingTurntableModal');
       if (!modal) return;
       modal.classList.add('open');
+      let karaokeVisible = false;
       if (defaultTab) {
         this.switchNowPlayingTab(defaultTab);
+        karaokeVisible = (defaultTab === 'karaoke');
       } else {
         const karaokeStage = document.getElementById('npKaraokeStageContainer');
-        const karaokeVisible = Boolean(karaokeStage && !karaokeStage.classList.contains('hidden'));
+        karaokeVisible = Boolean(karaokeStage && !karaokeStage.classList.contains('hidden'));
         modal.classList.toggle('karaoke-expanded', karaokeVisible);
-        if (karaokeVisible) {
-          this.maybeShowKaraokeHoldTip();
-        }
       }
       const tr = dualStreamEngine.currentTrack || this.getActiveCrateTrack();
       if (tr) {
         this._updateKaraokeAmbientBackdrop(tr);
         karaokeService.loadAndRenderTrackLyrics(tr, dualStreamEngine.getRealDurationSec(tr)).catch(() => {});
+      }
+      if (karaokeVisible && typeof karaokeService.startRealtimeLoop === 'function') {
+        karaokeService.startRealtimeLoop();
       }
       dualStreamEngine._renderQueueListInModal();
       dualStreamEngine._syncRepeatButtonUI();
@@ -23585,9 +13052,8 @@
     },
 
     closeNowPlayingModal() {
-      this.dismissKaraokeOnboardingTip(false);
-      if (singstarEngine && singstarEngine.isActive) {
-        singstarEngine.deactivate();
+      if (karaokeService && typeof karaokeService.stopRealtimeLoop === 'function') {
+        karaokeService.stopRealtimeLoop();
       }
       const modal = document.getElementById('nowPlayingTurntableModal');
       if (modal) {
@@ -23596,14 +13062,13 @@
     },
 
     switchNowPlayingTab(tab = 'vinyl') {
-      const isSingstar = tab === 'singstar';
-      const isKaraoke = tab === 'karaoke' || isSingstar;
+      const isKaraoke = tab === 'karaoke';
       const isVideoclip = tab === 'videoclip';
       const isVinyl = !isKaraoke && !isVideoclip;
 
       const modal = document.getElementById('nowPlayingTurntableModal');
       if (modal) {
-        modal.classList.toggle('karaoke-expanded', tab === 'karaoke');
+        modal.classList.toggle('karaoke-expanded', isKaraoke);
       }
 
       const vinylStage = document.getElementById('npTurntablePlatterInteractive') || document.getElementById('npVinylStageContainer');
@@ -23613,7 +13078,6 @@
       const tabVinylBtn = document.getElementById('npTabVinylBtn');
       const tabVideoclipBtn = document.getElementById('npTabVideoclipBtn');
       const tabKaraokeBtn = document.getElementById('npTabKaraokeBtn');
-      const tabSingstarBtn = document.getElementById('npTabSingstarBtn');
 
       if (vinylStage) vinylStage.classList.toggle('hidden', !isVinyl);
       if (karaokeStage) karaokeStage.classList.toggle('hidden', !isKaraoke);
@@ -23621,25 +13085,15 @@
 
       if (tabVinylBtn) tabVinylBtn.classList.toggle('active', isVinyl);
       if (tabVideoclipBtn) tabVideoclipBtn.classList.toggle('active', isVideoclip);
-      if (tabKaraokeBtn) tabKaraokeBtn.classList.toggle('active', tab === 'karaoke');
-      if (tabSingstarBtn) tabSingstarBtn.classList.toggle('active', isSingstar);
+      if (tabKaraokeBtn) tabKaraokeBtn.classList.toggle('active', isKaraoke);
 
       if (isKaraoke) {
         this._updateKaraokeAmbientBackdrop();
-      }
-
-      if (isSingstar) {
-        this.dismissKaraokeOnboardingTip(false);
-        singstarEngine.activate();
-      } else {
-        if (singstarEngine && singstarEngine.isActive && tab !== 'singstar') {
-          singstarEngine.deactivate();
+        if (typeof karaokeService.startRealtimeLoop === 'function') {
+          karaokeService.startRealtimeLoop();
         }
-        if (isKaraoke) {
-          this.maybeShowKaraokeHoldTip();
-        } else {
-          this.dismissKaraokeOnboardingTip(false);
-        }
+      } else if (typeof karaokeService.stopRealtimeLoop === 'function') {
+        karaokeService.stopRealtimeLoop();
       }
 
       const tr = dualStreamEngine.currentTrack || this.getActiveCrateTrack();
@@ -23647,7 +13101,7 @@
         this._mountNowPlayingVideoclipForTrack(tr);
       } else if (isKaraoke && tr) {
         const key = karaokeService._makeKey(tr);
-        const scrollEl = document.getElementById('npKaraokeScrollList');
+        const scrollEl = document.getElementById('npKaraokeScrollBox');
         const alreadyRendered = (
           karaokeService.currentTrackKey === key &&
           Array.isArray(karaokeService.currentLyrics) &&
@@ -23656,138 +13110,12 @@
           scrollEl.children.length > 0
         );
         if (alreadyRendered) {
-          karaokeService.syncTime(dualStreamEngine.getCurrentSongTimeSec());
+          karaokeService.syncTime(dualStreamEngine.getCurrentSongTimeSec(), { forceScroll: true });
         } else {
           karaokeService.loadAndRenderTrackLyrics(tr, dualStreamEngine.getRealDurationSec(tr)).then(() => {
-            karaokeService.syncTime(dualStreamEngine.getCurrentSongTimeSec());
+            karaokeService.syncTime(dualStreamEngine.getCurrentSongTimeSec(), { forceScroll: true });
           }).catch(() => {});
         }
-      }
-    },
-
-    async toggleSingStarMode() {
-      const next = !singstarEngine.isActive;
-      if (next) {
-        this.switchNowPlayingTab('singstar');
-      } else {
-        this.switchNowPlayingTab('karaoke');
-      }
-    },
-
-    closeSingStarStudio() {
-      if (singstarEngine) {
-        singstarEngine.deactivate();
-      }
-      const fsModal = document.getElementById('singstarFullscreenModal');
-      if (fsModal) {
-        fsModal.classList.remove('open');
-        fsModal.classList.remove('fever-mode');
-      }
-      this.switchNowPlayingTab('karaoke');
-    },
-
-    toggleSingStarStudioSettings(forceState = null) {
-      if (singstarEngine) {
-        singstarEngine.toggleStudioSettingsModal(forceState);
-      }
-    },
-
-    startSingStarAfterGate(fromBeginning = true) {
-      if (singstarEngine && typeof singstarEngine.startAfterGate === 'function') {
-        singstarEngine.startAfterGate(Boolean(fromBeginning));
-      }
-    },
-
-    skipSingStarPrepWait() {
-      if (singstarEngine) {
-        singstarEngine.skipPrepWait();
-      }
-    },
-
-    toggleSingStarVocalReducer() {
-      if (singstarEngine) {
-        singstarEngine.toggleVocalReducer();
-      }
-    },
-
-    toggleSingStarVoiceGuide() {
-      if (singstarEngine) {
-        singstarEngine.toggleVoiceGuideDemo();
-      }
-    },
-
-    toggleSingStarAudibleToneGuide() {
-      if (singstarEngine) {
-        singstarEngine.toggleAudibleToneGuide();
-      }
-    },
-
-    cycleSingStarOctaveRegister() {
-      if (singstarEngine) {
-        singstarEngine.cycleOctaveRegister();
-      }
-    },
-
-    setSingStarMicSensitivity(level) {
-      if (singstarEngine && typeof singstarEngine.setMicSensitivity === 'function') {
-        singstarEngine.setMicSensitivity(level);
-      }
-    },
-
-    recalibrateSingStarMic() {
-      if (singstarEngine && typeof singstarEngine.recalibrateMicNoiseFloor === 'function') {
-        singstarEngine.recalibrateMicNoiseFloor();
-      }
-    },
-
-    openSingStarPackManager() {
-      if (singstarEngine) {
-        singstarEngine.toggleStudioSettingsModal(false);
-        singstarEngine.openPackManagerModal();
-      }
-    },
-
-    openSingStarPackManagerFromSettings() {
-      const settingsModal = document.getElementById('settingsModal');
-      if (settingsModal) settingsModal.classList.add('hidden');
-      if (singstarEngine) {
-        singstarEngine.openPackManagerModal(true);
-      }
-    },
-
-    closeSingStarPackManager() {
-      if (singstarEngine) {
-        singstarEngine.closePackManagerModal();
-      }
-    },
-
-    async downloadAndInstallSingStarProPack() {
-      if (singstarEngine) {
-        await singstarEngine.downloadAndInstallProPack();
-      }
-    },
-
-    async reanalyzeCurrentTrackInSingStar() {
-      if (singstarEngine) {
-        await singstarEngine.reanalyzeCurrentTrack();
-      }
-    },
-
-    restartCurrentSongInSingStar() {
-      if (singstarEngine) {
-        singstarEngine.restartCurrentSongInSingStar();
-      }
-    },
-
-    openSingStarSummary() {
-      if (singstarEngine) {
-        singstarEngine.openSummaryOverlay();
-      }
-    },
-
-    closeSingStarSummary(resetStats = false) {
-      if (singstarEngine) {
-        singstarEngine.closeSummaryOverlay(Boolean(resetStats));
       }
     },
 
@@ -23799,14 +13127,6 @@
       this.openNowPlayingModal('karaoke');
     },
 
-    openSingStarForCurrent() {
-      const tr = dualStreamEngine.currentTrack || this.getActiveCrateTrack();
-      if (tr && !dualStreamEngine.isPlaying()) {
-        dualStreamEngine.playTrack(tr);
-      }
-      this.openNowPlayingModal('singstar');
-    },
-
     openKaraokeFromMiniPlayer(e) {
       if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
       this.openNowPlayingModal('karaoke');
@@ -23815,12 +13135,12 @@
     async seekToKaraokeLine(lineIdx) {
       if (!karaokeService || !Array.isArray(karaokeService.currentLyrics)) return;
       const line = karaokeService.currentLyrics[lineIdx];
-      if (!line || !Number.isFinite(line.timeSec)) return;
+      if (!line || line._isPlainOnly || !Number.isFinite(Number(line.timeSec))) return;
 
-      const offsetSec = Number(karaokeService.timeOffsetSec || 0);
-      const targetAudioSec = Math.max(0, +(Number(line.timeSec) - offsetSec - 0.15).toFixed(2));
-      karaokeService._userScrollingUntil = 0;
-      karaokeService._userManualScrollUntil = 0;
+      const targetAudioSec = Math.max(0, +(Number(line.timeSec) - 0.08).toFixed(2));
+      if (typeof karaokeService.resumeAutoScroll === 'function') {
+        karaokeService.resumeAutoScroll({ skipScroll: true });
+      }
       karaokeService.activeLineIndex = -1;
 
       if (!dualStreamEngine.currentTrack) {
@@ -23832,24 +13152,6 @@
       }
 
       await dualStreamEngine.seekToSeconds(targetAudioSec, { ensurePlay: true, lineIdx });
-    },
-
-    adjustKaraokeOffset(deltaSec = 0) {
-      if (karaokeService && typeof karaokeService.adjustOffset === 'function') {
-        karaokeService.adjustOffset(deltaSec);
-      }
-    },
-
-    nudgeKaraokeOffset(deltaSec = 0) {
-      if (karaokeService && typeof karaokeService.nudgeOffset === 'function') {
-        karaokeService.nudgeOffset(deltaSec);
-      }
-    },
-
-    resetKaraokeOffset() {
-      if (karaokeService && typeof karaokeService.resetOffset === 'function') {
-        karaokeService.resetOffset();
-      }
     },
 
     jumpToChorus() {

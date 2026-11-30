@@ -36,7 +36,6 @@ function getMimeTypeForStatic(filePath) {
   if (ext === '.json') return 'application/json; charset=utf-8';
   if (ext === '.svg') return 'image/svg+xml; charset=utf-8';
   if (ext === '.wasm') return 'application/wasm';
-  if (ext === '.onnx') return 'application/octet-stream';
   return 'application/octet-stream';
 }
 
@@ -1423,7 +1422,7 @@ app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
     version_code: 89,
     version_name: '8.9.0',
-    release_notes: 'Piano Community v8.9.0: Alineación vocal multi-ventana DTW, bloqueo exacto de stream y motor Whisper ONNX offline actualizado.',
+    release_notes: 'Piano Community: Karaoke perfeccionado palabra por palabra y sílaba por sílaba a 60 fps, sincronización automática con duración real y app más ligera.',
     download_url: '/download/apk?v=89.0',
   });
 });
@@ -4565,50 +4564,802 @@ function convertVttOrSrtToLrc(subText) {
   return out.length >= 5 ? out.join('\n') : '';
 }
 
-// Fuentes adicionales de letra SINCRONIZADA: título canónico (iTunes, tolera tildes perdidas) + NetEase + Kugou + Subtítulos YouTube
-async function fetchExtraSyncedLyrics(rawTitle, rawArtist, videoId = '') {
+function decodeXmlEntities(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+    });
+}
+
+function formatLrcTag(sec, threeDigits = false) {
+  const safe = Math.max(0, Number(sec) || 0);
+  const mins = Math.floor(safe / 60);
+  const rem = safe - mins * 60;
+  const secStr = threeDigits
+    ? rem.toFixed(3).padStart(6, '0')
+    : rem.toFixed(2).padStart(5, '0');
+  return `${String(mins).padStart(2, '0')}:${secStr}`;
+}
+
+function isServerCreditOrMetadataLine(rawText) {
+  const s = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (!s) return true;
+  if (/^[\s♪♫▲●•*~_\-—–.=+()\[\]{}\/\\|:]+$/.test(s)) return true;
+  if (/^(?:instrumental|music|interlude|intro|outro|solo)$/i.test(s.replace(/[\[\]\(\)~*\s]/g, ''))) return true;
+  if (/^(?:作[词詞曲]|编曲|編曲|制作人|製作人|监制|監製|混音|母带|母帶|出品|发行|發行|词[：:\s]|曲[：:\s]|唱[：:\s]|和[声聲]|吉他|贝斯|鼓[手:]|钢琴|鋼琴|录音|錄音|统筹|統籌|鸣谢|鳴謝|OP|SP)\b/i.test(s)) {
+    return true;
+  }
+  if (/^(?:lyrics?|words?|music|composed|arranged|produced|mixed|mastered|recorded|letra|m[uú]sica|compositor|producci[oó]n|synced|lrc|editor|by|offset|al|ar|ti|au|length)\s*(?:by|de|por)?\s*[:：\-]/i.test(s)) {
+    return true;
+  }
+  if (/\b(?:synced by|lrc by|timed by|provided by|qq\s*music|netease)\b/i.test(s)) return true;
+  if (/\bhttps?:\/\/|\bwww\.[a-z0-9.-]+\.[a-z]{2,}\b/i.test(s)) return true;
+  return false;
+}
+
+function stripNeteaseJsonCreditLines(rawLrc) {
+  if (!rawLrc || typeof rawLrc !== 'string') return '';
+  return rawLrc
+    .replace(/\r/g, '')
+    .split('\n')
+    .filter((line) => {
+      const t = line.trim();
+      if (!t) return false;
+      if (t.startsWith('{') && t.endsWith('}')) return false;
+      return true;
+    })
+    .join('\n');
+}
+
+function detectEnhancedLrcTimingType(lrcText) {
+  if (!lrcText || typeof lrcText !== 'string') return 'line';
+  const wordTagRe = /<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>/g;
+  const lines = lrcText.split(/\r?\n/);
+  let linesWithWords = 0;
+  let splitInsideWordHits = 0;
+  let totalWordTokens = 0;
+
+  for (const rawLine of lines) {
+    const afterLine = rawLine.replace(/\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g, '').trim();
+    if (!afterLine) continue;
+    wordTagRe.lastIndex = 0;
+    const matches = [...afterLine.matchAll(wordTagRe)];
+    if (matches.length < 2) continue;
+    let tokensInLine = 0;
+    let prevText = '';
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i];
+      const segStart = m.index + m[0].length;
+      const segEnd = (i + 1 < matches.length) ? matches[i + 1].index : afterLine.length;
+      const seg = afterLine.slice(segStart, segEnd);
+      if (!seg.trim()) continue;
+      tokensInLine++;
+      totalWordTokens++;
+      if (prevText && !/\s$/.test(prevText) && !/^\s/.test(seg) && /[A-Za-zÀ-ÿ]/.test(prevText.slice(-1)) && /[A-Za-zÀ-ÿ]/.test(seg[0])) {
+        splitInsideWordHits++;
+      }
+      prevText = seg;
+    }
+    if (tokensInLine >= 2) linesWithWords++;
+  }
+  if (linesWithWords < 2 || totalWordTokens < 6) return 'line';
+  return splitInsideWordHits >= 3 ? 'syllable' : 'word';
+}
+
+function serializeRichLinesToEnhancedLrc(richLines) {
+  if (!Array.isArray(richLines) || richLines.length === 0) return '';
   const out = [];
-  const ua = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36' };
+  for (const line of richLines) {
+    if (!line || !Number.isFinite(Number(line.timeSec))) continue;
+    const lineTag = `[${formatLrcTag(line.timeSec, false)}]`;
+    if (Array.isArray(line.words) && line.words.length >= 2) {
+      let body = '';
+      let lastEndSec = Number(line.endTimeSec) || Number(line.timeSec);
+      for (const w of line.words) {
+        if (!w || typeof w.text !== 'string' || !w.text) continue;
+        body += `<${formatLrcTag(w.timeSec, true)}>${w.text}`;
+        if (Number.isFinite(Number(w.endSec)) && Number(w.endSec) > lastEndSec) {
+          lastEndSec = Number(w.endSec);
+        }
+      }
+      if (body.trim()) {
+        if (Number.isFinite(lastEndSec) && lastEndSec > Number(line.timeSec)) {
+          body += `<${formatLrcTag(lastEndSec, true)}>`;
+        }
+        out.push(`${lineTag} ${body}`);
+        continue;
+      }
+    }
+    const clean = String(line.text || '').replace(/\s+/g, ' ').trim();
+    if (clean) out.push(`${lineTag} ${clean}`);
+  }
+  return out.join('\n');
+}
+
+function parseTtmlTimestampToSec(raw) {
+  if (raw === null || raw === undefined) return NaN;
+  const s = String(raw).trim();
+  if (!s) return NaN;
+  if (/^\d+(?:\.\d+)?ms$/i.test(s)) {
+    return parseFloat(s) / 1000;
+  }
+  if (/^\d+(?:\.\d+)?s$/i.test(s)) {
+    return parseFloat(s);
+  }
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    return parseFloat(s);
+  }
+  const parts = s.split(':');
+  if (parts.length === 2) {
+    const m = parseFloat(parts[0]);
+    const sec = parseFloat(parts[1]);
+    return (Number.isFinite(m) && Number.isFinite(sec)) ? (m * 60 + sec) : NaN;
+  }
+  if (parts.length === 3) {
+    const h = parseFloat(parts[0]);
+    const m = parseFloat(parts[1]);
+    const sec = parseFloat(parts[2]);
+    return (Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(sec)) ? (h * 3600 + m * 60 + sec) : NaN;
+  }
+  return NaN;
+}
+
+function parseTtmlToStructuredLyrics(ttmlXml) {
+  if (!ttmlXml || typeof ttmlXml !== 'string' || !/<p\b/i.test(ttmlXml)) return null;
+
+  // Extraer duración declarada en <body dur="..."> si existe
+  let declaredDur = 0;
+  const bodyDurMatch = ttmlXml.match(/<body\b[^>]*\bdur=["']([^"']+)["']/i);
+  if (bodyDurMatch && bodyDurMatch[1]) {
+    const d = parseTtmlTimestampToSec(bodyDurMatch[1]);
+    if (Number.isFinite(d) && d > 15) declaredDur = d;
+  }
+
+  // Extraer traducciones embebidas de iTunesMetadata (<translation xml:lang="es"><text for="L1">...</text></translation>)
+  const metaTranslations = new Map(); // key -> { [lang]: text }
+  const transBlockRe = /<translation\b([^>]*)>([\s\S]*?)<\/translation>/gi;
+  let tbMatch;
+  while ((tbMatch = transBlockRe.exec(ttmlXml)) !== null) {
+    const langM = tbMatch[1].match(/(?:xml:)?lang=["']([^"']+)["']/i);
+    const langCode = langM ? String(langM[1]).toLowerCase().slice(0, 2) : '';
+    if (!langCode) continue;
+    const textItemRe = /<text\b[^>]*\bfor=["']([^"']+)["'][^>]*>([\s\S]*?)<\/text>/gi;
+    let tiMatch;
+    while ((tiMatch = textItemRe.exec(tbMatch[2])) !== null) {
+      const key = String(tiMatch[1] || '').trim();
+      const val = decodeXmlEntities(tiMatch[2].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+      if (key && val) {
+        if (!metaTranslations.has(key)) metaTranslations.set(key, {});
+        metaTranslations.get(key)[langCode] = val;
+      }
+    }
+  }
+
+  const richLines = [];
+  let splitInsideWordHits = 0;
+  let timedWordLines = 0;
+
+  // Recorrer cada <p ...>...</p>
+  const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+  let pMatch;
+  while ((pMatch = pRe.exec(ttmlXml)) !== null) {
+    const pAttrs = pMatch[1] || '';
+    const pInner = pMatch[2] || '';
+    const pBeginM = pAttrs.match(/\bbegin=["']([^"']+)["']/i);
+    const pEndM = pAttrs.match(/\bend=["']([^"']+)["']/i);
+    const pKeyM = pAttrs.match(/\bitunes:key=["']([^"']+)["']/i);
+    const lineKey = pKeyM ? pKeyM[1].trim() : '';
+
+    let lineStartSec = pBeginM ? parseTtmlTimestampToSec(pBeginM[1]) : NaN;
+    let lineEndSec = pEndM ? parseTtmlTimestampToSec(pEndM[1]) : NaN;
+
+    // Extraer traducciones inline ttm:role="x-translation" y eliminar x-roman / x-bg para no corromper texto ni tiempos principales
+    const inlineTrans = {};
+    let cleanedInner = pInner.replace(/<span\b([^>]*\bttm:role=["']x-translation["'][^>]*)>([\s\S]*?)<\/span>/gi, (_, attrs, body) => {
+      const lm = attrs.match(/(?:xml:)?lang=["']([^"']+)["']/i);
+      const lc = lm ? lm[1].toLowerCase().slice(0, 2) : 'en';
+      const txt = decodeXmlEntities(body.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+      if (txt) inlineTrans[lc] = txt;
+      return '';
+    });
+    cleanedInner = cleanedInner.replace(/<span\b[^>]*\bttm:role=["']x-roman["'][^>]*>[\s\S]*?<\/span>/gi, '');
+    // Eliminar spans anidados de voces de fondo (ttm:role="x-bg") de forma segura
+    cleanedInner = cleanedInner.replace(/<span\b[^>]*\bttm:role=["']x-bg["'][^>]*>(?:[^<]|<(?!\/?span\b)|<span\b[^>]*>[\s\S]*?<\/span>)*<\/span>/gi, '');
+
+    // Tokenizar spans con begin/end + texto intermedio (espacios entre spans)
+    const spanRe = /<span\b([^>]*)>([\s\S]*?)<\/span>/gi;
+    const rawTokens = [];
+    let lastCursor = 0;
+    let sMatch;
+    while ((sMatch = spanRe.exec(cleanedInner)) !== null) {
+      const gapRaw = cleanedInner.slice(lastCursor, sMatch.index);
+      const hasSpaceBefore = /[ \t\u00a0]/.test(gapRaw);
+      const sAttrs = sMatch[1] || '';
+      const sBody = decodeXmlEntities(sMatch[2].replace(/<[^>]+>/g, ''));
+      const sbM = sAttrs.match(/\bbegin=["']([^"']+)["']/i);
+      const seM = sAttrs.match(/\bend=["']([^"']+)["']/i);
+      const sBegin = sbM ? parseTtmlTimestampToSec(sbM[1]) : NaN;
+      const sEnd = seM ? parseTtmlTimestampToSec(seM[1]) : NaN;
+      lastCursor = spanRe.lastIndex;
+
+      if (hasSpaceBefore && rawTokens.length > 0 && !/\s$/.test(rawTokens[rawTokens.length - 1].text)) {
+        rawTokens[rawTokens.length - 1].text += ' ';
+      }
+      if (!sBody) continue;
+      if (!sBody.trim()) {
+        if (rawTokens.length > 0 && !/\s$/.test(rawTokens[rawTokens.length - 1].text)) {
+          rawTokens[rawTokens.length - 1].text += ' ';
+        }
+        continue;
+      }
+      if (Number.isFinite(sBegin)) {
+        const normBody = sBody.replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ');
+        rawTokens.push({
+          timeSec: +Math.max(0, sBegin).toFixed(3),
+          endSec: Number.isFinite(sEnd) && sEnd > sBegin ? +sEnd.toFixed(3) : null,
+          text: normBody
+        });
+      }
+    }
+
+    const words = [];
+    for (let i = 0; i < rawTokens.length; i++) {
+      const tk = rawTokens[i];
+      let tStart = tk.timeSec;
+      if (words.length > 0 && tStart < words[words.length - 1].timeSec) {
+        tStart = words[words.length - 1].timeSec;
+      }
+      const nextTk = rawTokens[i + 1];
+      let tEnd = Number.isFinite(tk.endSec) ? tk.endSec : (nextTk ? nextTk.timeSec : (Number.isFinite(lineEndSec) ? lineEndSec : tStart + 0.4));
+      if (tEnd <= tStart + 0.03) tEnd = tStart + 0.14;
+      const prevTk = words[words.length - 1];
+      if (prevTk && !/\s$/.test(prevTk.text) && !/^\s/.test(tk.text) && /[A-Za-zÀ-ÿ]/.test(prevTk.text.slice(-1)) && /[A-Za-zÀ-ÿ]/.test(tk.text[0])) {
+        splitInsideWordHits++;
+      }
+      words.push({
+        timeSec: +tStart.toFixed(3),
+        endSec: +tEnd.toFixed(3),
+        text: tk.text
+      });
+    }
+
+    let lineText = words.length > 0
+      ? words.map(w => w.text).join('').replace(/\s+/g, ' ').trim()
+      : decodeXmlEntities(cleanedInner.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+
+    if (!lineText || isServerCreditOrMetadataLine(lineText)) continue;
+
+    if (!Number.isFinite(lineStartSec)) {
+      if (words.length > 0) lineStartSec = words[0].timeSec;
+      else continue;
+    }
+    if (!Number.isFinite(lineEndSec) || lineEndSec <= lineStartSec + 0.05) {
+      lineEndSec = words.length > 0
+        ? Math.max(lineStartSec + 0.4, words[words.length - 1].endSec)
+        : (lineStartSec + 3.2);
+    }
+    if (words.length >= 2) timedWordLines++;
+
+    const combinedTrans = { ...(lineKey && metaTranslations.get(lineKey) ? metaTranslations.get(lineKey) : {}), ...inlineTrans };
+    const lineObj = {
+      timeSec: +Math.max(0, lineStartSec).toFixed(3),
+      endTimeSec: +Math.max(lineStartSec + 0.25, lineEndSec).toFixed(3),
+      text: lineText
+    };
+    if (words.length >= 1) {
+      // Quitar espacio sobrante al final de la última palabra
+      words[words.length - 1].text = words[words.length - 1].text.replace(/\s+$/, '');
+      lineObj.words = words;
+      lineObj.hasNativeWordTiming = words.length >= 2;
+    }
+    if (Object.keys(combinedTrans).length > 0) {
+      lineObj.translations = combinedTrans;
+    }
+    richLines.push(lineObj);
+  }
+
+  if (richLines.length < 3) return null;
+  richLines.sort((a, b) => a.timeSec - b.timeSec);
+
+  const lastEnd = richLines[richLines.length - 1].endTimeSec || (richLines[richLines.length - 1].timeSec + 4);
+  const timingType = timedWordLines >= 2
+    ? (splitInsideWordHits >= 3 ? 'syllable' : 'word')
+    : 'line';
+
+  return {
+    richLines,
+    syncedLyrics: serializeRichLinesToEnhancedLrc(richLines),
+    timingType,
+    duration: Math.round(declaredDur > 15 ? declaredDur : (lastEnd + 4))
+  };
+}
+
+function parseNeteaseYrcToStructuredLyrics(yrcText, tlyricText = '') {
+  if (!yrcText || typeof yrcText !== 'string') return null;
+  const rawLines = yrcText.replace(/\r/g, '').split('\n');
+  const richLines = [];
+  let splitInsideWordHits = 0;
+
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || (trimmed.startsWith('{') && trimmed.endsWith('}'))) continue;
+    const hdr = trimmed.match(/^\[(\d+),(\d+)\](.*)$/);
+    if (!hdr) continue;
+    const lineStartMs = parseInt(hdr[1], 10);
+    const lineDurMs = parseInt(hdr[2], 10);
+    const body = hdr[3] || '';
+    if (!Number.isFinite(lineStartMs) || !body) continue;
+
+    // Formato YRC: (startMs,durMs,0)texto
+    const tokRe = /\((\d+),(\d+),(\d+)\)([^(]*)/g;
+    const rawWords = [];
+    let m;
+    while ((m = tokRe.exec(body)) !== null) {
+      const wStartRaw = parseInt(m[1], 10);
+      const wDurMs = parseInt(m[2], 10);
+      const wTxt = m[4];
+      if (!wTxt) continue;
+      rawWords.push({ wStartRaw, wDurMs: Math.max(30, wDurMs || 120), text: wTxt });
+    }
+    if (rawWords.length === 0) continue;
+
+    // Detectar si los timestamps de palabra son absolutos (estándar NetEase) o relativos al inicio de línea
+    const isRelative = lineStartMs > 2000 && rawWords[0].wStartRaw < lineStartMs - 1200 && rawWords[0].wStartRaw < lineDurMs + 500;
+    const words = [];
+    for (let i = 0; i < rawWords.length; i++) {
+      const rw = rawWords[i];
+      const absStartMs = isRelative ? (lineStartMs + rw.wStartRaw) : rw.wStartRaw;
+      const startSec = Math.max(0, absStartMs / 1000);
+      const endSec = Math.max(startSec + 0.05, (absStartMs + rw.wDurMs) / 1000);
+      if (!rw.text.trim()) {
+        if (words.length > 0 && !/\s$/.test(words[words.length - 1].text)) {
+          words[words.length - 1].text += ' ';
+        }
+        continue;
+      }
+      const prev = words[words.length - 1];
+      if (prev && !/\s$/.test(prev.text) && !/^\s/.test(rw.text) && /[A-Za-zÀ-ÿ]/.test(prev.text.slice(-1)) && /[A-Za-zÀ-ÿ]/.test(rw.text[0])) {
+        splitInsideWordHits++;
+      }
+      words.push({
+        timeSec: +startSec.toFixed(3),
+        endSec: +endSec.toFixed(3),
+        text: rw.text
+      });
+    }
+    if (words.length === 0) continue;
+    const fullText = words.map(w => w.text).join('').replace(/\s+/g, ' ').trim();
+    if (!fullText || isServerCreditOrMetadataLine(fullText)) continue;
+    words[words.length - 1].text = words[words.length - 1].text.replace(/\s+$/, '');
+
+    const startSec = +(Math.min(lineStartMs / 1000, words[0].timeSec)).toFixed(3);
+    const endSec = +(Math.max((lineStartMs + Math.max(300, lineDurMs)) / 1000, words[words.length - 1].endSec)).toFixed(3);
+    richLines.push({
+      timeSec: startSec,
+      endTimeSec: endSec,
+      text: fullText,
+      words,
+      hasNativeWordTiming: words.length >= 2
+    });
+  }
+
+  if (richLines.length < 3) return null;
+  richLines.sort((a, b) => a.timeSec - b.timeSec);
+
+  const lastEnd = richLines[richLines.length - 1].endTimeSec || (richLines[richLines.length - 1].timeSec + 4);
+  const timingType = splitInsideWordHits >= 3 ? 'syllable' : 'word';
+  return {
+    richLines,
+    syncedLyrics: serializeRichLinesToEnhancedLrc(richLines),
+    timingType,
+    duration: Math.round(lastEnd + 4),
+    translatedLrc: typeof tlyricText === 'string' && /\[\d{1,2}:\d{2}/.test(tlyricText) ? stripNeteaseJsonCreditLines(tlyricText) : ''
+  };
+}
+
+function parseLyricsPlusJsonToStructuredLyrics(payload) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.lyrics) || payload.lyrics.length < 3) {
+    return null;
+  }
+  const declaredType = String(payload.type || '').toLowerCase();
+  const richLines = [];
+  let splitInsideWordHits = 0;
+  let wordTimedLines = 0;
+
+  for (const item of payload.lyrics) {
+    if (!item || typeof item !== 'object') continue;
+    const lineStartMs = Number(item.time);
+    const lineDurMs = Number(item.duration);
+    if (!Number.isFinite(lineStartMs) || lineStartMs < 0) continue;
+    const rawLineText = String(item.text || '').replace(/\s+/g, ' ').trim();
+
+    const rawSyl = Array.isArray(item.syllabus) && item.syllabus.length > 0
+      ? item.syllabus
+      : (Array.isArray(item.words) && item.words.length > 0 ? item.words : null);
+
+    const words = [];
+    if (rawSyl) {
+      for (let i = 0; i < rawSyl.length; i++) {
+        const s = rawSyl[i];
+        if (!s || s.isBackground) continue;
+        const sTime = Number(s.time);
+        const sDur = Number(s.duration);
+        let sTxt = String(s.text ?? '');
+        if (!sTxt || !Number.isFinite(sTime)) continue;
+        if (!sTxt.trim()) {
+          if (words.length > 0 && !/\s$/.test(words[words.length - 1].text)) {
+            words[words.length - 1].text += ' ';
+          }
+          continue;
+        }
+        const nextS = rawSyl[i + 1];
+        const sEndMs = (Number.isFinite(sDur) && sDur > 20)
+          ? (sTime + sDur)
+          : (nextS && Number.isFinite(Number(nextS.time)) && Number(nextS.time) > sTime ? Number(nextS.time) : (sTime + 260));
+        // Respetar isPart explícito de LyricsPlus cuando indica sílaba interna sin espacio
+        if (s.isPart === false && nextS && !/\s$/.test(sTxt) && !/^\s/.test(String(nextS.text || '')) && /[A-Za-zÀ-ÿ0-9]/.test(sTxt.slice(-1))) {
+          sTxt += ' ';
+        }
+        const prev = words[words.length - 1];
+        if (prev && !/\s$/.test(prev.text) && !/^\s/.test(sTxt) && /[A-Za-zÀ-ÿ]/.test(prev.text.slice(-1)) && /[A-Za-zÀ-ÿ]/.test(sTxt[0])) {
+          splitInsideWordHits++;
+        }
+        words.push({
+          timeSec: +(Math.max(0, sTime) / 1000).toFixed(3),
+          endSec: +(Math.max(sTime + 40, sEndMs) / 1000).toFixed(3),
+          text: sTxt
+        });
+      }
+    }
+
+    const finalText = rawLineText || words.map(w => w.text).join('').replace(/\s+/g, ' ').trim();
+    if (!finalText || isServerCreditOrMetadataLine(finalText)) continue;
+    if (words.length > 0) {
+      words[words.length - 1].text = words[words.length - 1].text.replace(/\s+$/, '');
+    }
+    if (words.length >= 2) wordTimedLines++;
+
+    const startSec = +(lineStartMs / 1000).toFixed(3);
+    const endSec = +(Math.max(
+      startSec + 0.3,
+      Number.isFinite(lineDurMs) && lineDurMs > 100 ? ((lineStartMs + lineDurMs) / 1000) : (words.length > 0 ? words[words.length - 1].endSec : startSec + 3.0)
+    )).toFixed(3);
+
+    const lineEntry = {
+      timeSec: startSec,
+      endTimeSec: endSec,
+      text: finalText
+    };
+    if (words.length >= 1) {
+      lineEntry.words = words;
+      lineEntry.hasNativeWordTiming = words.length >= 2;
+    }
+    richLines.push(lineEntry);
+  }
+
+  if (richLines.length < 3) return null;
+  richLines.sort((a, b) => a.timeSec - b.timeSec);
+
+  let declaredDur = 0;
+  if (payload.metadata && payload.metadata.totalDuration) {
+    const parsedDur = parseTtmlTimestampToSec(payload.metadata.totalDuration);
+    if (Number.isFinite(parsedDur) && parsedDur > 15) declaredDur = parsedDur;
+  }
+  const lastEnd = richLines[richLines.length - 1].endTimeSec || (richLines[richLines.length - 1].timeSec + 4);
+  const timingType = wordTimedLines >= 2
+    ? ((declaredType === 'syllable' || splitInsideWordHits >= 3) ? 'syllable' : 'word')
+    : 'line';
+
+  return {
+    richLines,
+    syncedLyrics: serializeRichLinesToEnhancedLrc(richLines),
+    timingType,
+    duration: Math.round(declaredDur > 15 ? declaredDur : (lastEnd + 4)),
+    sourceProvider: String(payload.metadata?.source || 'lyricsplus').toLowerCase()
+  };
+}
+
+// Fuentes adicionales de letra SINCRONIZADA (palabra/sílaba + línea):
+// LyricsPlus (KPOE), BetterLyrics TTML, Unison TTML/LRC, NetEase YRC+LRC, iTunes canónico + LRCLIB, Kugou, YouTube Captions
+async function fetchExtraSyncedLyrics(rawTitle, rawArtist, videoId = '', expectedDur = 0) {
+  const out = [];
+  const ua = { 'User-Agent': 'PianoCommunity/9.0 (https://github.com/Bruala33/renacer)' };
+  const browserUa = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36' };
   const term = `${rawTitle} ${rawArtist}`.trim();
+  const cleanVid = String(videoId || '').replace(/^magic_yt_|^yt_/, '').trim();
+  const hasValidVid = /^[A-Za-z0-9_-]{11}$/.test(cleanVid);
+  const durInt = (Number.isFinite(expectedDur) && expectedDur > 35) ? Math.round(expectedDur) : 0;
   const tasks = [];
 
+  // 1. Unison Crowdsourced TTML / Enhanced LRC (prioridad por videoId de YouTube o título+artista)
   tasks.push((async () => {
-    const r = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&entity=song&limit=4`, { signal: AbortSignal.timeout(2500) });
-    const j = await r.json();
-    const hit = (j.results || []).find(x => lyricsTitleMatches(x.trackName, rawTitle)) || null;
-    if (!hit) return;
-    const lr = await fetch(`https://lrclib.net/api/search?track_name=${encodeURIComponent(hit.trackName)}&artist_name=${encodeURIComponent(hit.artistName)}`, { headers: ua, signal: AbortSignal.timeout(3000) });
-    const arr = await lr.json();
-    if (Array.isArray(arr)) for (const it of arr) if (it && it.syncedLyrics) out.push(it);
+    const unisonUrls = [];
+    if (hasValidVid) {
+      unisonUrls.push(`https://unison.betterlyrics.org/lyrics?v=${encodeURIComponent(cleanVid)}`);
+    }
+    if (rawTitle && rawArtist) {
+      const durQ = durInt > 35 ? `&duration=${durInt}` : '';
+      unisonUrls.push(`https://unison.betterlyrics.org/lyrics?song=${encodeURIComponent(rawTitle)}&artist=${encodeURIComponent(rawArtist)}${durQ}`);
+    }
+    for (const uUrl of unisonUrls) {
+      try {
+        const r = await fetch(uUrl, { headers: ua, signal: AbortSignal.timeout(2600) });
+        if (!r.ok) continue;
+        const j = await r.json();
+        const d = j && j.success && j.data ? j.data : null;
+        if (!d || !d.lyrics) continue;
+        const fmt = String(d.format || '').toLowerCase();
+        const attr = {
+          provider: 'Unison',
+          songUrl: d.videoId ? `https://unison.betterlyrics.org/song/${encodeURIComponent(d.videoId)}` : 'https://unison.betterlyrics.org',
+          submitterName: d.submitter?.displayName || '',
+          submitterUrl: d.submitter?.keyId ? `https://unison.betterlyrics.org/curator/${encodeURIComponent(d.submitter.keyId)}` : ''
+        };
+        if (fmt === 'ttml' || /<tt\b/i.test(d.lyrics)) {
+          const parsed = parseTtmlToStructuredLyrics(d.lyrics);
+          if (parsed) {
+            out.push({
+              id: `unison_${d.id || cleanVid || 'meta'}`,
+              trackName: d.song || rawTitle,
+              artistName: d.artist || rawArtist,
+              albumName: d.album || '',
+              duration: Number(d.duration) || parsed.duration || durInt,
+              syncedLyrics: parsed.syncedLyrics,
+              richLines: parsed.richLines,
+              timingType: parsed.timingType,
+              provider: 'unison_ttml',
+              attribution: attr
+            });
+            break;
+          }
+        } else if (fmt === 'lrc' || /\[\d{1,2}:\d{2}/.test(d.lyrics)) {
+          out.push({
+            id: `unison_lrc_${d.id || cleanVid || 'meta'}`,
+            trackName: d.song || rawTitle,
+            artistName: d.artist || rawArtist,
+            albumName: d.album || '',
+            duration: Number(d.duration) || durInt,
+            syncedLyrics: d.lyrics,
+            timingType: detectEnhancedLrcTimingType(d.lyrics),
+            provider: 'unison_lrc',
+            attribution: attr
+          });
+          break;
+        }
+      } catch (_) {}
+    }
   })().catch(() => {}));
 
+  // 2. BetterLyrics TTML API (hits en caché públicos sin API key)
+  if (rawTitle && rawArtist) {
+    tasks.push((async () => {
+      const durQ = durInt > 35 ? `&d=${durInt}` : '';
+      const hosts = ['https://api.betterlyrics.org', 'https://lyrics-api.boidu.dev'];
+      for (const host of hosts) {
+        try {
+          const r = await fetch(`${host}/getLyrics?s=${encodeURIComponent(rawTitle)}&a=${encodeURIComponent(rawArtist)}${durQ}`, {
+            headers: ua,
+            signal: AbortSignal.timeout(2500)
+          });
+          if (!r.ok) continue;
+          const ct = String(r.headers.get('content-type') || '').toLowerCase();
+          let ttmlStr = '';
+          if (ct.includes('json')) {
+            const j = await r.json();
+            ttmlStr = String(j?.ttml || j?.lyrics || '');
+          } else {
+            ttmlStr = await r.text();
+          }
+          if (ttmlStr && /<p\b/i.test(ttmlStr)) {
+            const parsed = parseTtmlToStructuredLyrics(ttmlStr);
+            if (parsed) {
+              out.push({
+                id: `bl_${lyricsAsciiKey(rawTitle)}_${lyricsAsciiKey(rawArtist)}`,
+                trackName: rawTitle,
+                artistName: rawArtist,
+                duration: parsed.duration || durInt,
+                syncedLyrics: parsed.syncedLyrics,
+                richLines: parsed.richLines,
+                timingType: parsed.timingType,
+                provider: 'betterlyrics_ttml'
+              });
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+    })().catch(() => {}));
+  }
+
+  // 3. LyricsPlus / KPOE v2 (palabra/sílaba Apple Music / Musixmatch / Spotify vía mirrors públicos)
+  if (rawTitle && rawArtist) {
+    tasks.push((async () => {
+      const durQ = durInt > 35 ? `&duration=${durInt}` : '';
+      const qStr = `/v2/lyrics/get?title=${encodeURIComponent(rawTitle)}&artist=${encodeURIComponent(rawArtist)}${durQ}&source=apple,lyricsplus,musixmatch-word,musixmatch,spotify`;
+      const mirrors = [
+        'https://lyricsplus.binimum.org',
+        'https://lyricsplus.atomix.one',
+        'https://lyricsplus.prjktla.workers.dev',
+        'https://lyricsplus-seven.vercel.app'
+      ];
+      for (const mirror of mirrors) {
+        try {
+          const r = await fetch(`${mirror}${qStr}`, { headers: ua, signal: AbortSignal.timeout(2400) });
+          if (!r.ok) continue;
+          const j = await r.json();
+          const parsed = parseLyricsPlusJsonToStructuredLyrics(j);
+          if (parsed) {
+            out.push({
+              id: `lp_${lyricsAsciiKey(rawTitle)}_${lyricsAsciiKey(rawArtist)}`,
+              trackName: rawTitle,
+              artistName: rawArtist,
+              duration: parsed.duration || durInt,
+              syncedLyrics: parsed.syncedLyrics,
+              richLines: parsed.richLines,
+              timingType: parsed.timingType,
+              provider: `lyricsplus_${parsed.sourceProvider || 'v2'}`
+            });
+            break;
+          }
+        } catch (_) {}
+      }
+    })().catch(() => {}));
+  }
+
+  // 4. Normalización canónica con iTunes (repara tildes perdidas/títulos de YouTube) -> LRCLIB + BetterLyrics fallback
   tasks.push((async () => {
-    const hdr = { ...ua, Referer: 'https://music.163.com' };
-    const sr = await fetch(`https://music.163.com/api/search/get?s=${encodeURIComponent(term)}&type=1&limit=6`, { headers: hdr, signal: AbortSignal.timeout(3000) });
+    const r = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&entity=song&limit=5`, { signal: AbortSignal.timeout(2500) });
+    if (!r.ok) return;
+    const j = await r.json();
+    const candidatesIt = (j.results || []).filter(x => x && lyricsTitleMatches(x.trackName, rawTitle));
+    if (candidatesIt.length === 0) return;
+    candidatesIt.sort((a, b) => {
+      if (durInt > 35) {
+        const da = Math.abs(((Number(a.trackTimeMillis) || 0) / 1000) - durInt);
+        const db = Math.abs(((Number(b.trackTimeMillis) || 0) / 1000) - durInt);
+        if (Math.abs(da - db) > 2) return da - db;
+      }
+      return 0;
+    });
+    const hit = candidatesIt[0];
+    if (!hit) return;
+    const itDur = Math.round((Number(hit.trackTimeMillis) || 0) / 1000) || durInt;
+    const subTasks = [
+      fetch(`https://lrclib.net/api/search?track_name=${encodeURIComponent(hit.trackName)}&artist_name=${encodeURIComponent(hit.artistName)}`, {
+        headers: ua,
+        signal: AbortSignal.timeout(2800)
+      }).then(res => res.ok ? res.json() : []).then((arr) => {
+        if (Array.isArray(arr)) {
+          for (const it of arr) {
+            if (it && it.syncedLyrics) {
+              out.push({
+                ...it,
+                timingType: detectEnhancedLrcTimingType(it.syncedLyrics),
+                provider: 'lrclib_itunes'
+              });
+            }
+          }
+        }
+      }).catch(() => {})
+    ];
+    // Si el título canónico de iTunes corrigió tildes o nombre de artista, consultar también BetterLyrics con los metadatos limpios
+    if (hit.trackName !== rawTitle || hit.artistName !== rawArtist) {
+      const durQ = itDur > 35 ? `&d=${itDur}` : '';
+      subTasks.push(
+        fetch(`https://api.betterlyrics.org/getLyrics?s=${encodeURIComponent(hit.trackName)}&a=${encodeURIComponent(hit.artistName)}${durQ}`, {
+          headers: ua,
+          signal: AbortSignal.timeout(2200)
+        }).then(res => res.ok ? res.json() : null).then((bj) => {
+          const ttmlStr = String(bj?.ttml || '');
+          const parsed = ttmlStr ? parseTtmlToStructuredLyrics(ttmlStr) : null;
+          if (parsed) {
+            out.push({
+              id: `bl_it_${lyricsAsciiKey(hit.trackName)}`,
+              trackName: hit.trackName,
+              artistName: hit.artistName,
+              albumName: hit.collectionName || '',
+              duration: parsed.duration || itDur,
+              syncedLyrics: parsed.syncedLyrics,
+              richLines: parsed.richLines,
+              timingType: parsed.timingType,
+              provider: 'betterlyrics_itunes_ttml'
+            });
+          }
+        }).catch(() => {})
+      );
+    }
+    await Promise.allSettled(subTasks);
+  })().catch(() => {}));
+
+  // 5. NetEase YRC (palabra/sílaba) + LRC (fallback por líneas)
+  tasks.push((async () => {
+    const hdr = { ...browserUa, Referer: 'https://music.163.com' };
+    const sr = await fetch(`https://music.163.com/api/search/get?s=${encodeURIComponent(term)}&type=1&limit=6`, { headers: hdr, signal: AbortSignal.timeout(2800) });
+    if (!sr.ok) return;
     const sj = await sr.json();
     const songs = (sj && sj.result && sj.result.songs) || [];
-    const pick = songs.filter(s => lyricsTitleMatches(s.name, rawTitle)).slice(0, 2);
+    const matchedSongs = songs.filter(s => s && lyricsTitleMatches(s.name, rawTitle));
+    matchedSongs.sort((a, b) => {
+      if (durInt > 35) {
+        const da = Math.abs(((Number(a.duration) || 0) / 1000) - durInt);
+        const db = Math.abs(((Number(b.duration) || 0) / 1000) - durInt);
+        if (Math.abs(da - db) > 2) return da - db;
+      }
+      return 0;
+    });
+    const pick = matchedSongs.slice(0, 2);
     for (const s of pick) {
-      const lr = await fetch(`https://music.163.com/api/song/lyric?id=${s.id}&lv=1&kv=1&tv=-1`, { headers: hdr, signal: AbortSignal.timeout(3000) });
-      const lj = await lr.json();
-      const lrc = lj && lj.lrc && lj.lrc.lyric;
-      if (lrc && /\[\d{1,2}:\d{2}/.test(lrc)) {
-        out.push({
-          id: `ne_${s.id}`,
-          trackName: s.name,
-          artistName: (s.artists && s.artists[0] && s.artists[0].name) || rawArtist,
-          duration: (Number(s.duration) || 0) / 1000,
-          syncedLyrics: lrc
-        });
+      let lj = null;
+      try {
+        const lr = await fetch(`https://music.163.com/api/song/lyric?id=${s.id}&lv=1&kv=1&tv=1&yv=1&ytv=1`, { headers: hdr, signal: AbortSignal.timeout(2600) });
+        if (lr.ok) lj = await lr.json();
+      } catch (_) {}
+      // Intentar también endpoint interface cuando no trajo yrc
+      if (!lj || !(lj.yrc && lj.yrc.lyric)) {
+        try {
+          const lr2 = await fetch(`https://interface.music.163.com/api/song/lyric?id=${s.id}&cp=false&tv=0&lv=0&rv=0&kv=0&yv=0&ytv=0&yrv=0`, { headers: hdr, signal: AbortSignal.timeout(2200) });
+          if (lr2.ok) {
+            const j2 = await lr2.json();
+            if (j2 && ((j2.yrc && j2.yrc.lyric) || (!lj && j2.lrc && j2.lrc.lyric))) {
+              lj = j2;
+            }
+          }
+        } catch (_) {}
+      }
+      if (!lj) continue;
+      const neDur = Math.round((Number(s.duration) || 0) / 1000);
+      const neArtist = (s.artists && s.artists[0] && s.artists[0].name) || rawArtist;
+      const yrcRaw = lj.yrc && lj.yrc.lyric;
+      const tlyricRaw = lj.tlyric && lj.tlyric.lyric;
+      if (yrcRaw) {
+        const parsedYrc = parseNeteaseYrcToStructuredLyrics(yrcRaw, tlyricRaw);
+        if (parsedYrc) {
+          out.push({
+            id: `ne_yrc_${s.id}`,
+            trackName: s.name,
+            artistName: neArtist,
+            duration: neDur || parsedYrc.duration,
+            syncedLyrics: parsedYrc.syncedLyrics,
+            richLines: parsedYrc.richLines,
+            timingType: parsedYrc.timingType,
+            provider: 'netease_yrc'
+          });
+        }
+      }
+      const lrcRaw = lj.lrc && lj.lrc.lyric;
+      if (lrcRaw && /\[\d{1,2}:\d{2}/.test(lrcRaw)) {
+        const cleanLrc = stripNeteaseJsonCreditLines(lrcRaw);
+        if (cleanLrc && /\[\d{1,2}:\d{2}/.test(cleanLrc)) {
+          out.push({
+            id: `ne_${s.id}`,
+            trackName: s.name,
+            artistName: neArtist,
+            duration: neDur,
+            syncedLyrics: cleanLrc,
+            timingType: detectEnhancedLrcTimingType(cleanLrc),
+            provider: 'netease_lrc'
+          });
+        }
       }
     }
   })().catch(() => {}));
 
-  // Kugou Synced LRC Database
+  // 6. Kugou Synced LRC Database (fallback confiable)
   tasks.push((async () => {
-    const kgSearch = await fetch(`http://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(term)}&duration=&hash=`, {
-      headers: ua,
-      signal: AbortSignal.timeout(2600)
+    const kgSearch = await fetch(`http://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(term)}&duration=${durInt > 35 ? durInt * 1000 : ''}&hash=`, {
+      headers: browserUa,
+      signal: AbortSignal.timeout(2400)
     });
     if (!kgSearch.ok) return;
     const kgJson = await kgSearch.json();
@@ -4616,8 +5367,8 @@ async function fetchExtraSyncedLyrics(rawTitle, rawArtist, videoId = '') {
     const matched = candidates.filter(c => c && c.id && c.accesskey && lyricsTitleMatches(c.song || '', rawTitle)).slice(0, 2);
     for (const c of matched) {
       const dlRes = await fetch(`http://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(c.id)}&accesskey=${encodeURIComponent(c.accesskey)}&fmt=lrc&charset=utf8`, {
-        headers: ua,
-        signal: AbortSignal.timeout(2400)
+        headers: browserUa,
+        signal: AbortSignal.timeout(2200)
       });
       if (!dlRes.ok) continue;
       const dlJson = await dlRes.json();
@@ -4629,28 +5380,29 @@ async function fetchExtraSyncedLyrics(rawTitle, rawArtist, videoId = '') {
             trackName: c.song || rawTitle,
             artistName: c.singer || rawArtist,
             duration: Math.round((Number(c.duration) || 0) / 1000),
-            syncedLyrics: decoded
+            syncedLyrics: decoded,
+            timingType: detectEnhancedLrcTimingType(decoded),
+            provider: 'kugou'
           });
         }
       }
     }
   })().catch(() => {}));
 
-  // YouTube Subtitles / Closed Captions to LRC (if videoId is available)
-  const cleanVid = String(videoId || '').replace(/^magic_yt_|^yt_/, '').trim();
-  if (cleanVid && /^[A-Za-z0-9_-]{11}$/.test(cleanVid)) {
+  // 7. YouTube Subtitles / Closed Captions to LRC (último recurso cuando no hay letras en BD)
+  if (hasValidVid) {
     tasks.push((async () => {
       let addedYtSub = false;
       try {
         const pipedRes = await fetch(`https://pipedapi.kavin.rocks/streams/${encodeURIComponent(cleanVid)}`, {
-          signal: AbortSignal.timeout(2500)
+          signal: AbortSignal.timeout(2200)
         });
         if (pipedRes.ok) {
           const pj = await pipedRes.json();
           const subs = Array.isArray(pj?.subtitles) ? pj.subtitles : [];
-          const bestSub = subs.find(s => s && s.url && !s.autoGenerated && /es|en/i.test(s.code || '')) || subs.find(s => s && s.url);
+          const bestSub = subs.find(s => s && s.url && !s.autoGenerated && /es|en/i.test(s.code || '')) || subs.find(s => s && s.url && !s.autoGenerated);
           if (bestSub && bestSub.url) {
-            const subRes = await fetch(bestSub.url, { signal: AbortSignal.timeout(2400) });
+            const subRes = await fetch(bestSub.url, { signal: AbortSignal.timeout(2200) });
             if (subRes.ok) {
               const vtt = await subRes.text();
               const lrc = convertVttOrSrtToLrc(vtt);
@@ -4662,6 +5414,8 @@ async function fetchExtraSyncedLyrics(rawTitle, rawArtist, videoId = '') {
                   artistName: pj.uploader || rawArtist,
                   duration: Number(pj.duration) || 0,
                   syncedLyrics: lrc,
+                  timingType: 'line',
+                  isCaptionFallback: true,
                   provider: 'yt_captions'
                 });
               }
@@ -4670,12 +5424,11 @@ async function fetchExtraSyncedLyrics(rawTitle, rawArtist, videoId = '') {
         }
       } catch (_) {}
 
-      // Respaldo directo vía YouTube watch captionTracks (si Piped no devolvió subtítulos)
       if (!addedYtSub) {
         try {
           const watchRes = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(cleanVid)}&hl=es`, {
-            headers: ua,
-            signal: AbortSignal.timeout(2600)
+            headers: browserUa,
+            signal: AbortSignal.timeout(2400)
           });
           if (watchRes.ok) {
             const html = await watchRes.text();
@@ -4684,11 +5437,10 @@ async function fetchExtraSyncedLyrics(rawTitle, rawArtist, videoId = '') {
               const capTracks = JSON.parse(capMatch[1]);
               if (Array.isArray(capTracks) && capTracks.length > 0) {
                 const chosen = capTracks.find(c => c && c.baseUrl && c.kind !== 'asr' && /^(?:es|en)/i.test(c.languageCode || ''))
-                  || capTracks.find(c => c && c.baseUrl && c.kind !== 'asr')
-                  || capTracks.find(c => c && c.baseUrl);
+                  || capTracks.find(c => c && c.baseUrl && c.kind !== 'asr');
                 if (chosen && chosen.baseUrl) {
                   const vttUrl = chosen.baseUrl.includes('fmt=') ? chosen.baseUrl : `${chosen.baseUrl}&fmt=vtt`;
-                  const tRes = await fetch(vttUrl, { headers: ua, signal: AbortSignal.timeout(2200) });
+                  const tRes = await fetch(vttUrl, { headers: browserUa, signal: AbortSignal.timeout(2000) });
                   if (tRes.ok) {
                     const vttText = await tRes.text();
                     const lrc = convertVttOrSrtToLrc(vttText);
@@ -4697,8 +5449,10 @@ async function fetchExtraSyncedLyrics(rawTitle, rawArtist, videoId = '') {
                         id: `yt_cap_${cleanVid}`,
                         trackName: rawTitle,
                         artistName: rawArtist,
-                        duration: 0,
+                        duration: durInt,
                         syncedLyrics: lrc,
+                        timingType: 'line',
+                        isCaptionFallback: true,
                         provider: 'yt_captions'
                       });
                     }
@@ -4748,16 +5502,16 @@ app.get('/api/v1/lyrics', async (req, res) => {
 
     const customMatches = findCustomSyncedLyrics(rawTitleOrig || rawTitle, rawArtist, rawQ, rawVideoId);
     if (customMatches.length > 0) {
-      return res.json(customMatches);
+      return res.json(customMatches.map(m => ({ ...m, timingType: detectEnhancedLrcTimingType(m.syncedLyrics), provider: 'custom_curated' })));
     }
 
     if (!rawQ || rawQ.length < 2) return res.json([]);
-    const cacheKey = `${rawVideoId}|${rawTitle.toLowerCase()}|${rawArtist.toLowerCase()}|${rawQ.toLowerCase()}|${expectedDur > 35 ? expectedDur : 0}`;
+    const cacheKey = `v2|${rawVideoId}|${rawTitle.toLowerCase()}|${rawArtist.toLowerCase()}|${rawQ.toLowerCase()}|${expectedDur > 35 ? expectedDur : 0}`;
     if (lyricsMemoryCache.has(cacheKey)) {
       return res.json(lyricsMemoryCache.get(cacheKey));
     }
 
-    const headers = { 'User-Agent': 'PianoCommunity/8.0 (https://github.com/atomasv/piano_renacer)' };
+    const headers = { 'User-Agent': 'PianoCommunity/9.0 (https://github.com/Bruala33/renacer)' };
     const tasks = [];
 
     // 1. Coincidencia exacta en LRCLIB cuando conocemos la duración real del audio
@@ -4766,7 +5520,11 @@ app.get('/api/v1/lyrics', async (req, res) => {
         fetch(`https://lrclib.net/api/get?track_name=${encodeURIComponent(rawTitle)}&artist_name=${encodeURIComponent(rawArtist)}&duration=${expectedDur}`, {
           headers,
           signal: AbortSignal.timeout(3000)
-        }).then(r => r.ok ? r.json() : null).then(obj => (obj && (obj.syncedLyrics || obj.plainLyrics)) ? [{ ...obj, provider: 'lrclib_exact' }] : []).catch(() => [])
+        }).then(r => r.ok ? r.json() : null).then(obj => (obj && (obj.syncedLyrics || obj.plainLyrics)) ? [{
+          ...obj,
+          timingType: obj.syncedLyrics ? detectEnhancedLrcTimingType(obj.syncedLyrics) : 'plain',
+          provider: 'lrclib_exact'
+        }] : []).catch(() => [])
       );
     }
 
@@ -4775,8 +5533,12 @@ app.get('/api/v1/lyrics', async (req, res) => {
       tasks.push(
         fetch(`https://lrclib.net/api/search?track_name=${encodeURIComponent(rawTitle)}&artist_name=${encodeURIComponent(rawArtist)}`, {
           headers,
-          signal: AbortSignal.timeout(3400)
-        }).then(r => r.ok ? r.json() : []).then(arr => Array.isArray(arr) ? arr.map(x => ({ ...x, provider: 'lrclib' })) : []).catch(() => [])
+          signal: AbortSignal.timeout(3200)
+        }).then(r => r.ok ? r.json() : []).then(arr => Array.isArray(arr) ? arr.map(x => ({
+          ...x,
+          timingType: x && x.syncedLyrics ? detectEnhancedLrcTimingType(x.syncedLyrics) : 'plain',
+          provider: 'lrclib'
+        })) : []).catch(() => [])
       );
     }
 
@@ -4784,13 +5546,17 @@ app.get('/api/v1/lyrics', async (req, res) => {
     tasks.push(
       fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(rawQ)}`, {
         headers,
-        signal: AbortSignal.timeout(3500)
-      }).then(r => r.ok ? r.json() : []).then(arr => Array.isArray(arr) ? arr.map(x => ({ ...x, provider: 'lrclib' })) : []).catch(() => [])
+        signal: AbortSignal.timeout(3200)
+      }).then(r => r.ok ? r.json() : []).then(arr => Array.isArray(arr) ? arr.map(x => ({
+        ...x,
+        timingType: x && x.syncedLyrics ? detectEnhancedLrcTimingType(x.syncedLyrics) : 'plain',
+        provider: 'lrclib'
+      })) : []).catch(() => [])
     );
 
-    // 4. Multi-fuente paralela: iTunes canónico + NetEase + Kugou + Subtítulos YouTube
+    // 4. Multi-fuente paralela rica (Unison TTML + BetterLyrics TTML + LyricsPlus + NetEase YRC/LRC + iTunes + Kugou + YT Captions)
     if (rawTitle || rawVideoId) {
-      tasks.push(fetchExtraSyncedLyrics(rawTitle || rawQ, rawArtist, rawVideoId).catch(() => []));
+      tasks.push(fetchExtraSyncedLyrics(rawTitle || rawQ, rawArtist, rawVideoId, expectedDur).catch(() => []));
     }
 
     const settled = await Promise.allSettled(tasks);
@@ -4803,27 +5569,38 @@ app.get('/api/v1/lyrics', async (req, res) => {
         if (!item) continue;
         const syncStr = String(item.syncedLyrics || '').trim();
         const plainStr = String(item.plainLyrics || '').trim();
-        if (!syncStr && !plainStr) continue;
-        const sig = `${String(item.id || '')}|${Math.round(Number(item.duration) || 0)}|${syncStr.slice(0, 64)}|${syncStr.length}`;
+        const hasRich = Array.isArray(item.richLines) && item.richLines.length >= 3;
+        if (!syncStr && !plainStr && !hasRich) continue;
+        const timingType = item.timingType || (syncStr ? detectEnhancedLrcTimingType(syncStr) : 'plain');
+        const sig = `${timingType}|${String(item.provider || '')}|${Math.round(Number(item.duration) || 0)}|${syncStr.slice(0, 48)}|${syncStr.length}`;
         if (seenKeys.has(sig)) continue;
         seenKeys.add(sig);
-        merged.push(item);
+        merged.push({ ...item, timingType });
       }
     }
 
-    merged.sort((a, b) => {
-      const aHas = a && a.syncedLyrics && String(a.syncedLyrics).includes('[') ? 1 : 0;
-      const bHas = b && b.syncedLyrics && String(b.syncedLyrics).includes('[') ? 1 : 0;
-      if (aHas !== bHas) return bHas - aHas;
-      if (expectedDur > 35) {
-        const aDiff = Math.abs((Number(a.duration) || expectedDur) - expectedDur);
-        const bDiff = Math.abs((Number(b.duration) || expectedDur) - expectedDur);
-        if (Math.abs(aDiff - bDiff) > 2) return aDiff - bDiff;
+    const rankScore = (item) => {
+      if (!item) return -999;
+      const hasSynced = Boolean((item.syncedLyrics && String(item.syncedLyrics).includes('[')) || (Array.isArray(item.richLines) && item.richLines.length >= 3));
+      let sc = hasSynced ? 200 : 10;
+      if (item.isCaptionFallback) sc -= 120;
+      if (item.timingType === 'syllable') sc += 65;
+      else if (item.timingType === 'word') sc += 45;
+      if (item.provider === 'unison_ttml' && hasSynced) sc += 14;
+      if (item.provider === 'lrclib_exact') sc += 18;
+      if (expectedDur > 35 && Number(item.duration) > 35) {
+        const diff = Math.abs(Number(item.duration) - expectedDur);
+        if (diff <= 2) sc += 80;
+        else if (diff <= 4) sc += 55;
+        else if (diff <= 8) sc += 20;
+        else if (diff > 15) sc -= Math.min(180, diff * 5);
       }
-      return 0;
-    });
+      return sc;
+    };
 
-    const list = merged.slice(0, 28);
+    merged.sort((a, b) => rankScore(b) - rankScore(a));
+
+    const list = merged.slice(0, 32);
     if (lyricsMemoryCache.size > 450) {
       const oldestKey = lyricsMemoryCache.keys().next().value;
       if (oldestKey) lyricsMemoryCache.delete(oldestKey);
@@ -4834,278 +5611,6 @@ app.get('/api/v1/lyrics', async (req, res) => {
     return res.json(list);
   } catch (_) {
     return res.json([]);
-  }
-});
-
-let _serverWhisperPipelinePromise = null;
-async function getServerWhisperPipeline() {
-  if (_serverWhisperPipelinePromise) return _serverWhisperPipelinePromise;
-  _serverWhisperPipelinePromise = (async () => {
-    try {
-      const mod = await import('@xenova/transformers');
-      const { pipeline, env } = mod;
-      const localModelsRoot = path.join(STATIC_DIR, 'assets', 'models');
-      if (env && fs.existsSync(path.join(localModelsRoot, 'Xenova', 'whisper-tiny', 'config.json'))) {
-        env.localModelPath = localModelsRoot;
-        env.allowLocalModels = true;
-        env.allowRemoteModels = true;
-      }
-      return await pipeline('automatic-speech-recognition', 'Xenova/whisper-tiny', {
-        quantized: true
-      });
-    } catch (e) {
-      console.warn('[ServerWhisper] Failed to initialize Whisper pipeline:', e?.message || e);
-      _serverWhisperPipelinePromise = null;
-      return null;
-    }
-  })();
-  return _serverWhisperPipelinePromise;
-}
-
-const serverWhisperTranscribedMap = new Map();
-
-const SERVER_WHISPER_HALLUCINATION_RE = /subt[ií]tul|amara\.org|suscr[ií]b|subscribe|gracias por ver|thank(?:s| you) for watching|copyright|all rights reserved|www\.|http|m[uú]sica|music|aplausos|applause|♪|♫|\[.*\]|\(.*\)/i;
-
-function sanitizeServerWhisperWords(chunks, offsetSec = 0, maxDurSec = 0) {
-  const words = [];
-  let lastEnd = Math.max(0, offsetSec);
-  let lastNorm = '';
-  let repeatRun = 0;
-  for (const ch of (Array.isArray(chunks) ? chunks : [])) {
-    const rawText = String(ch?.text || '').replace(/\s+/g, ' ').trim();
-    if (!rawText || SERVER_WHISPER_HALLUCINATION_RE.test(rawText)) continue;
-    const cleanWord = rawText.replace(/^[\s.,;:!?¿¡"'`~()\[\]\-–—_♪♫]+|[\s.,;:!?¿¡"'`~()\[\]\-–—_♪♫]+$/g, '').trim();
-    if (!cleanWord || !/[a-zA-Z0-9áéíóúüñÁÉÍÓÚÜÑçÇàèìòùÀÈÌÒÙâêîôûÂÊÎÔÛ]/.test(cleanWord)) continue;
-    const ts = Array.isArray(ch?.timestamp) ? ch.timestamp : [null, null];
-    const relStart = Number.isFinite(ts[0]) ? Math.max(0, ts[0]) : Math.max(0, lastEnd - offsetSec);
-    const relEnd = Number.isFinite(ts[1]) && ts[1] > relStart ? ts[1] : (relStart + Math.max(0.18, Math.min(0.9, cleanWord.length * 0.065)));
-    let startSec = offsetSec + relStart;
-    let endSec = offsetSec + relEnd;
-    if (startSec < lastEnd - 0.03) startSec = lastEnd;
-    if (endSec <= startSec + 0.06) endSec = startSec + Math.max(0.14, Math.min(0.6, cleanWord.length * 0.055));
-    if (maxDurSec > 0 && startSec > offsetSec + maxDurSec + 0.2) continue;
-    const norm = cleanWord.toLowerCase();
-    if (norm === lastNorm) {
-      repeatRun++;
-      if (repeatRun >= 4) continue;
-    } else {
-      repeatRun = 0;
-      lastNorm = norm;
-    }
-    words.push({
-      text: cleanWord,
-      startSec: Number(startSec.toFixed(3)),
-      endSec: Number(endSec.toFixed(3))
-    });
-    lastEnd = endSec;
-  }
-  return words;
-}
-
-function buildLrcFromServerWhisperWords(words) {
-  if (!Array.isArray(words) || words.length === 0) return '';
-  const lines = [];
-  let buf = [];
-  let lineStart = words[0].startSec;
-  let prevEnd = words[0].endSec;
-  const flush = () => {
-    if (!buf.length) return;
-    const txt = buf.map(w => w.text).join(' ').replace(/\s+/g, ' ').trim();
-    if (txt.length >= 2) {
-      const mm = String(Math.floor(lineStart / 60)).padStart(2, '0');
-      const ss = (lineStart % 60).toFixed(2).padStart(5, '0');
-      lines.push(`[${mm}:${ss}] ${txt}`);
-    }
-    buf = [];
-  };
-  for (const w of words) {
-    const gap = w.startSec - prevEnd;
-    if (buf.length > 0 && (gap >= 0.85 || buf.length >= 9 || (w.startSec - lineStart) >= 5.2)) {
-      flush();
-      lineStart = w.startSec;
-    } else if (buf.length === 0) {
-      lineStart = w.startSec;
-    }
-    buf.push(w);
-    prevEnd = w.endSec;
-  }
-  flush();
-  return lines.join('\n');
-}
-
-app.all('/api/v1/lyrics/transcribe', async (req, res) => {
-  try {
-    const rawVid = String(req.query.videoId || req.body?.videoId || '').replace(/^magic_yt_|^yt_/, '').trim();
-    const rawTitle = String(req.query.title || req.body?.title || '').trim();
-    const rawArtist = String(req.query.artist || req.body?.artist || '').trim();
-    const rawLang = String(req.query.language || req.body?.language || 'auto').trim().toLowerCase();
-    const pcm16kBase64 = typeof req.body?.pcm16kBase64 === 'string' ? req.body.pcm16kBase64 : '';
-    const rawOffsetVal = req.body?.offsetSec ?? req.body?.startSec ?? req.query?.offsetSec ?? req.query?.startSec;
-    const offsetSec = Number.isFinite(Number(rawOffsetVal)) ? Math.max(0, Number(rawOffsetVal)) : 0;
-
-    // Mode A: Direct 16kHz Float32 PCM window uploaded by client (works for ANY audio source without yt-dlp/ffmpeg)
-    if (pcm16kBase64 && pcm16kBase64.length >= 2048) {
-      const transcriber = await getServerWhisperPipeline();
-      if (!transcriber) {
-        return res.status(503).json({ ok: false, error: 'whisper_unavailable' });
-      }
-      const rawBuf = Buffer.from(pcm16kBase64, 'base64');
-      const sampleCount = Math.min(16000 * 32, Math.floor(rawBuf.byteLength / 4));
-      if (sampleCount < 4000) {
-        return res.status(400).json({ ok: false, error: 'pcm_too_short' });
-      }
-      const alignedBuf = Buffer.allocUnsafe(sampleCount * 4);
-      rawBuf.copy(alignedBuf, 0, 0, sampleCount * 4);
-      const float32 = new Float32Array(alignedBuf.buffer, alignedBuf.byteOffset, sampleCount);
-      const winDurSec = sampleCount / 16000;
-      const opts = {
-        task: 'transcribe',
-        return_timestamps: true,
-        max_new_tokens: Math.min(140, Math.max(64, Math.round(winDurSec * 5.6))),
-        no_repeat_ngram_size: 5,
-        repetition_penalty: 1.12
-      };
-      if (rawLang && rawLang !== 'auto' && rawLang !== 'detect') {
-        opts.language = rawLang;
-      }
-      if (winDurSec > 28.5) {
-        opts.chunk_length_s = 25;
-        opts.stride_length_s = 3;
-      }
-      const out = await transcriber(float32, opts);
-      const dtwCollapsed = false;
-      const rawChunks = (Array.isArray(out?.chunks) ? out.chunks : [])
-        .filter((c) => c && typeof c.text === 'string' && c.text.trim())
-        .map((c) => ({
-          text: c.text.trim(),
-          startSec: +(offsetSec + (Array.isArray(c.timestamp) && Number.isFinite(c.timestamp[0]) ? Math.max(0, c.timestamp[0]) : 0)).toFixed(3),
-          endSec: +(offsetSec + (Array.isArray(c.timestamp) && Number.isFinite(c.timestamp[1]) ? Math.min(winDurSec + 0.35, c.timestamp[1]) : winDurSec)).toFixed(3)
-        }));
-      const words = sanitizeServerWhisperWords(out?.chunks, offsetSec, winDurSec);
-      const syncedLyrics = buildLrcFromServerWhisperWords(words);
-      return res.json({
-        ok: true,
-        videoId: rawVid || null,
-        offsetSec,
-        dtwCollapsed,
-        text: words.map(w => w.text).join(' '),
-        words,
-        rawChunks,
-        syncedLyrics,
-        provider: 'whisper_server_pcm'
-      });
-    }
-
-    if (!/^[A-Za-z0-9_-]{11}$/.test(rawVid)) {
-      return res.status(400).json({ ok: false, error: 'invalid_video_id' });
-    }
-
-    const customHit = findCustomSyncedLyrics(rawTitle, rawArtist, `${rawTitle} ${rawArtist}`, rawVid);
-    if (customHit.length > 0 && customHit[0].syncedLyrics) {
-      return res.json({ ok: true, videoId: rawVid, syncedLyrics: customHit[0].syncedLyrics, provider: 'custom_curated' });
-    }
-    if (serverWhisperTranscribedMap.has(rawVid)) {
-      const cached = serverWhisperTranscribedMap.get(rawVid);
-      return res.json({
-        ok: true,
-        videoId: rawVid,
-        syncedLyrics: typeof cached === 'string' ? cached : cached.syncedLyrics,
-        words: typeof cached === 'string' ? [] : (cached.words || []),
-        provider: 'whisper_cached'
-      });
-    }
-
-    const transcriber = await getServerWhisperPipeline();
-    if (!transcriber) {
-      return res.status(503).json({ ok: false, error: 'whisper_unavailable' });
-    }
-
-    const stamp = `${rawVid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const tmpMp3 = path.join(os.tmpdir(), `whisper_${stamp}.mp3`);
-    const tmpPcm = path.join(os.tmpdir(), `whisper_${stamp}.pcm`);
-    try {
-      // Prefer server's own cached/fast YouTube MP3 extractor before falling back to yt-dlp
-      let gotAudio = false;
-      try {
-        const extracted = await extractYouTubeFullAudioViaNotubeServer(rawVid);
-        if (extracted && extracted.buffer && extracted.buffer.length > 60000) {
-          fs.writeFileSync(tmpMp3, extracted.buffer);
-          gotAudio = true;
-        }
-      } catch (_) {}
-
-      if (!gotAudio) {
-        await execFileAsync('yt-dlp', [
-          '--no-playlist',
-          '-f', 'bestaudio/best',
-          '-x', '--audio-format', 'mp3',
-          '-o', tmpMp3,
-          `https://www.youtube.com/watch?v=${rawVid}`
-        ], { timeout: 22000 });
-      }
-
-      await execFileAsync('ffmpeg', [
-        '-y', '-i', tmpMp3,
-        '-af', 'pan=mono|c0=0.5*c0+0.5*c1,highpass=f=180,lowpass=f=3800',
-        '-ar', '16000', '-ac', '1', '-f', 'f32le', tmpPcm
-      ], { timeout: 15000 });
-
-      const buf = fs.readFileSync(tmpPcm);
-      const float32 = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
-      const totalDurSec = float32.length / 16000;
-      // Process in clean 24s non-overlapping windows so timestamps stay strictly monotonic
-      const allWords = [];
-      const winSec = 24;
-      const winSamples = winSec * 16000;
-      const maxSlices = Math.min(12, Math.ceil(float32.length / winSamples));
-      for (let s = 0; s < maxSlices; s++) {
-        const startIdx = s * winSamples;
-        const endIdx = Math.min(float32.length, startIdx + winSamples);
-        if (endIdx - startIdx < 4000) break;
-        const slice = float32.subarray(startIdx, endIdx);
-        let energy = 0;
-        for (let i = 0; i < slice.length; i += 8) energy += slice[i] * slice[i];
-        const rms = Math.sqrt(energy / Math.max(1, slice.length / 8));
-        if (rms < 0.004) continue;
-        const opts = {
-          task: 'transcribe',
-          return_timestamps: 'word',
-          max_new_tokens: 128,
-          no_repeat_ngram_size: 5,
-          repetition_penalty: 1.12
-        };
-        if (rawLang && rawLang !== 'auto' && rawLang !== 'detect') {
-          opts.language = rawLang;
-        }
-        const out = await transcriber(slice, opts);
-        const wChunk = sanitizeServerWhisperWords(out?.chunks, startIdx / 16000, (endIdx - startIdx) / 16000);
-        for (const w of wChunk) allWords.push(w);
-      }
-
-      const lrcStr = buildLrcFromServerWhisperWords(allWords);
-      if (allWords.length >= 3 && lrcStr) {
-        serverWhisperTranscribedMap.set(rawVid, { syncedLyrics: lrcStr, words: allWords });
-        if (serverWhisperTranscribedMap.size > 80) {
-          const oldest = serverWhisperTranscribedMap.keys().next().value;
-          if (oldest) serverWhisperTranscribedMap.delete(oldest);
-        }
-        CUSTOM_SYNCED_LYRICS_DB.push({
-          videoId: rawVid,
-          keys: [lyricsNormKey(rawTitle)].filter(Boolean),
-          trackName: rawTitle || rawVid,
-          artistName: rawArtist || 'Artista',
-          duration: Math.round(totalDurSec),
-          syncedLyrics: lrcStr
-        });
-        return res.json({ ok: true, videoId: rawVid, syncedLyrics: lrcStr, words: allWords, provider: 'whisper_server' });
-      }
-      return res.status(404).json({ ok: false, error: 'no_speech_detected' });
-    } finally {
-      try { if (fs.existsSync(tmpMp3)) fs.unlinkSync(tmpMp3); } catch (_) {}
-      try { if (fs.existsSync(tmpPcm)) fs.unlinkSync(tmpPcm); } catch (_) {}
-    }
-  } catch (err) {
-    return res.status(500).json({ ok: false, error: String(err?.message || 'transcribe_error') });
   }
 });
 
@@ -8055,43 +8560,88 @@ const lyricsTranslationMemoryCache = new Map();
 
 app.post('/api/v1/lyrics/translate', async (req, res) => {
   try {
-    const lines = Array.isArray(req.body?.lines) ? req.body.lines.map(l => String(l || '').trim()) : [];
+    const rawLines = Array.isArray(req.body?.lines) ? req.body.lines.slice(0, 260) : [];
+    const lines = rawLines.map(l => String(l || '').replace(/\s+/g, ' ').trim());
     const targetLang = String(req.body?.targetLang || 'es').toLowerCase().slice(0, 2);
-    if (!lines.length) return res.json({ translations: [] });
+    if (!lines.length) return res.json({ translations: [], translatedLines: [] });
 
-    const cacheKey = `${targetLang}__${lines.join('|').slice(0, 480)}`;
+    const normCmp = (s) => String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+/g, '')
+      .trim();
+
+    const cacheKey = `v2|${targetLang}__${lines.length}__${lines.join('|').slice(0, 520)}`;
     const cached = lyricsTranslationMemoryCache.get(cacheKey);
     if (cached && (Date.now() - cached.ts) < 6 * 3600 * 1000) {
-      return res.json({ translations: cached.data });
+      return res.json({ translations: cached.data, translatedLines: cached.data });
     }
 
-    // Batch translate using Google GTX separator-preserving strategy
-    const joined = lines.map(l => l || ' ').join('\n');
-    const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(joined)}`;
-    const gRes = await fetch(gtxUrl, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(4500)
-    });
-    if (gRes.ok) {
+    // Traducir solo índices con contenido lírico real en bloques seguros (~24 líneas o <=1200 chars por petición)
+    const activeEntries = [];
+    for (let i = 0; i < lines.length; i++) {
+      const txt = lines[i];
+      if (txt && /[a-zA-ZÀ-ÿ\u0400-\u04ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/.test(txt)) {
+        activeEntries.push({ idx: i, text: txt });
+      }
+    }
+    const out = new Array(lines.length).fill('');
+    if (activeEntries.length === 0) {
+      return res.json({ translations: out, translatedLines: out });
+    }
+
+    const chunks = [];
+    let curChunk = [];
+    let curLen = 0;
+    for (const entry of activeEntries) {
+      if (curChunk.length >= 24 || (curChunk.length > 0 && curLen + entry.text.length > 1150)) {
+        chunks.push(curChunk);
+        curChunk = [];
+        curLen = 0;
+      }
+      curChunk.push(entry);
+      curLen += entry.text.length + 2;
+    }
+    if (curChunk.length > 0) chunks.push(curChunk);
+
+    const translateChunk = async (chunk) => {
+      const joined = chunk.map(c => c.text).join('\n');
+      const gtxUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(joined)}`;
+      const gRes = await fetch(gtxUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(4500)
+      });
+      if (!gRes.ok) return;
       const gJson = await gRes.json();
+      const detectedLang = String(gJson?.[2] || '').toLowerCase().slice(0, 2);
+      if (detectedLang && detectedLang === targetLang) {
+        return; // La canción ya está en el idioma destino
+      }
       const segments = Array.isArray(gJson?.[0]) ? gJson[0] : [];
       const fullTranslated = segments.map(seg => (Array.isArray(seg) && seg[0]) ? String(seg[0]) : '').join('');
-      const translatedLines = fullTranslated.split('\n').map(s => s.trim());
-      const out = lines.map((orig, idx) => {
-        const tr = translatedLines[idx] || '';
-        if (!orig || orig.toLowerCase() === tr.toLowerCase()) return '';
-        return tr;
-      });
-      if (lyricsTranslationMemoryCache.size > 300) {
-        const firstKey = lyricsTranslationMemoryCache.keys().next().value;
-        if (firstKey) lyricsTranslationMemoryCache.delete(firstKey);
+      const translatedParts = fullTranslated.split('\n').map(s => decodeXmlEntities(s).replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g, ' ').trim());
+      for (let k = 0; k < chunk.length; k++) {
+        const orig = chunk[k].text;
+        const tr = translatedParts[k] || '';
+        if (!tr) continue;
+        const nOrig = normCmp(orig);
+        const nTr = normCmp(tr);
+        if (!nTr || nTr === nOrig) continue;
+        out[chunk[k].idx] = tr;
       }
-      lyricsTranslationMemoryCache.set(cacheKey, { ts: Date.now(), data: out });
-      return res.json({ translations: out });
+    };
+
+    await Promise.allSettled(chunks.map(ch => translateChunk(ch).catch(() => {})));
+
+    if (lyricsTranslationMemoryCache.size > 300) {
+      const firstKey = lyricsTranslationMemoryCache.keys().next().value;
+      if (firstKey) lyricsTranslationMemoryCache.delete(firstKey);
     }
-    return res.json({ translations: lines.map(() => '') });
+    lyricsTranslationMemoryCache.set(cacheKey, { ts: Date.now(), data: out });
+    return res.json({ translations: out, translatedLines: out });
   } catch (_) {
-    return res.json({ translations: [] });
+    return res.json({ translations: [], translatedLines: [] });
   }
 });
 
