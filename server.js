@@ -5614,6 +5614,340 @@ app.get('/api/v1/lyrics', async (req, res) => {
   }
 });
 
+let _serverWhisperPipelinePromise = null;
+async function getServerWhisperPipeline() {
+  if (_serverWhisperPipelinePromise) return _serverWhisperPipelinePromise;
+  _serverWhisperPipelinePromise = (async () => {
+    try {
+      const mod = await import('@xenova/transformers');
+      const { pipeline, env } = mod;
+      const localModelsRoot = path.join(STATIC_DIR, 'assets', 'models');
+      if (env && fs.existsSync(path.join(localModelsRoot, 'Xenova', 'whisper-tiny', 'config.json'))) {
+        env.localModelPath = localModelsRoot;
+        env.allowLocalModels = true;
+        env.allowRemoteModels = true;
+      }
+      return await pipeline('automatic-speech-recognition', 'Xenova/whisper-tiny', {
+        quantized: true
+      });
+    } catch (e) {
+      console.warn('[ServerWhisper] Failed to initialize Whisper pipeline:', e?.message || e);
+      _serverWhisperPipelinePromise = null;
+      return null;
+    }
+  })();
+  return _serverWhisperPipelinePromise;
+}
+
+const serverWhisperTranscribedMap = new Map();
+
+const SERVER_WHISPER_HALLUCINATION_RE = /subt[ií]tul|amara\.org|suscr[ií]b|subscribe|gracias por ver|thank(?:s| you) for watching|copyright|all rights reserved|www\.|http|m[uú]sica|music|aplausos|applause|♪|♫|\[.*\]|\(.*\)/i;
+
+function hasServerDtwCollapse(out, winDurSec) {
+  const chs = Array.isArray(out?.chunks) ? out.chunks : [];
+  if (chs.length < 2) return false;
+  let cliffCount = 0;
+  let samePairs = 0;
+  let validCount = 0;
+  let minTs = Infinity;
+  let maxTs = -Infinity;
+  let prevTs0 = -999;
+  for (const c of chs) {
+    const t0 = Array.isArray(c?.timestamp) && Number.isFinite(c.timestamp[0]) ? Number(c.timestamp[0]) : NaN;
+    if (!Number.isFinite(t0)) continue;
+    validCount++;
+    if (winDurSec > 0 && t0 >= winDurSec - 0.18) cliffCount++;
+    if (Math.abs(t0 - prevTs0) < 0.015) samePairs++;
+    if (t0 < minTs) minTs = t0;
+    if (t0 > maxTs) maxTs = t0;
+    prevTs0 = t0;
+  }
+  if (validCount < 2) return false;
+  if (cliffCount >= 2 && cliffCount >= validCount * 0.35) return true;
+  if (validCount >= 4 && samePairs >= validCount * 0.55) return true;
+  if (validCount >= 5 && (maxTs - minTs) < 0.25) return true;
+  return false;
+}
+
+function sanitizeServerWhisperWords(chunks, offsetSec = 0, maxDurSec = 0) {
+  const words = [];
+  let lastEnd = Math.max(0, offsetSec);
+  let lastNorm = '';
+  let repeatRun = 0;
+  for (const ch of (Array.isArray(chunks) ? chunks : [])) {
+    const rawText = String(ch?.text || '').replace(/\s+/g, ' ').trim();
+    if (!rawText || SERVER_WHISPER_HALLUCINATION_RE.test(rawText)) continue;
+    const ts = Array.isArray(ch?.timestamp) ? ch.timestamp : [null, null];
+    if (maxDurSec > 0 && Number.isFinite(ts[0]) && ts[0] >= maxDurSec - 0.08) continue;
+    const relStart = Number.isFinite(ts[0]) ? Math.max(0, ts[0]) : Math.max(0, lastEnd - offsetSec);
+    const relEnd = Number.isFinite(ts[1]) && ts[1] > relStart ? ts[1] : (relStart + Math.max(0.18, Math.min(0.95, rawText.length * 0.065)));
+    let startSec = offsetSec + relStart;
+    let endSec = offsetSec + relEnd;
+    if (startSec < lastEnd - 0.03) startSec = lastEnd;
+    if (endSec <= startSec + 0.06) endSec = startSec + Math.max(0.14, Math.min(0.65, rawText.length * 0.055));
+    if (maxDurSec > 0 && startSec > offsetSec + maxDurSec + 0.2) continue;
+
+    const subTokens = rawText.split(/\s+/).map(t => t.replace(/^[\s.,;:!?¿¡"'`~()\[\]\-–—_♪♫]+|[\s.,;:!?¿¡"'`~()\[\]\-–—_♪♫]+$/g, '').trim()).filter(t => t && /[a-zA-Z0-9áéíóúüñÁÉÍÓÚÜÑçÇàèìòùÀÈÌÒÙâêîôûÂÊÎÔÛ]/.test(t));
+    if (subTokens.length === 0) continue;
+
+    const totalChars = subTokens.reduce((a, t) => a + Math.max(1, t.length), 0);
+    let cursor = startSec;
+    const span = Math.max(0.12, endSec - startSec);
+    for (let si = 0; si < subTokens.length; si++) {
+      const cleanWord = subTokens[si];
+      const norm = cleanWord.toLowerCase();
+      if (norm === lastNorm) {
+        repeatRun++;
+        if (repeatRun >= 4) continue;
+      } else {
+        repeatRun = 0;
+        lastNorm = norm;
+      }
+      const wDur = subTokens.length === 1 ? span : (span * (Math.max(1, cleanWord.length) / totalChars));
+      const wEnd = si === subTokens.length - 1 ? endSec : Math.max(cursor + 0.08, cursor + wDur);
+      words.push({
+        text: cleanWord,
+        startSec: Number(cursor.toFixed(3)),
+        endSec: Number(Math.max(cursor + 0.08, wEnd).toFixed(3))
+      });
+      cursor = wEnd;
+      lastEnd = wEnd;
+    }
+  }
+  return words;
+}
+
+function buildLrcFromServerWhisperWords(words) {
+  if (!Array.isArray(words) || words.length === 0) return '';
+  const lines = [];
+  let buf = [];
+  let lineStart = words[0].startSec;
+  let prevEnd = words[0].endSec;
+  const flush = () => {
+    if (!buf.length) return;
+    const txt = buf.map(w => w.text).join(' ').replace(/\s+/g, ' ').trim();
+    if (txt.length >= 2) {
+      const lineTag = `[${formatLrcTag(lineStart, false)}]`;
+      const enhanced = buf.map((w, idx) => `<${formatLrcTag(w.startSec, true)}>${w.text}${idx < buf.length - 1 ? ' ' : ''}`).join('') + `<${formatLrcTag(buf[buf.length - 1].endSec, true)}>`;
+      lines.push(`${lineTag} ${enhanced}`);
+    }
+    buf = [];
+  };
+  for (const w of words) {
+    const gap = w.startSec - prevEnd;
+    if (buf.length > 0 && (gap >= 0.72 || buf.length >= 9 || (w.startSec - lineStart) >= 5.0)) {
+      flush();
+      lineStart = w.startSec;
+    } else if (buf.length === 0) {
+      lineStart = w.startSec;
+    }
+    buf.push(w);
+    prevEnd = w.endSec;
+  }
+  flush();
+  return lines.join('\n');
+}
+
+app.all('/api/v1/lyrics/transcribe', async (req, res) => {
+  try {
+    const rawVid = String(req.query.videoId || req.body?.videoId || '').replace(/^magic_yt_|^yt_/, '').trim();
+    const rawTitle = String(req.query.title || req.body?.title || '').trim();
+    const rawArtist = String(req.query.artist || req.body?.artist || '').trim();
+    const rawLang = String(req.query.language || req.body?.language || 'auto').trim().toLowerCase();
+    const pcm16kBase64 = typeof req.body?.pcm16kBase64 === 'string' ? req.body.pcm16kBase64 : '';
+    const rawOffsetVal = req.body?.offsetSec ?? req.body?.startSec ?? req.query?.offsetSec ?? req.query?.startSec;
+    const offsetSec = Number.isFinite(Number(rawOffsetVal)) ? Math.max(0, Number(rawOffsetVal)) : 0;
+
+    // Mode A: Direct 16kHz Float32 PCM window uploaded by client (works for ANY audio source)
+    if (pcm16kBase64 && pcm16kBase64.length >= 2048) {
+      const transcriber = await getServerWhisperPipeline();
+      if (!transcriber) {
+        return res.status(503).json({ ok: false, error: 'whisper_unavailable' });
+      }
+      const rawBuf = Buffer.from(pcm16kBase64, 'base64');
+      const sampleCount = Math.min(16000 * 32, Math.floor(rawBuf.byteLength / 4));
+      if (sampleCount < 4000) {
+        return res.status(400).json({ ok: false, error: 'pcm_too_short' });
+      }
+      const alignedBuf = Buffer.allocUnsafe(sampleCount * 4);
+      rawBuf.copy(alignedBuf, 0, 0, sampleCount * 4);
+      const float32 = new Float32Array(alignedBuf.buffer, alignedBuf.byteOffset, sampleCount);
+      const winDurSec = sampleCount / 16000;
+      const makeOpts = (tsMode) => {
+        const o = {
+          task: 'transcribe',
+          return_timestamps: tsMode,
+          max_new_tokens: Math.min(148, Math.max(64, Math.round(winDurSec * 5.8))),
+          no_repeat_ngram_size: 5,
+          repetition_penalty: 1.12
+        };
+        if (rawLang && rawLang !== 'auto' && rawLang !== 'detect') o.language = rawLang;
+        if (winDurSec > 28.5) {
+          o.chunk_length_s = 25;
+          o.stride_length_s = 3;
+        }
+        return o;
+      };
+
+      let tsModeUsed = 'word';
+      let out = null;
+      try {
+        out = await transcriber(float32, makeOpts('word'));
+      } catch (_) {
+        tsModeUsed = 'segment';
+        out = await transcriber(float32, makeOpts(true));
+      }
+      if (tsModeUsed === 'word' && hasServerDtwCollapse(out, winDurSec)) {
+        try {
+          const segOut = await transcriber(float32, makeOpts(true));
+          if (segOut && Array.isArray(segOut.chunks) && segOut.chunks.length > 0) {
+            out = segOut;
+            tsModeUsed = 'segment';
+          }
+        } catch (_) {}
+      }
+
+      const rawChunks = (Array.isArray(out?.chunks) ? out.chunks : [])
+        .filter((c) => c && typeof c.text === 'string' && c.text.trim())
+        .map((c) => ({
+          text: c.text.trim(),
+          startSec: +(offsetSec + (Array.isArray(c.timestamp) && Number.isFinite(c.timestamp[0]) ? Math.max(0, c.timestamp[0]) : 0)).toFixed(3),
+          endSec: +(offsetSec + (Array.isArray(c.timestamp) && Number.isFinite(c.timestamp[1]) ? Math.min(winDurSec + 0.35, c.timestamp[1]) : winDurSec)).toFixed(3)
+        }));
+      const words = sanitizeServerWhisperWords(out?.chunks, offsetSec, winDurSec);
+      const syncedLyrics = buildLrcFromServerWhisperWords(words);
+      return res.json({
+        ok: true,
+        videoId: rawVid || null,
+        offsetSec,
+        tsMode: tsModeUsed,
+        dtwCollapsed: false,
+        text: words.map(w => w.text).join(' '),
+        words,
+        rawChunks,
+        syncedLyrics,
+        provider: 'whisper_server_pcm'
+      });
+    }
+
+    if (!/^[A-Za-z0-9_-]{11}$/.test(rawVid)) {
+      return res.status(400).json({ ok: false, error: 'invalid_video_id' });
+    }
+
+    const customHit = findCustomSyncedLyrics(rawTitle, rawArtist, `${rawTitle} ${rawArtist}`, rawVid);
+    if (customHit.length > 0 && customHit[0].syncedLyrics) {
+      return res.json({ ok: true, videoId: rawVid, syncedLyrics: customHit[0].syncedLyrics, provider: 'custom_curated' });
+    }
+    if (serverWhisperTranscribedMap.has(rawVid)) {
+      const cached = serverWhisperTranscribedMap.get(rawVid);
+      return res.json({
+        ok: true,
+        videoId: rawVid,
+        syncedLyrics: typeof cached === 'string' ? cached : cached.syncedLyrics,
+        words: typeof cached === 'string' ? [] : (cached.words || []),
+        provider: 'whisper_cached'
+      });
+    }
+
+    const transcriber = await getServerWhisperPipeline();
+    if (!transcriber) {
+      return res.status(503).json({ ok: false, error: 'whisper_unavailable' });
+    }
+
+    const stamp = `${rawVid}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const tmpMp3 = path.join(os.tmpdir(), `whisper_${stamp}.mp3`);
+    const tmpPcm = path.join(os.tmpdir(), `whisper_${stamp}.pcm`);
+    try {
+      let gotAudio = false;
+      try {
+        const extracted = await extractYouTubeFullAudioViaNotubeServer(rawVid);
+        if (extracted && extracted.buffer && extracted.buffer.length > 60000) {
+          fs.writeFileSync(tmpMp3, extracted.buffer);
+          gotAudio = true;
+        }
+      } catch (_) {}
+
+      if (!gotAudio) {
+        await execFileAsync('yt-dlp', [
+          '--no-playlist',
+          '-f', 'bestaudio/best',
+          '-x', '--audio-format', 'mp3',
+          '-o', tmpMp3,
+          `https://www.youtube.com/watch?v=${rawVid}`
+        ], { timeout: 22000 });
+      }
+
+      await execFileAsync('ffmpeg', [
+        '-y', '-i', tmpMp3,
+        '-af', 'pan=mono|c0=0.5*c0+0.5*c1,highpass=f=150,lowpass=f=4200',
+        '-ar', '16000', '-ac', '1', '-f', 'f32le', tmpPcm
+      ], { timeout: 15000 });
+
+      const buf = fs.readFileSync(tmpPcm);
+      const float32 = new Float32Array(buf.buffer, buf.byteOffset, Math.floor(buf.byteLength / 4));
+      const totalDurSec = float32.length / 16000;
+      const allWords = [];
+      const winSec = 22;
+      const winSamples = winSec * 16000;
+      const maxSlices = Math.min(16, Math.ceil(float32.length / winSamples));
+      for (let s = 0; s < maxSlices; s++) {
+        const startIdx = s * winSamples;
+        const endIdx = Math.min(float32.length, startIdx + winSamples);
+        if (endIdx - startIdx < 4000) break;
+        const slice = float32.subarray(startIdx, endIdx);
+        let energy = 0;
+        for (let i = 0; i < slice.length; i += 8) energy += slice[i] * slice[i];
+        const rms = Math.sqrt(energy / Math.max(1, slice.length / 8));
+        if (rms < 0.004) continue;
+        const winDur = (endIdx - startIdx) / 16000;
+        const baseOpts = {
+          task: 'transcribe',
+          return_timestamps: 'word',
+          max_new_tokens: 144,
+          no_repeat_ngram_size: 5,
+          repetition_penalty: 1.12
+        };
+        if (rawLang && rawLang !== 'auto' && rawLang !== 'detect') {
+          baseOpts.language = rawLang;
+        }
+        let out = await transcriber(slice, baseOpts);
+        if (hasServerDtwCollapse(out, winDur)) {
+          try {
+            const segOut = await transcriber(slice, { ...baseOpts, return_timestamps: true });
+            if (segOut && Array.isArray(segOut.chunks) && segOut.chunks.length > 0) out = segOut;
+          } catch (_) {}
+        }
+        const wChunk = sanitizeServerWhisperWords(out?.chunks, startIdx / 16000, winDur);
+        for (const w of wChunk) allWords.push(w);
+      }
+
+      const lrcStr = buildLrcFromServerWhisperWords(allWords);
+      if (allWords.length >= 3 && lrcStr) {
+        serverWhisperTranscribedMap.set(rawVid, { syncedLyrics: lrcStr, words: allWords });
+        if (serverWhisperTranscribedMap.size > 80) {
+          const oldest = serverWhisperTranscribedMap.keys().next().value;
+          if (oldest) serverWhisperTranscribedMap.delete(oldest);
+        }
+        CUSTOM_SYNCED_LYRICS_DB.push({
+          videoId: rawVid,
+          keys: [lyricsNormKey(rawTitle)].filter(Boolean),
+          trackName: rawTitle || rawVid,
+          artistName: rawArtist || 'Artista',
+          duration: Math.round(totalDurSec),
+          syncedLyrics: lrcStr
+        });
+        return res.json({ ok: true, videoId: rawVid, syncedLyrics: lrcStr, words: allWords, provider: 'whisper_server' });
+      }
+      return res.status(404).json({ ok: false, error: 'no_speech_detected' });
+    } finally {
+      try { if (fs.existsSync(tmpMp3)) fs.unlinkSync(tmpMp3); } catch (_) {}
+      try { if (fs.existsSync(tmpPcm)) fs.unlinkSync(tmpPcm); } catch (_) {}
+    }
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: String(err?.message || 'transcribe_error') });
+  }
+});
+
 // ==========================================
 // 4B. Multi-Engine Audio Extractor (/api/v1/audio/extract)
 // ==========================================

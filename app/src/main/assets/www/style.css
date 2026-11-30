@@ -6947,6 +6947,23 @@ body {
   box-shadow: none;
 }
 
+.np-karaoke-mode-badge.working {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.36);
+  color: #bae6fd;
+}
+
+.np-karaoke-mode-badge.working::before {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+  animation: karaokeVoicePulse 1.15s ease-in-out infinite;
+}
+
+@keyframes karaokeVoicePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.76); }
+}
+
 .np-karaoke-mode-badge.hidden {
   display: none !important;
 }

@@ -1,7 +1,7 @@
-const CACHE_NAME = 'beatstar-v106';
+const CACHE_NAME = 'beatstar-v107';
 
 // Cache-first for immutable/versioned static assets so Render egress drops to ~0 bytes on repeat loads.
-const STATIC_EXT_RE = /\.(?:js|mjs|css|png|jpg|jpeg|webp|svg|ico|woff2?|ttf|mp3|ogg|wav|wasm)(?:$|\?)/i;
+const STATIC_EXT_RE = /\.(?:js|mjs|css|png|jpg|jpeg|webp|svg|ico|woff2?|ttf|mp3|ogg|wav|wasm|onnx)(?:$|\?)/i;
 
 self.addEventListener('install', () => {
   self.skipWaiting();
