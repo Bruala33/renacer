@@ -4895,7 +4895,21 @@ body.gameplay-active [class*="backdrop-blur"] {
 }
 
 body.gameplay-active #fixedTopHud {
+  contain: layout style paint;
+}
+
+body.gameplay-active .hud-score-box,
+body.gameplay-active .hud-progress-track,
+body.gameplay-active .live-calib-pill,
+body.gameplay-active .hud-combo-box {
   contain: layout style;
+}
+
+body.gameplay-active #spotifyMiniPlayer,
+body.gameplay-active #searchScreen {
+  content-visibility: hidden;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 /* ==========================================================================

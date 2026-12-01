@@ -814,8 +814,10 @@
         return;
       }
 
-      this._syncSleepTimerUI();
-      this.syncNowPlayingBadges();
+      if (!(window.engine && window.engine.isRunning)) {
+        this._syncSleepTimerUI();
+        this.syncNowPlayingBadges();
+      }
     },
 
     _syncSleepTimerUI() {

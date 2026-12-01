@@ -19403,6 +19403,10 @@
     },
 
     openEarArcade(seedTrack = null) {
+      window.isEarArcadeActive = true;
+      if (typeof window.pauseMenuAmbientMusic === 'function') {
+        window.pauseMenuAmbientMusic();
+      }
       if (window.EarArcade && typeof window.EarArcade.open === 'function') {
         window.EarArcade.open(seedTrack);
       }

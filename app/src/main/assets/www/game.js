@@ -15,15 +15,20 @@ const LEAD_IN_TIME = 1200; // 1.2 segundos de preparación visual (400ms por dí
 // ==========================================
 // ZERO-GC COLOR & GEOMETRY UTILITIES
 // ==========================================
-const _rgbaCache = new Map();
+const _rgbaTableCache = new Map();
 const _PROLONG_RE = /^[\s~♪♫▲\-]+$/;
 const _HYPHEN_RE = /([a-zA-ZáéíóúüñÁÉÍÓÚÜÑ])-([a-zA-ZáéíóúüñÁÉÍÓÚÜÑ])/g;
 function hexToRgba(hex, alpha) {
-  const aClamped = Math.max(0, Math.min(1, alpha));
-  const aInt = (aClamped * 100) | 0; // 100 niveles de precisión idénticos al ojo
-  const key = `${hex}_${aInt}`;
-  let cached = _rgbaCache.get(key);
-  if (cached) return cached;
+  const aInt = alpha <= 0 ? 0 : (alpha >= 1 ? 100 : ((alpha * 100) | 0));
+  let bucket = _rgbaTableCache.get(hex);
+  if (bucket) {
+    const hit = bucket[aInt];
+    if (hit !== undefined) return hit;
+  } else {
+    if (_rgbaTableCache.size > 240) _rgbaTableCache.clear();
+    bucket = new Array(101);
+    _rgbaTableCache.set(hex, bucket);
+  }
 
   let r = 255, g = 255, b = 255;
   if (typeof hex === 'string' && hex.charCodeAt(0) === 35) {
@@ -38,20 +43,68 @@ function hexToRgba(hex, alpha) {
       b = parseInt(hex[3] + hex[3], 16) || 255;
     }
   }
-  cached = `rgba(${r}, ${g}, ${b}, ${(aInt * 0.01).toFixed(2)})`;
-  if (_rgbaCache.size < 800) _rgbaCache.set(key, cached);
-  return cached;
+  const str = 'rgba(' + r + ',' + g + ',' + b + ',' + (aInt === 100 ? '1' : (aInt === 0 ? '0' : (aInt * 0.01).toFixed(2))) + ')';
+  bucket[aInt] = str;
+  return str;
 }
 
-// Sacada fuera del bucle de notas para evitar instanciar funciones en memoria en cada frame
+// Curvas cuadraticas en lugar de arcTo: 3x mas rapido en Skia/Chrome Web sin teselacion trigonometrica de arcos
 function tracePerspectiveQuad(ctx, x0T, x1T, x0B, x1B, topY, botY, rad) {
-  const cr = Math.min(rad, (botY - topY) * 0.35, (x1T - x0T) * 0.30);
+  const h = botY - topY;
+  const wT = x1T - x0T;
+  const cr = Math.min(rad, h * 0.35, wT * 0.30);
   ctx.beginPath();
-  ctx.moveTo((x0T + x1T) * 0.5, topY);
-  ctx.arcTo(x1T, topY, x1B, botY, cr);
-  ctx.arcTo(x1B, botY, x0B, botY, cr);
-  ctx.arcTo(x0B, botY, x0T, topY, cr);
-  ctx.arcTo(x0T, topY, x1T, topY, cr);
+  if (cr < 1.5 || h <= 2) {
+    ctx.moveTo(x0T, topY);
+    ctx.lineTo(x1T, topY);
+    ctx.lineTo(x1B, botY);
+    ctx.lineTo(x0B, botY);
+    ctx.closePath();
+    return;
+  }
+  const t = cr / h;
+  const xRT = x1T + (x1B - x1T) * t;
+  const xRB = x1B - (x1B - x1T) * t;
+  const xLB = x0B - (x0B - x0T) * t;
+  const xLT = x0T + (x0B - x0T) * t;
+  const yT = topY + cr;
+  const yB = botY - cr;
+  ctx.moveTo(x0T + cr, topY);
+  ctx.lineTo(x1T - cr, topY);
+  ctx.quadraticCurveTo(x1T, topY, xRT, yT);
+  ctx.lineTo(xRB, yB);
+  ctx.quadraticCurveTo(x1B, botY, x1B - cr, botY);
+  ctx.lineTo(x0B + cr, botY);
+  ctx.quadraticCurveTo(x0B, botY, xLB, yB);
+  ctx.lineTo(xLT, yT);
+  ctx.quadraticCurveTo(x0T, topY, x0T + cr, topY);
+  ctx.closePath();
+}
+
+// Trapecio biselado de 8 vertices con lineTo puro (para sombras y biseles inferiores de notas: 0 curvas Bezier)
+function traceFastQuad(ctx, x0T, x1T, x0B, x1B, topY, botY, rad) {
+  const h = botY - topY;
+  const cr = Math.min(rad * 0.72, h * 0.32, (x1T - x0T) * 0.25);
+  ctx.beginPath();
+  if (cr < 1.5 || h <= 2) {
+    ctx.moveTo(x0T, topY);
+    ctx.lineTo(x1T, topY);
+    ctx.lineTo(x1B, botY);
+    ctx.lineTo(x0B, botY);
+    ctx.closePath();
+    return;
+  }
+  const t = cr / h;
+  const yT = topY + cr;
+  const yB = botY - cr;
+  ctx.moveTo(x0T + cr, topY);
+  ctx.lineTo(x1T - cr, topY);
+  ctx.lineTo(x1T + (x1B - x1T) * t, yT);
+  ctx.lineTo(x1B - (x1B - x1T) * t, yB);
+  ctx.lineTo(x1B - cr, botY);
+  ctx.lineTo(x0B + cr, botY);
+  ctx.lineTo(x0B - (x0B - x0T) * t, yB);
+  ctx.lineTo(x0T + (x0B - x0T) * t, yT);
   ctx.closePath();
 }
 
@@ -2484,11 +2537,19 @@ class BeatstarEngine {
     this._perspMinScale = (this.numLanes === 4) ? 0.64 : 0.50;
     this._perspCurveExp = (this.numLanes === 4) ? 1.48 : 1.70;
 
-    // Presupuesto inteligente de pixeles para 120 FPS reales en Web 4K/Retina y Android
+    // Presupuesto inteligente de pixeles para 120 FPS reales en Web y Android App
     const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    const dprCap = 1.5;
+    const isNativeApp = Boolean(
+      typeof window !== 'undefined' &&
+      (window.AndroidNative || (window.location && window.location.hostname === 'appassets.androidplatform.net'))
+    );
+    this._isNativeApp = isNativeApp;
+    this._isMobileDevice = isMobile;
+    this._webLightFx = Boolean(isMobile && !isNativeApp);
+
+    const dprCap = isNativeApp ? 1.4 : (isMobile ? 1.25 : 1.5);
     const rawDpr = Math.min(window.devicePixelRatio || 1, dprCap);
-    const maxBackingPixels = isMobile ? 1650000 : 2100000;
+    const maxBackingPixels = isNativeApp ? 1450000 : (isMobile ? 980000 : 1650000);
     const rawBackingPixels = Math.max(1, this.width * this.height) * rawDpr * rawDpr;
     const budgetScale = rawBackingPixels > maxBackingPixels ? Math.sqrt(maxBackingPixels / rawBackingPixels) : 1.0;
     this.dpr = Math.max(1.0, Math.min(rawDpr, Math.round(rawDpr * budgetScale * 100) / 100));
@@ -2553,11 +2614,15 @@ class BeatstarEngine {
       this._bgGrads[m] = g;
     }
 
-    // Invalidar sprites precompilados (cambia el tamaño del canvas)
+    // Invalidar sprites precompilados y caches de layout estatico (cambia el tamaño del canvas)
     this._hitSprites = null;
     this._hitSpriteSocket = null;
     this._hitSpriteKeyIdle = null;
     this._hitSpriteKeyPressed = null;
+    this._staticTrackSprite = null;
+    this._staticHitDeckSprite = null;
+    this._eqLayoutCache = null;
+    this._ribLayoutCache = null;
     this._laneFloodGradCache = {};
 
     // Caché de font strings (Zero-GC: elimina template literal + Skia re-parse por nota)
@@ -6364,40 +6429,33 @@ class BeatstarEngine {
         let anyFingerInside = false;
         let hasAnyActivePointer = false;
 
-        const checkPtrInside = (pObj) => {
-          if (!pObj || !Number.isFinite(pObj.curX)) return false;
-          hasAnyActivePointer = true;
-          if (isNoteCruceHold && this._cruceInTransition) {
-            return true;
-          }
-          if (isNoteCruceHold && typeof this.projectScreenToCruceLine === 'function') {
-            const proj = this.projectScreenToCruceLine(pObj.curX, pObj.curY ?? curHitY, currentTime, this._cruceHoldProjScratch || (this._cruceHoldProjScratch = {}));
-            const holdLocalX = this.getCruceHoldLocalX ? this.getCruceHoldLocalX(note, uNow, 1.0) : 0;
-            const cSpanW = (this._cruceLineState && this._cruceLineState.spanW) ? this._cruceLineState.spanW : (this.width * 0.88);
-            const thumbNormLocalX = ((pObj.curX / Math.max(1, this.width)) - 0.5) * cSpanW;
-            const lateralDist = Math.min(Math.abs(proj.localX - holdLocalX), Math.abs(thumbNormLocalX - holdLocalX));
-            return lateralDist <= allowedHalfW;
-          }
-          return Math.abs(pObj.curX - hitX) <= allowedHalfW;
-        };
-
         const primaryPtr = (active.touchId === 'mouse')
           ? (this.isMouseDown ? this.mouseTouch : null)
           : (this.activeTouches ? this.activeTouches.get(active.touchId) : null);
-        if (checkPtrInside(primaryPtr)) {
-          anyFingerInside = true;
-        } else if (this.activeTouches && this.activeTouches.size > 0) {
+        if (primaryPtr && Number.isFinite(primaryPtr.curX)) {
+          hasAnyActivePointer = true;
+          if (this._checkPointerInsideDynamicHold(primaryPtr, isNoteCruceHold, note, uNow, curHitY, hitX, allowedHalfW)) {
+            anyFingerInside = true;
+          }
+        }
+        if (!anyFingerInside && this.activeTouches && this.activeTouches.size > 0) {
           for (const [tId, tObj] of this.activeTouches.entries()) {
-            if (checkPtrInside(tObj)) {
-              anyFingerInside = true;
-              active.touchId = tId;
-              break;
+            if (tObj && Number.isFinite(tObj.curX)) {
+              hasAnyActivePointer = true;
+              if (this._checkPointerInsideDynamicHold(tObj, isNoteCruceHold, note, uNow, curHitY, hitX, allowedHalfW)) {
+                anyFingerInside = true;
+                active.touchId = tId;
+                break;
+              }
             }
           }
         }
-        if (!anyFingerInside && this.isMouseDown && this.mouseTouch && checkPtrInside(this.mouseTouch)) {
-          anyFingerInside = true;
-          active.touchId = 'mouse';
+        if (!anyFingerInside && this.isMouseDown && this.mouseTouch && Number.isFinite(this.mouseTouch.curX)) {
+          hasAnyActivePointer = true;
+          if (this._checkPointerInsideDynamicHold(this.mouseTouch, isNoteCruceHold, note, uNow, curHitY, hitX, allowedHalfW)) {
+            anyFingerInside = true;
+            active.touchId = 'mouse';
+          }
         }
         if (isNoteCruceHold && this._cruceInTransition && (hasAnyActivePointer || active.touchId === 'cruce_auto')) {
           anyFingerInside = true;
@@ -6925,6 +6983,253 @@ class BeatstarEngine {
     return THEMES[fx] || THEMES.solar_inferno;
   }
 
+  _checkPointerInsideDynamicHold(pObj, isNoteCruceHold, note, uNow, curHitY, hitX, allowedHalfW) {
+    if (isNoteCruceHold && this._cruceInTransition) {
+      return true;
+    }
+    if (isNoteCruceHold && typeof this.projectScreenToCruceLine === 'function') {
+      const proj = this.projectScreenToCruceLine(pObj.curX, pObj.curY ?? curHitY, this._lastUpdateTimeMs || 0, this._cruceHoldProjScratch || (this._cruceHoldProjScratch = {}));
+      const holdLocalX = this.getCruceHoldLocalX ? this.getCruceHoldLocalX(note, uNow, 1.0) : 0;
+      const cSpanW = (this._cruceLineState && this._cruceLineState.spanW) ? this._cruceLineState.spanW : (this.width * 0.88);
+      const thumbNormLocalX = ((pObj.curX / Math.max(1, this.width)) - 0.5) * cSpanW;
+      const lateralDist = Math.min(Math.abs(proj.localX - holdLocalX), Math.abs(thumbNormLocalX - holdLocalX));
+      return lateralDist <= allowedHalfW;
+    }
+    return Math.abs(pObj.curX - hitX) <= allowedHalfW;
+  }
+
+  _renderSideEqualizerZone(ctx, isLeft, w, h, numBars, waveT, timeSec, beatPulse, mult, theme, fx, blockPalette, palLen, skipExtra) {
+    const blockW = 11.5;
+    const blockH = 7.6;
+    const blockGap = 1.6;
+    const stepX = blockW + blockGap;
+    const halfBlockH = blockH * 0.5;
+    const ribH = blockH * 1.7;
+    const ribHalfH = blockH * 0.85;
+    const cachedRibGrad = isLeft ? this._eqGradCache.lRib : this._eqGradCache.rRib;
+    const surges = isLeft ? this.borderEqLeftSurges : this.borderEqRightSurges;
+    const layout = this._eqLayoutCache;
+    const yArr = layout.y;
+    const maxBlocksArr = isLeft ? layout.maxBlocksL : layout.maxBlocksR;
+    const slopeArr = layout.slope;
+    const outerEdgeX = isLeft ? 4 : (w - 4);
+    const dirSign = isLeft ? 1 : -1;
+    const phaseShift = isLeft ? 0 : 1.85;
+    let prevPeakX = null;
+    let prevPeakY = null;
+
+    for (let i = 0; i < numBars; i++) {
+      const y = yArr[i];
+      const totalPossibleBlocks = maxBlocksArr[i];
+      const organicRand = 0.62
+        + 0.26 * Math.sin(i * 3.1 + waveT + phaseShift)
+        + 0.18 * Math.cos(i * 5.7 - waveT * 0.8 + phaseShift)
+        + 0.14 * Math.sin((i + mult) * 2.1 + waveT * 1.4);
+      const clampedRand = slopeArr[i] * organicRand;
+      const rowMaxBlocks = Math.max(2, Math.round(totalPossibleBlocks * (clampedRand < 0.32 ? 0.32 : (clampedRand > 1.0 ? 1.0 : clampedRand))));
+
+      const surge = surges[i] || 0;
+      const beatDrive = 0.25 + beatPulse * 0.35;
+      const effectiveDrive = Math.min(1.0, Math.max(beatDrive * 0.65, surge));
+      const activeBlocks = Math.max(1, Math.min(rowMaxBlocks, Math.round(1 + effectiveDrive * (rowMaxBlocks - 1))));
+      const rowSpanPx = activeBlocks * stepX;
+
+      // 1. Cinta difuminada de fondo por cada fila (omitida en perfTier >= 2 para ahorrar fill-rate)
+      if ((this._perfTier || 0) < 2) {
+        const ribW = rowSpanPx + 14;
+        ctx.globalAlpha = 0.55 + effectiveDrive * 0.45;
+        ctx.fillStyle = cachedRibGrad;
+        ctx.fillRect(isLeft ? outerEdgeX : (outerEdgeX - ribW), y - ribHalfH, ribW, ribH);
+      }
+
+      // 2. Cuadraditos tematicos minimizando cambios de estado fillStyle/globalAlpha
+      const alphaBase = 0.26 + effectiveDrive * 0.62;
+      const invRowMax = 1 / Math.max(1, rowMaxBlocks - 1);
+      let lastColIdx = -1;
+      let lastAlpha = -1;
+      for (let b = 0; b < activeBlocks; b++) {
+        const bx = isLeft ? (outerEdgeX + b * stepX) : (outerEdgeX - (b + 1) * stepX);
+        const colIdx = Math.min(palLen - 1, (b * invRowMax * palLen) | 0);
+        if (colIdx !== lastColIdx) {
+          ctx.fillStyle = blockPalette[colIdx];
+          lastColIdx = colIdx;
+        }
+        const bAlpha = (b === 0 && surge <= 0.02) ? 0.28 : alphaBase;
+        if (bAlpha !== lastAlpha) {
+          ctx.globalAlpha = bAlpha;
+          lastAlpha = bAlpha;
+        }
+        ctx.fillRect(bx, y - halfBlockH, blockW, blockH);
+      }
+
+      // 3. Punta incandescente en el extremo de cada fila
+      const peakX = isLeft
+        ? (outerEdgeX + (activeBlocks - 1) * stepX + blockW * 0.5)
+        : (outerEdgeX - (activeBlocks - 1) * stepX - blockW * 0.5);
+      ctx.globalAlpha = Math.min(0.95, 0.45 + effectiveDrive * 0.55);
+      ctx.fillStyle = theme.cCore;
+      ctx.fillRect(peakX - blockW * 0.5, y - halfBlockH, blockW, blockH);
+
+      // 4. Fenomeno complementario superior (solo en perfTier 0 y no mobile Web)
+      if (skipExtra) continue;
+
+      if (fx === 'solar_inferno' || fx === 'dragon_fire') {
+        const flameLen = (11 + effectiveDrive * 24) * (1 + 0.25 * Math.sin(timeSec * 12 + i * 1.7));
+        const flameLift = -6 - 5 * Math.cos(timeSec * 9.5 + i);
+        ctx.fillStyle = theme.cMid;
+        ctx.globalAlpha = 0.72;
+        ctx.beginPath();
+        ctx.moveTo(peakX, y - blockH * 0.68);
+        ctx.quadraticCurveTo(peakX + dirSign * flameLen * 0.65, y - blockH * 0.92 + flameLift * 0.5, peakX + dirSign * flameLen, y + flameLift);
+        ctx.quadraticCurveTo(peakX + dirSign * flameLen * 0.55, y + blockH * 0.78, peakX, y + blockH * 0.68);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = theme.cInner;
+        ctx.globalAlpha = 0.88;
+        ctx.beginPath();
+        ctx.moveTo(peakX, y - blockH * 0.36);
+        ctx.lineTo(peakX + dirSign * flameLen * 0.60, y + flameLift * 0.55);
+        ctx.lineTo(peakX, y + blockH * 0.36);
+        ctx.closePath();
+        ctx.fill();
+      } else if (fx === 'cryo_blizzard') {
+        const spikeLen = 10 + effectiveDrive * 20;
+        ctx.fillStyle = theme.cMid;
+        ctx.globalAlpha = 0.82;
+        ctx.beginPath();
+        ctx.moveTo(peakX, y - blockH * 0.62);
+        ctx.lineTo(peakX + dirSign * spikeLen, y);
+        ctx.lineTo(peakX, y + blockH * 0.62);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = 0.78;
+        ctx.beginPath();
+        ctx.moveTo(peakX, y - blockH * 0.28);
+        ctx.lineTo(peakX + dirSign * spikeLen * 0.75, y);
+        ctx.lineTo(peakX, y);
+        ctx.closePath();
+        ctx.fill();
+      } else if (fx === 'zeus_lightning' && prevPeakX !== null) {
+        const midArcX = (prevPeakX + peakX) * 0.5 + Math.sin(timeSec * 30 + i * 3.1) * 8;
+        const midArcY = (prevPeakY + y) * 0.5;
+        ctx.strokeStyle = theme.cMid;
+        ctx.lineWidth = 3.0;
+        ctx.globalAlpha = 0.82;
+        ctx.beginPath();
+        ctx.moveTo(prevPeakX, prevPeakY);
+        ctx.lineTo(midArcX, midArcY);
+        ctx.lineTo(peakX, y);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      } else if (fx === 'grand_fireworks' || fx === 'supernova_burst') {
+        if ((i & 1) === 0) {
+          const starR = 5.5 + effectiveDrive * 10;
+          const sx = peakX + dirSign * 4;
+          ctx.strokeStyle = (i & 3) === 0 ? theme.cInner : theme.cMid;
+          ctx.lineWidth = 1.8;
+          ctx.globalAlpha = 0.88;
+          ctx.beginPath();
+          ctx.moveTo(sx - starR, y);
+          ctx.lineTo(sx + starR, y);
+          ctx.moveTo(sx, y - starR);
+          ctx.lineTo(sx, y + starR);
+          ctx.moveTo(sx - starR * 0.55, y - starR * 0.55);
+          ctx.lineTo(sx + starR * 0.55, y + starR * 0.55);
+          ctx.moveTo(sx + starR * 0.55, y - starR * 0.55);
+          ctx.lineTo(sx - starR * 0.55, y + starR * 0.55);
+          ctx.stroke();
+        }
+      } else if (fx === 'black_hole') {
+        if ((i & 1) === 0) {
+          const bhR = 4.2 + effectiveDrive * 5.2;
+          const bx = peakX + dirSign * 7;
+          ctx.fillStyle = '#030106';
+          ctx.strokeStyle = (i & 3) === 0 ? '#f97316' : '#ec4899';
+          ctx.lineWidth = 1.6;
+          ctx.globalAlpha = 0.90;
+          ctx.beginPath();
+          ctx.arc(bx, y, bhR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else if (fx === 'asteroid_impact') {
+        if ((i & 1) === 0) {
+          const mLen = 8 + effectiveDrive * 14;
+          ctx.strokeStyle = '#fb923c';
+          ctx.lineWidth = 2.2;
+          ctx.globalAlpha = 0.82;
+          ctx.beginPath();
+          ctx.moveTo(peakX, y);
+          ctx.lineTo(peakX + dirSign * mLen, y - 5);
+          ctx.stroke();
+          ctx.fillStyle = '#fde047';
+          ctx.fillRect(peakX + dirSign * mLen - 2, y - 7, 4, 4);
+        }
+      } else if (fx === 'aurora_borealis' || fx === 'deep_cosmos' || fx === 'cyber_neon') {
+        if (prevPeakX !== null) {
+          ctx.strokeStyle = (i & 1) === 0 ? theme.cInner : theme.cMid;
+          ctx.lineWidth = 2.6;
+          ctx.globalAlpha = 0.72;
+          ctx.beginPath();
+          ctx.moveTo(prevPeakX, prevPeakY);
+          ctx.quadraticCurveTo((prevPeakX + peakX) * 0.5 + dirSign * 7 * Math.sin(timeSec * 5.2 + i), (prevPeakY + y) * 0.5, peakX, y);
+          ctx.stroke();
+        }
+      } else if (fx === 'quantum_prism' && (i & 1) === 0) {
+        const cSz = 5.5 + effectiveDrive * 5.5;
+        ctx.save();
+        ctx.translate(peakX + dirSign * 7, y);
+        ctx.rotate(timeSec * 2.8 + i);
+        ctx.strokeStyle = theme.cInner;
+        ctx.lineWidth = 1.5;
+        ctx.globalAlpha = 0.86;
+        ctx.strokeRect(-cSz * 0.5, -cSz * 0.5, cSz, cSz);
+        ctx.rotate(Math.PI / 4);
+        ctx.strokeStyle = theme.cMid;
+        ctx.strokeRect(-cSz * 0.34, -cSz * 0.34, cSz * 0.68, cSz * 0.68);
+        ctx.restore();
+      } else if (fx === 'astral_transcendence') {
+        if (prevPeakX !== null) {
+          ctx.strokeStyle = (i & 1) === 0 ? '#00f2fe' : '#fde047';
+          ctx.lineWidth = 2.0;
+          ctx.globalAlpha = 0.80;
+          ctx.beginPath();
+          ctx.moveTo(prevPeakX, prevPeakY);
+          ctx.lineTo(peakX + dirSign * 5, y);
+          ctx.stroke();
+        }
+        if ((i & 1) === 0) {
+          const astR = 5.5 + effectiveDrive * 6.5;
+          const ax = peakX + dirSign * 6;
+          ctx.save();
+          ctx.translate(ax, y);
+          ctx.rotate(timeSec * 3.2 + i);
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.5;
+          ctx.globalAlpha = 0.92;
+          ctx.beginPath();
+          ctx.moveTo(0, -astR);
+          ctx.lineTo(astR, 0);
+          ctx.lineTo(0, astR);
+          ctx.lineTo(-astR, 0);
+          ctx.closePath();
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(-1.5, -1.5, 3, 3);
+          ctx.restore();
+        }
+      }
+
+      prevPeakX = peakX;
+      prevPeakY = y;
+    }
+  }
+
   renderEqualizerBorders(ctx, w, h, currentTime, bpmSpeed, beatPulse, mult) {
     if (!this.borderEqLeftSurges) this.borderEqLeftSurges = new Float32Array(16);
     if (!this.borderEqRightSurges) this.borderEqRightSurges = new Float32Array(16);
@@ -6951,6 +7256,7 @@ class BeatstarEngine {
     const fx = theme.id;
     const blockPalette = theme.blocks;
     const palLen = blockPalette.length;
+    const nLanes = this.numLanes || 3;
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
@@ -6958,11 +7264,10 @@ class BeatstarEngine {
     const timeSec = (this._frameNow || performance.now()) * 0.001;
     const waveT = timeSec * 1.65;
 
-    // 0. DIFUMINADO ATMOSFÉRICO SUPERIOR EN LOS BORDES (Pre-cacheado por dimensión y efecto: 0 allocs/frame)
-    const topZoneY = h * 0.20;
-    const leftBloomR = Math.max(85, w * 0.34);
-    const cacheKey = `${w}_${h}_${fx}`;
-    if (!this._eqGradCache || this._eqGradCache.key !== cacheKey) {
+    // 0. Cache de gradientes y geometria por campos numericos (0 string allocs/frame)
+    if (!this._eqGradCache || this._eqCacheW !== w || this._eqCacheH !== h || this._eqCacheFx !== fx) {
+      const topZoneY = h * 0.20;
+      const leftBloomR = Math.max(85, w * 0.34);
       const lBloom = ctx.createRadialGradient(w * 0.08, topZoneY, 4, w * 0.08, topZoneY, leftBloomR);
       lBloom.addColorStop(0.0, hexToRgba(theme.cMid, 0.36));
       lBloom.addColorStop(0.55, hexToRgba(theme.cOuter, 0.16));
@@ -6983,264 +7288,45 @@ class BeatstarEngine {
       rRib.addColorStop(0.7, hexToRgba(theme.cInner, 0.24));
       rRib.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
 
-      this._eqGradCache = { key: cacheKey, lBloom, rBloom, lRib, rRib };
+      this._eqCacheW = w;
+      this._eqCacheH = h;
+      this._eqCacheFx = fx;
+      this._eqGradCache = { lBloom, rBloom, lRib, rRib };
     }
 
-    ctx.globalAlpha = Math.min(1.0, 0.65 + avgSurgeL * 0.55 + beatPulse * 0.25);
-    ctx.fillStyle = this._eqGradCache.lBloom;
-    ctx.fillRect(0, 0, w * 0.45, h * 0.45);
-
-    ctx.globalAlpha = Math.min(1.0, 0.65 + avgSurgeR * 0.55 + beatPulse * 0.25);
-    ctx.fillStyle = this._eqGradCache.rBloom;
-    ctx.fillRect(w * 0.55, 0, w * 0.45, h * 0.45);
-    ctx.globalAlpha = 1.0;
-
-    const blockW = 11.5;
-    const blockH = 7.6;
-    const blockGap = 1.6;
-
-    const renderSideEqualizerZone = (isLeft) => {
-      let prevPeakX = null;
-      let prevPeakY = null;
-      const cachedRibGrad = isLeft ? this._eqGradCache.lRib : this._eqGradCache.rRib;
-
+    if (!this._eqLayoutCache || this._eqLayoutCache.w !== w || this._eqLayoutCache.h !== h || this._eqLayoutCache.nLanes !== nLanes) {
+      const yArr = new Float32Array(numBars);
+      const maxBlocksL = new Uint8Array(numBars);
+      const maxBlocksR = new Uint8Array(numBars);
+      const slopeArr = new Float32Array(numBars);
+      const stepX = 11.5 + 1.6;
       for (let i = 0; i < numBars; i++) {
         const frac = i / (numBars - 1);
         const y = h * (0.04 + frac * 0.33);
-        const trackEdgeX = isLeft
-          ? (this.getLaneBoundaryX(0, y) - 7)
-          : (this.getLaneBoundaryX(3, y) + 7);
-        const outerEdgeX = isLeft ? 4 : (w - 4);
-        const availW = Math.max(14, isLeft ? (trackEdgeX - outerEdgeX) : (outerEdgeX - trackEdgeX));
-        const totalPossibleBlocks = Math.max(2, Math.floor((availW + blockGap) / (blockW + blockGap)));
-
-        const phaseShift = isLeft ? 0 : 1.85;
-        const organicRand = 0.62
-          + 0.26 * Math.sin(i * 3.1 + waveT + phaseShift)
-          + 0.18 * Math.cos(i * 5.7 - waveT * 0.8 + phaseShift)
-          + 0.14 * Math.sin((i + mult) * 2.1 + waveT * 1.4);
-        const slopeFactor = 1.0 - (frac * 0.35);
-        const rowMaxBlocks = Math.max(2, Math.round(totalPossibleBlocks * Math.max(0.32, Math.min(1.0, slopeFactor * organicRand))));
-
-        const surge = (isLeft ? this.borderEqLeftSurges[i] : this.borderEqRightSurges[i]) || 0;
-        const beatDrive = 0.25 + beatPulse * 0.35;
-        const effectiveDrive = Math.min(1.0, Math.max(beatDrive * 0.65, surge));
-        const activeBlocks = Math.max(1, Math.min(rowMaxBlocks, Math.round(1 + effectiveDrive * (rowMaxBlocks - 1))));
-        const rowSpanPx = activeBlocks * (blockW + blockGap);
-
-        // 1. Cinta difuminada de fondo por cada fila (0 allocs/frame)
-        const rowStartX = outerEdgeX;
-        const rowEndX = isLeft ? (outerEdgeX + rowSpanPx + 14) : (outerEdgeX - rowSpanPx - 14);
-        ctx.globalAlpha = 0.55 + effectiveDrive * 0.45;
-        ctx.fillStyle = cachedRibGrad;
-        ctx.fillRect(
-          Math.min(rowStartX, rowEndX),
-          y - blockH * 0.85,
-          Math.abs(rowEndX - rowStartX),
-          blockH * 1.7
-        );
-
-        // 2. Cuadraditos con degradado temático del efecto activo (fillRect directo para máximo rendimiento GPU)
-        const alphaBase = 0.26 + effectiveDrive * 0.62;
-        for (let b = 0; b < activeBlocks; b++) {
-          const bx = isLeft
-            ? (outerEdgeX + b * (blockW + blockGap))
-            : (outerEdgeX - (b + 1) * (blockW + blockGap));
-          const colIdx = Math.min(palLen - 1, Math.floor((b / Math.max(1, rowMaxBlocks - 1)) * palLen));
-          ctx.fillStyle = blockPalette[colIdx];
-          ctx.globalAlpha = (b === 0 && surge <= 0.02) ? 0.28 : alphaBase;
-          ctx.fillRect(bx, y - blockH / 2, blockW, blockH);
-        }
-
-        // Coordenada de la punta activa (Peak) de esta fila superior
-        const peakX = isLeft
-          ? (outerEdgeX + (activeBlocks - 1) * (blockW + blockGap) + blockW * 0.5)
-          : (outerEdgeX - (activeBlocks - 1) * (blockW + blockGap) - blockW * 0.5);
-        const dirSign = isLeft ? 1 : -1;
-
-        // 3. Punta incandescente en el extremo de cada fila
-        ctx.globalAlpha = Math.min(0.95, 0.45 + effectiveDrive * 0.55);
-        ctx.fillStyle = theme.cCore;
-        ctx.fillRect(peakX - blockW * 0.5, y - blockH / 2, blockW, blockH);
-
-        // 4. FENÓMENO COMPLEMENTARIO EN LA PARTE SUPERIOR SEGÚN EL EFECTO ACTIVO (0 Gradient Allocs; omitido en _perfTier >= 1)
-        if ((this._perfTier || 0) >= 1) {
-          continue;
-        }
-        if (fx === 'solar_inferno' || fx === 'dragon_fire') {
-          const flameLen = (11 + effectiveDrive * 24) * (1 + 0.25 * Math.sin(timeSec * 12 + i * 1.7));
-          const flameLift = -6 - 5 * Math.cos(timeSec * 9.5 + i);
-          ctx.fillStyle = theme.cMid;
-          ctx.globalAlpha = 0.72;
-          ctx.beginPath();
-          ctx.moveTo(peakX, y - blockH * 0.68);
-          ctx.quadraticCurveTo(
-            peakX + dirSign * flameLen * 0.65,
-            y - blockH * 0.92 + flameLift * 0.5,
-            peakX + dirSign * flameLen,
-            y + flameLift
-          );
-          ctx.quadraticCurveTo(
-            peakX + dirSign * flameLen * 0.55,
-            y + blockH * 0.78,
-            peakX,
-            y + blockH * 0.68
-          );
-          ctx.closePath();
-          ctx.fill();
-
-          ctx.fillStyle = theme.cInner;
-          ctx.globalAlpha = 0.88;
-          ctx.beginPath();
-          ctx.moveTo(peakX, y - blockH * 0.36);
-          ctx.lineTo(peakX + dirSign * flameLen * 0.60, y + flameLift * 0.55);
-          ctx.lineTo(peakX, y + blockH * 0.36);
-          ctx.closePath();
-          ctx.fill();
-        } else if (fx === 'cryo_blizzard') {
-          const spikeLen = 10 + effectiveDrive * 20;
-          ctx.fillStyle = theme.cMid;
-          ctx.globalAlpha = 0.82;
-          ctx.beginPath();
-          ctx.moveTo(peakX, y - blockH * 0.62);
-          ctx.lineTo(peakX + dirSign * spikeLen, y);
-          ctx.lineTo(peakX, y + blockH * 0.62);
-          ctx.closePath();
-          ctx.fill();
-          ctx.fillStyle = '#ffffff';
-          ctx.globalAlpha = 0.78;
-          ctx.beginPath();
-          ctx.moveTo(peakX, y - blockH * 0.28);
-          ctx.lineTo(peakX + dirSign * spikeLen * 0.75, y);
-          ctx.lineTo(peakX, y);
-          ctx.closePath();
-          ctx.fill();
-        } else if (fx === 'zeus_lightning' && prevPeakX !== null) {
-          const midArcX = (prevPeakX + peakX) * 0.5 + Math.sin(timeSec * 30 + i * 3.1) * 8;
-          const midArcY = (prevPeakY + y) * 0.5;
-          ctx.strokeStyle = theme.cMid;
-          ctx.lineWidth = 3.0;
-          ctx.globalAlpha = 0.82;
-          ctx.beginPath();
-          ctx.moveTo(prevPeakX, prevPeakY);
-          ctx.lineTo(midArcX, midArcY);
-          ctx.lineTo(peakX, y);
-          ctx.stroke();
-
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-        } else if (fx === 'grand_fireworks' || fx === 'supernova_burst') {
-          if (i % 2 === 0) {
-            const starR = 5.5 + effectiveDrive * 10;
-            const sx = peakX + dirSign * 4;
-            ctx.strokeStyle = i % 4 === 0 ? theme.cInner : theme.cMid;
-            ctx.lineWidth = 1.8;
-            ctx.globalAlpha = 0.88;
-            ctx.beginPath();
-            ctx.moveTo(sx - starR, y);
-            ctx.lineTo(sx + starR, y);
-            ctx.moveTo(sx, y - starR);
-            ctx.lineTo(sx, y + starR);
-            ctx.moveTo(sx - starR * 0.55, y - starR * 0.55);
-            ctx.lineTo(sx + starR * 0.55, y + starR * 0.55);
-            ctx.moveTo(sx + starR * 0.55, y - starR * 0.55);
-            ctx.lineTo(sx - starR * 0.55, y + starR * 0.55);
-            ctx.stroke();
-          }
-        } else if (fx === 'black_hole') {
-          if (i % 2 === 0) {
-            const bhR = 4.2 + effectiveDrive * 5.2;
-            const bx = peakX + dirSign * 7;
-            ctx.fillStyle = '#030106';
-            ctx.strokeStyle = i % 4 === 0 ? '#f97316' : '#ec4899';
-            ctx.lineWidth = 1.6;
-            ctx.globalAlpha = 0.90;
-            ctx.beginPath();
-            ctx.arc(bx, y, bhR, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-          }
-        } else if (fx === 'asteroid_impact') {
-          if (i % 2 === 0) {
-            const mLen = 8 + effectiveDrive * 14;
-            ctx.strokeStyle = '#fb923c';
-            ctx.lineWidth = 2.2;
-            ctx.globalAlpha = 0.82;
-            ctx.beginPath();
-            ctx.moveTo(peakX, y);
-            ctx.lineTo(peakX + dirSign * mLen, y - 5);
-            ctx.stroke();
-            ctx.fillStyle = '#fde047';
-            ctx.fillRect(peakX + dirSign * mLen - 2, y - 7, 4, 4);
-          }
-        } else if (fx === 'aurora_borealis' || fx === 'deep_cosmos' || fx === 'cyber_neon') {
-          if (prevPeakX !== null) {
-            ctx.strokeStyle = i % 2 === 0 ? theme.cInner : theme.cMid;
-            ctx.lineWidth = 2.6;
-            ctx.globalAlpha = 0.72;
-            ctx.beginPath();
-            ctx.moveTo(prevPeakX, prevPeakY);
-            ctx.quadraticCurveTo(
-              (prevPeakX + peakX) * 0.5 + dirSign * 7 * Math.sin(timeSec * 5.2 + i),
-              (prevPeakY + y) * 0.5,
-              peakX,
-              y
-            );
-            ctx.stroke();
-          }
-        } else if (fx === 'quantum_prism' && i % 2 === 0) {
-          const cSz = 5.5 + effectiveDrive * 5.5;
-          ctx.save();
-          ctx.translate(peakX + dirSign * 7, y);
-          ctx.rotate(timeSec * 2.8 + i);
-          ctx.strokeStyle = theme.cInner;
-          ctx.lineWidth = 1.5;
-          ctx.globalAlpha = 0.86;
-          ctx.strokeRect(-cSz * 0.5, -cSz * 0.5, cSz, cSz);
-          ctx.rotate(Math.PI / 4);
-          ctx.strokeStyle = theme.cMid;
-          ctx.strokeRect(-cSz * 0.34, -cSz * 0.34, cSz * 0.68, cSz * 0.68);
-          ctx.restore();
-        } else if (fx === 'astral_transcendence') {
-          if (prevPeakX !== null) {
-            ctx.strokeStyle = i % 2 === 0 ? '#00f2fe' : '#fde047';
-            ctx.lineWidth = 2.0;
-            ctx.globalAlpha = 0.80;
-            ctx.beginPath();
-            ctx.moveTo(prevPeakX, prevPeakY);
-            ctx.lineTo(peakX + dirSign * 5, y);
-            ctx.stroke();
-          }
-          if (i % 2 === 0) {
-            const astR = 5.5 + effectiveDrive * 6.5;
-            const ax = peakX + dirSign * 6;
-            ctx.save();
-            ctx.translate(ax, y);
-            ctx.rotate(timeSec * 3.2 + i);
-            ctx.strokeStyle = '#fde047';
-            ctx.lineWidth = 1.5;
-            ctx.globalAlpha = 0.92;
-            ctx.beginPath();
-            ctx.moveTo(0, -astR);
-            ctx.lineTo(astR, 0);
-            ctx.lineTo(0, astR);
-            ctx.lineTo(-astR, 0);
-            ctx.closePath();
-            ctx.stroke();
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(-1.5, -1.5, 3, 3);
-            ctx.restore();
-          }
-        }
-
-        prevPeakX = peakX;
-        prevPeakY = y;
+        yArr[i] = y;
+        slopeArr[i] = 1.0 - (frac * 0.35);
+        const availL = Math.max(14, (this.getLaneBoundaryX(0, y) - 7) - 4);
+        const availR = Math.max(14, (w - 4) - (this.getLaneBoundaryX(nLanes, y) + 7));
+        maxBlocksL[i] = Math.max(2, Math.floor((availL + 1.6) / stepX));
+        maxBlocksR[i] = Math.max(2, Math.floor((availR + 1.6) / stepX));
       }
-    };
+      this._eqLayoutCache = { w, h, nLanes, y: yArr, maxBlocksL, maxBlocksR, slope: slopeArr };
+    }
 
-    renderSideEqualizerZone(true);
-    renderSideEqualizerZone(false);
+    if ((this._perfTier || 0) < 2) {
+      ctx.globalAlpha = Math.min(1.0, 0.65 + avgSurgeL * 0.55 + beatPulse * 0.25);
+      ctx.fillStyle = this._eqGradCache.lBloom;
+      ctx.fillRect(0, 0, w * 0.45, h * 0.45);
+
+      ctx.globalAlpha = Math.min(1.0, 0.65 + avgSurgeR * 0.55 + beatPulse * 0.25);
+      ctx.fillStyle = this._eqGradCache.rBloom;
+      ctx.fillRect(w * 0.55, 0, w * 0.45, h * 0.45);
+      ctx.globalAlpha = 1.0;
+    }
+
+    const skipExtra = Boolean((this._perfTier || 0) >= 1 || this._webLightFx);
+    this._renderSideEqualizerZone(ctx, true, w, h, numBars, waveT, timeSec, beatPulse, mult, theme, fx, blockPalette, palLen, skipExtra);
+    this._renderSideEqualizerZone(ctx, false, w, h, numBars, waveT, timeSec, beatPulse, mult, theme, fx, blockPalette, palLen, skipExtra);
 
     ctx.restore();
   }
@@ -9446,8 +9532,8 @@ class BeatstarEngine {
   renderDiscoLighting(ctx, currentTime) {
     if (!this.discoBall || (!this.discoBall.active && this.discoBall.descendY <= -80)) return;
     const w = this.width, h = this.height;
-    const midX = w / 2;
-    const nowSec = performance.now() / 1000;
+    const midX = w * 0.5;
+    const nowSec = (this._frameNow || performance.now()) * 0.001;
     const swayX = Math.sin(nowSec * 1.3) * 3.0;
     const bobY = Math.sin(nowSec * 2.4) * 1.5;
     const ballX = midX + swayX;
@@ -9463,7 +9549,7 @@ class BeatstarEngine {
     ctx.globalAlpha = visAlpha;
 
     const perfTier = this._perfTier || 0;
-    const numBeams = perfTier >= 2 ? 4 : (perfTier >= 1 ? 6 : 8);
+    const numBeams = (perfTier >= 2 || this._webLightFx) ? 4 : (perfTier >= 1 ? 6 : 8);
     const beamLength = Math.max(w, h) * 1.30;
     const beamPalette = GLOBAL_BEAM_PALETTE;
     if (!this._beamRgbStrings) {
@@ -9474,21 +9560,25 @@ class BeatstarEngine {
     const halfSpreadY = 0.07514 * beamLength * 0.72;
     const beamReach = beamLength * 0.72;
 
-    // 1. HACES DE LUZ VOLUMÉTRICOS GIRATORIOS (Zero-GC: sin template strings por frame)
+    // 1. HACES DE LUZ VOLUMETRICOS GIRATORIOS (0 save/restore por haz)
     ctx.globalAlpha = beamIntensity;
+    const angleStep = (Math.PI * 2) / numBeams;
+    const baseRot = rot * 0.90;
     for (let b = 0; b < numBeams; b++) {
-      const angle = rot * 0.90 + (b * (Math.PI * 2 / numBeams));
-      ctx.save();
-      ctx.translate(ballX, ballY);
-      ctx.rotate(angle);
+      const angle = baseRot + b * angleStep;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const rx = beamReach * cosA;
+      const ry = beamReach * sinA;
+      const px = -halfSpreadY * sinA;
+      const py = halfSpreadY * cosA;
       ctx.fillStyle = beamRgbStrings[b % beamRgbStrings.length];
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(beamReach, -halfSpreadY);
-      ctx.lineTo(beamReach, halfSpreadY);
+      ctx.moveTo(ballX, ballY);
+      ctx.lineTo(ballX + rx - px, ballY + ry - py);
+      ctx.lineTo(ballX + rx + px, ballY + ry + py);
       ctx.closePath();
       ctx.fill();
-      ctx.restore();
     }
 
     // 2. RESPLANDOR DIFUMINADO DE LUCES DE COLORES (Zero-GC)
@@ -16375,8 +16465,6 @@ class BeatstarEngine {
   }
 
   drawIvoryKey(ctx, laneOrCx, cy, h, scale = 1.0, isPressed = false, isLarge = true, isSwipe = false, lyricText = null, mirrorSide = null) {
-    ctx.save();
-
     const nLanes = this.numLanes || 3;
     let lane = 0;
     if (typeof laneOrCx === 'number') {
@@ -16390,7 +16478,7 @@ class BeatstarEngine {
 
     const depressOffset = isPressed ? (3.5 * scale) : 0;
     const y = cy + depressOffset;
-    const y0 = y - h / 2;
+    const y0 = y - h * 0.5;
     const y1 = y0 + h;
 
     const margin = Math.max(1.8, (nLanes === 4 ? (isLarge ? 2.6 : 2.0) : (isLarge ? 5.0 : 3.5)) * scale);
@@ -16412,13 +16500,13 @@ class BeatstarEngine {
       (this.isMadnessModeActive && this._frameMadnessPhase === 'mushroom')
     );
 
-    // 1. Sombra suave bajo la tecla (sin bordes semitransparentes hacia los lados)
+    // 1. Sombra suave bajo la tecla (trapecio biselado rapido sin curvas Bezier)
     ctx.fillStyle = isPressed ? 'rgba(0, 0, 0, 0.20)' : 'rgba(0, 0, 0, 0.35)';
     const shadowOff = (isLarge ? 4.5 : 2.5) * scale;
-    tracePerspectiveQuad(ctx, x0Top, x1Top, x0Bot, x1Bot, y0 + shadowOff, y1 + shadowOff, r);
+    traceFastQuad(ctx, x0Top, x1Top, x0Bot, x1Bot, y0 + shadowOff, y1 + shadowOff, r);
     ctx.fill();
 
-    // 2. Cara Frontal en grosor 3D (Cian profundo o Rosa magenta profundo en Modo Espejo)
+    // 2. Cara Frontal en grosor 3D (trapecio biselado rapido sin curvas Bezier)
     const bevelH = Math.max(3, (isLarge ? 9 : 5) * scale);
     const yBevelTop = y1 - bevelH;
     const x0Bev = this.getLaneLeftX(lane, yBevelTop) + margin;
@@ -16426,7 +16514,6 @@ class BeatstarEngine {
 
     const isTranscendentKey = !mirrorSide && !isMushKey && (this.activeEffect === 'astral_transcendence');
 
-    // Aura exterior difuminada suave bajo la tecla Trascendental (1 llamada drawImage cacheada)
     if (isTranscendentKey) {
       if (!this._transcendentKeyAuraSprite) {
         const aCan = document.createElement('canvas');
@@ -16443,8 +16530,8 @@ class BeatstarEngine {
         this._transcendentKeyAuraSprite = aCan;
       }
       const auraW = keyW * 1.42;
-      const auraH = (y1 - y0) * 1.55;
-      ctx.drawImage(this._transcendentKeyAuraSprite, cx - auraW * 0.5, (y0 + y1) * 0.5 - auraH * 0.5, auraW, auraH);
+      const auraH = keyH * 1.55;
+      ctx.drawImage(this._transcendentKeyAuraSprite, cx - auraW * 0.5, cyMid - auraH * 0.5, auraW, auraH);
     }
 
     if (mirrorSide === 'cyan') {
@@ -16460,10 +16547,10 @@ class BeatstarEngine {
     } else {
       ctx.fillStyle = isPressed ? '#22222a' : (isMushKey ? '#19072b' : '#141419');
     }
-    tracePerspectiveQuad(ctx, x0Bev, x1Bev, x0Bot, x1Bot, yBevelTop, y1, r);
+    traceFastQuad(ctx, x0Bev, x1Bev, x0Bot, x1Bot, yBevelTop, y1, r);
     ctx.fill();
 
-    // 3. Cara Superior en acabado pulido 3D (Cian eléctrico, Rosa neón, Esmeralda ECO o Obsidiana Astral)
+    // 3. Cara Superior en acabado pulido 3D (curvas cuadraticas rapidas)
     if (mirrorSide === 'cyan') {
       ctx.fillStyle = isPressed ? '#38bdf8' : '#0891b2';
     } else if (mirrorSide === 'pink') {
@@ -16480,8 +16567,7 @@ class BeatstarEngine {
     tracePerspectiveQuad(ctx, x0Top, x1Top, x0Bev, x1Bev, y0, yBevelTop, r);
     ctx.fill();
 
-    // 4. Borde metálico elegante (Oro Champán nacarado unificado en modo Trascendental)
-    ctx.save();
+    // 4. Borde metalico elegante (0 ctx.save/restore por tecla)
     const mushRimColors = this._mushRimColors || (this._mushRimColors = ['#d946ef', '#10b981', '#0ea5e9', '#f59e0b']);
     const rimCol = mirrorSide === 'cyan'
       ? '#67e8f9'
@@ -16506,11 +16592,8 @@ class BeatstarEngine {
     ctx.moveTo(x0Top + r, y0 + 0.8);
     ctx.lineTo(x1Top - r, y0 + 0.8);
     ctx.stroke();
-    ctx.restore();
 
-    // ===========================================================================
     // 5. Hendidura de Luz Central incandescente, Nebulosa Difuminada O Palabra Grabada
-    // ===========================================================================
     if (!isSwipe) {
       if (lyricText) {
         const sp = this._getLyricKeySprite(lyricText, isPressed);
@@ -16526,7 +16609,6 @@ class BeatstarEngine {
           ctx.drawImage(sp, cx - drawW * 0.5, cyMid - drawH * 0.5, drawW, drawH);
         }
       } else if (isTranscendentKey) {
-        // Núcleo Volumétrico Difuminado de Nebulosa y Luz Estelar (Pre-renderizado con bloom multicapa suave, 120 FPS)
         if (!this._transcendentKeyCoreSprite) {
           const tCan = document.createElement('canvas');
           tCan.width = 200;
@@ -16535,7 +16617,6 @@ class BeatstarEngine {
           const midX = 100, midY = 42;
           tCtx.globalCompositeOperation = 'lighter';
 
-          // 1) Resplandor elíptico exterior ultra-difuminado (Violeta -> Cian -> Oro Champán)
           const outerG = tCtx.createRadialGradient(midX, midY, 4, midX, midY, 88);
           outerG.addColorStop(0.0, 'rgba(253, 224, 71, 0.52)');
           outerG.addColorStop(0.35, 'rgba(56, 189, 248, 0.34)');
@@ -16550,7 +16631,6 @@ class BeatstarEngine {
           tCtx.fill();
           tCtx.restore();
 
-          // 2) Capas concéntricas de hendidura luminosa difuminada con gradiente horizontal irisado
           const hGrad = tCtx.createLinearGradient(26, midY, 174, midY);
           hGrad.addColorStop(0.0, 'rgba(56, 189, 248, 0)');
           hGrad.addColorStop(0.22, 'rgba(56, 189, 248, 0.72)');
@@ -16571,7 +16651,6 @@ class BeatstarEngine {
           drawSoftPill(116, 10, 0.82, hGrad);
           drawSoftPill(96, 5.5, 0.98, '#ffffff');
 
-          // 3) Destello estelar suave en el corazón de la tecla (sin aros duros)
           tCtx.globalAlpha = 1.0;
           const starG = tCtx.createRadialGradient(midX, midY, 1, midX, midY, 22);
           starG.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
@@ -16589,7 +16668,6 @@ class BeatstarEngine {
         const drawH = Math.max(18, 34 * scale);
         ctx.drawImage(this._transcendentKeyCoreSprite, cx - drawW * 0.5, cyMid - drawH * 0.5, drawW, drawH);
       } else {
-        // Hendidura blanca neón pura pre-renderizada en sprite offscreen (1 sola llamada drawImage en lugar de 4 roundRect + lighter por tecla)
         if (!this._keyNeonSlitSprite) {
           const sCan = document.createElement('canvas');
           sCan.width = 160;
@@ -16623,7 +16701,6 @@ class BeatstarEngine {
       }
     }
 
-    ctx.restore();
     if (!this._keyRectScratch) {
       this._keyRectScratch = { cx: 0, cy: 0, w: 0, h: 0 };
     }
@@ -16767,13 +16844,14 @@ class BeatstarEngine {
       railGlowCol = '#ffd700';
     }
 
-    // Actualizar portal del artista cadenciado a ~15 Hz (y omitido en _perfTier >= 1) para evitar style recalc 120 veces/seg
-    if ((this._perfTier || 0) === 0) {
+    // Actualizar portal del artista solo en App nativa perfTier 0 y cadenciado a ~7 Hz (evita style recalc constante sobre el canvas)
+    if ((this._perfTier || 0) === 0 && !this._webLightFx) {
       if (!this.hudArtistPortalEl) this.hudArtistPortalEl = document.getElementById('hudArtistPortal');
-      if (this.hudArtistPortalEl && (safePerfNow - (this._lastPortalDomMs || 0)) >= 66 && Math.abs(beatPulse - (this._lastPortalPulse || 0)) > 0.035) {
+      if (this.hudArtistPortalEl && (safePerfNow - (this._lastPortalDomMs || 0)) >= 140 && Math.abs(beatPulse - (this._lastPortalPulse || 0)) > 0.05) {
         this._lastPortalPulse = beatPulse;
         this._lastPortalDomMs = safePerfNow;
-        this.hudArtistPortalEl.style.transform = `scale3d(${(1 + beatPulse * 0.12).toFixed(3)},${(1 + beatPulse * 0.12).toFixed(3)},1)`;
+        const scVal = (1 + beatPulse * 0.12).toFixed(3);
+        this.hudArtistPortalEl.style.transform = 'scale3d(' + scVal + ',' + scVal + ',1)';
       }
     }
 
@@ -16792,463 +16870,568 @@ class BeatstarEngine {
       return;
     }
     if (is3D) {
-      const getBoundaryX = (lineIdx, yTarget) => this.getLaneBoundaryX(lineIdx, yTarget);
-
       // 1. AUTOPISTA 3D BLANCA NACARADA DE ALTA GAMA CON VOLUMEN CILÍNDRICO Y SOMBRA DIFUMINADA EN EL HORIZONTE
-      const tL_top = getBoundaryX(0, horizonY);
-      const tR_top = getBoundaryX(nLanes, horizonY);
-      const tR_bot = getBoundaryX(nLanes, bottomY);
-      const tL_bot = getBoundaryX(0, bottomY);
+      const tL_top = this.getLaneBoundaryX(0, horizonY);
+      const tR_top = this.getLaneBoundaryX(nLanes, horizonY);
+      const tR_bot = this.getLaneBoundaryX(nLanes, bottomY);
+      const tL_bot = this.getLaneBoundaryX(0, bottomY);
 
-      // A1. Superficie principal con degradado nacarado 3D (o autopista psicodélica en Modo Setas / asfalto en Modo Carretera / agua cristalina en Modo Río Rápido)
       const isMushTrack = Boolean(this.isMushroomModeActive || (typeof window !== 'undefined' && window.isMushroomModeActive));
       const isHighwayTrack = Boolean(this.isHighwayModeActive || (typeof window !== 'undefined' && window.isHighwayModeActive));
       const isRiverTrack = Boolean(this.isRiverModeActive || (typeof window !== 'undefined' && window.isRiverModeActive));
-      if (isMushTrack && (!this._mushTrackGrad || this._mushTrackGradH !== bottomY)) {
-        this._mushTrackGradH = bottomY;
-        const mg = ctx.createLinearGradient(this.width / 2, horizonY, this.width / 2, bottomY);
-        mg.addColorStop(0.00, '#e9d5ff');
-        mg.addColorStop(0.24, '#f5d0fe');
-        mg.addColorStop(0.52, '#fdf4ff');
-        mg.addColorStop(0.78, '#e0f2fe');
-        mg.addColorStop(1.00, '#f3e8ff');
-        this._mushTrackGrad = mg;
-      }
-      if (isHighwayTrack && (!this._hwTrackGrad || this._hwTrackGradH !== bottomY)) {
-        this._hwTrackGradH = bottomY;
-        const hg = ctx.createLinearGradient(this.width / 2, horizonY, this.width / 2, bottomY);
-        hg.addColorStop(0.00, '#090d16');
-        hg.addColorStop(0.28, '#111827');
-        hg.addColorStop(0.65, '#1e293b');
-        hg.addColorStop(1.00, '#0f172a');
-        this._hwTrackGrad = hg;
-      }
-      if (isRiverTrack && (!this._riverTrackGrad || this._riverTrackGradH !== bottomY)) {
-        this._riverTrackGradH = bottomY;
-        const rg = ctx.createLinearGradient(this.width / 2, horizonY, this.width / 2, bottomY);
-        rg.addColorStop(0.00, '#021324');
-        rg.addColorStop(0.18, '#04385c');
-        rg.addColorStop(0.45, '#0369a1');
-        rg.addColorStop(0.75, '#0891b2');
-        rg.addColorStop(0.92, '#06b6d4');
-        rg.addColorStop(1.00, '#0e7490');
-        this._riverTrackGrad = rg;
-      }
-      ctx.beginPath();
-      ctx.moveTo(tL_top, horizonY);
-      ctx.lineTo(tR_top, horizonY);
-      ctx.lineTo(tR_bot, bottomY);
-      ctx.lineTo(tL_bot, bottomY);
-      ctx.closePath();
-      ctx.fillStyle = isRiverTrack
-        ? (this._riverTrackGrad || '#0284c7')
-        : (isHighwayTrack
-            ? (this._hwTrackGrad || '#1e293b')
-            : (isMushTrack ? (this._mushTrackGrad || '#fdf4ff') : (this._trackGrad || '#f8fafc')));
-      ctx.fill();
+      const mirrorP = (this.isMirrorModeActive || (typeof window !== 'undefined' && window.isMirrorModeActive))
+        ? (this._mirrorPhaseProgress || 0)
+        : 0;
+      const canUseStaticTrack = !isRiverTrack && !isHighwayTrack && mirrorP <= 0.05;
+      let bakedSideRails = false;
 
-      // A2. Sombreado cilíndrico 3D de bordes y brillo central perlado (excluido en Modo Setas para no alterar el resto de modos)
-      if (this._trackEdgeShadowGrad && !isHighwayTrack && !isRiverTrack && !isMushTrack) {
-        ctx.fillStyle = this._trackEdgeShadowGrad;
-        ctx.fill();
-      }
+      if (canUseStaticTrack) {
+        const trackThemeId = isMushTrack ? 2 : 1;
+        if (
+          !this._staticTrackSprite ||
+          this._staticTrackW !== this.width ||
+          this._staticTrackH !== this.height ||
+          this._staticTrackDpr !== this.dpr ||
+          this._staticTrackLanes !== nLanes ||
+          this._staticTrackTheme !== trackThemeId
+        ) {
+          const sCan = document.createElement('canvas');
+          const dprS = this.dpr || 1;
+          sCan.width = Math.max(1, Math.round(this.width * dprS));
+          sCan.height = Math.max(1, Math.round(this.height * dprS));
+          const sCtx = sCan.getContext('2d');
+          sCtx.scale(dprS, dprS);
 
-      // A3. Lomo especular 3D en el centro de cada uno de los carriles
-      ctx.fillStyle = isRiverTrack
-        ? 'rgba(125, 211, 252, 0.16)'
-        : (isHighwayTrack
-            ? 'rgba(255, 255, 255, 0.045)'
-            : (isMushTrack ? 'rgba(255, 255, 255, 0.56)' : 'rgba(255, 255, 255, 0.38)'));
-      ctx.beginPath();
-      for (let l = 0; l < nLanes; l++) {
-        const cTopL = getBoundaryX(l + 0.28, horizonY);
-        const cTopR = getBoundaryX(l + 0.72, horizonY);
-        const cBotR = getBoundaryX(l + 0.72, bottomY);
-        const cBotL = getBoundaryX(l + 0.28, bottomY);
-        ctx.moveTo(cTopL, horizonY);
-        ctx.lineTo(cTopR, horizonY);
-        ctx.lineTo(cBotR, bottomY);
-        ctx.lineTo(cBotL, bottomY);
-        ctx.closePath();
-      }
-      ctx.fill();
+          if (isMushTrack && (!this._mushTrackGrad || this._mushTrackGradH !== bottomY)) {
+            this._mushTrackGradH = bottomY;
+            const mg = sCtx.createLinearGradient(this.width / 2, horizonY, this.width / 2, bottomY);
+            mg.addColorStop(0.00, '#e9d5ff');
+            mg.addColorStop(0.24, '#f5d0fe');
+            mg.addColorStop(0.52, '#fdf4ff');
+            mg.addColorStop(0.78, '#e0f2fe');
+            mg.addColorStop(1.00, '#f3e8ff');
+            this._mushTrackGrad = mg;
+          }
 
-      // En Modo Río: Agua realista multicapa, cáusticas solares, pequeñas olitas reactivas a la velocidad, focas ultra realistas y riberas rocosas
-      if (isRiverTrack) {
-        if (!this._riverAssetsReady) {
-          this.initRiverModeAssets();
-          this._prepareRiverChoreography();
+          sCtx.beginPath();
+          sCtx.moveTo(tL_top, horizonY);
+          sCtx.lineTo(tR_top, horizonY);
+          sCtx.lineTo(tR_bot, bottomY);
+          sCtx.lineTo(tL_bot, bottomY);
+          sCtx.closePath();
+          sCtx.fillStyle = isMushTrack ? (this._mushTrackGrad || '#fdf4ff') : (this._trackGrad || '#f8fafc');
+          sCtx.fill();
+
+          if (this._trackEdgeShadowGrad && !isMushTrack) {
+            sCtx.fillStyle = this._trackEdgeShadowGrad;
+            sCtx.fill();
+          }
+
+          sCtx.fillStyle = isMushTrack ? 'rgba(255, 255, 255, 0.56)' : 'rgba(255, 255, 255, 0.38)';
+          sCtx.beginPath();
+          for (let l = 0; l < nLanes; l++) {
+            sCtx.moveTo(this.getLaneBoundaryX(l + 0.28, horizonY), horizonY);
+            sCtx.lineTo(this.getLaneBoundaryX(l + 0.72, horizonY), horizonY);
+            sCtx.lineTo(this.getLaneBoundaryX(l + 0.72, bottomY), bottomY);
+            sCtx.lineTo(this.getLaneBoundaryX(l + 0.28, bottomY), bottomY);
+            sCtx.closePath();
+          }
+          sCtx.fill();
+
+          sCtx.fillStyle = 'rgba(30, 41, 59, 0.16)';
+          sCtx.beginPath();
+          sCtx.moveTo(tL_top, horizonY);
+          sCtx.lineTo(this.getLaneBoundaryX(0.14, horizonY), horizonY);
+          sCtx.lineTo(this.getLaneBoundaryX(0.14, bottomY), bottomY);
+          sCtx.lineTo(tL_bot, bottomY);
+          sCtx.closePath();
+          sCtx.moveTo(this.getLaneBoundaryX(nLanes - 0.14, horizonY), horizonY);
+          sCtx.lineTo(tR_top, horizonY);
+          sCtx.lineTo(tR_bot, bottomY);
+          sCtx.lineTo(this.getLaneBoundaryX(nLanes - 0.14, bottomY), bottomY);
+          sCtx.closePath();
+          sCtx.fill();
+
+          const numRungs = 20;
+          const rungSpan = bottomY - horizonY;
+          const rungStyles = ['rgba(71, 85, 105, 0.04)', 'rgba(71, 85, 105, 0.09)', 'rgba(71, 85, 105, 0.15)'];
+          const rungWidths = [0.9, 1.15, 1.4];
+          const rungRanges = [2, 8, 14, numRungs];
+          for (let bIdx = 0; bIdx < 3; bIdx++) {
+            sCtx.strokeStyle = rungStyles[bIdx];
+            sCtx.lineWidth = rungWidths[bIdx];
+            sCtx.beginPath();
+            for (let r = rungRanges[bIdx]; r < rungRanges[bIdx + 1]; r++) {
+              const ry = horizonY + rungSpan * Math.pow(r / numRungs, 2.25);
+              sCtx.moveTo(this.getLaneBoundaryX(0, ry) + 2, ry);
+              sCtx.lineTo(this.getLaneBoundaryX(nLanes, ry) - 2, ry);
+            }
+            sCtx.stroke();
+          }
+
+          sCtx.strokeStyle = 'rgba(51, 65, 85, 0.34)';
+          sCtx.lineWidth = 2.4;
+          sCtx.beginPath();
+          for (let l = 1; l < nLanes; l++) {
+            sCtx.moveTo(this.getLaneBoundaryX(l, horizonY), horizonY);
+            sCtx.lineTo(this.getLaneBoundaryX(l, bottomY), bottomY);
+          }
+          sCtx.stroke();
+
+          sCtx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+          sCtx.lineWidth = 1.2;
+          sCtx.beginPath();
+          for (let l = 1; l < nLanes; l++) {
+            sCtx.moveTo(this.getLaneBoundaryX(l, horizonY) + 1.4, horizonY);
+            sCtx.lineTo(this.getLaneBoundaryX(l, bottomY) + 1.8, bottomY);
+          }
+          sCtx.stroke();
+
+          if (this._trackHorizonShadowGrad) {
+            const shadowEndY = horizonY + (hitY - horizonY) * 0.30;
+            sCtx.fillStyle = this._trackHorizonShadowGrad;
+            sCtx.beginPath();
+            sCtx.moveTo(tL_top - 1, horizonY);
+            sCtx.lineTo(tR_top + 1, horizonY);
+            sCtx.lineTo(this.getLaneBoundaryX(nLanes, shadowEndY) + 1, shadowEndY);
+            sCtx.lineTo(this.getLaneBoundaryX(0, shadowEndY) - 1, shadowEndY);
+            sCtx.closePath();
+            sCtx.fill();
+          }
+
+          // Biseles metalicos 3D y aristas cromadas precompilados en el mismo sprite
+          const rTopW = 5.0;
+          const rBotW = 14.0;
+          sCtx.fillStyle = '#0d1322';
+          sCtx.beginPath();
+          sCtx.moveTo(tL_top, horizonY);
+          sCtx.lineTo(Math.max(0, tL_top - rTopW), horizonY);
+          sCtx.lineTo(Math.max(0, tL_bot - rBotW), bottomY);
+          sCtx.lineTo(tL_bot, bottomY);
+          sCtx.closePath();
+          sCtx.moveTo(tR_top, horizonY);
+          sCtx.lineTo(Math.min(this.width, tR_top + rTopW), horizonY);
+          sCtx.lineTo(Math.min(this.width, tR_bot + rBotW), bottomY);
+          sCtx.lineTo(tR_bot, bottomY);
+          sCtx.closePath();
+          sCtx.fill();
+
+          sCtx.strokeStyle = 'rgba(148, 178, 214, 0.48)';
+          sCtx.lineWidth = 1.5;
+          sCtx.beginPath();
+          sCtx.moveTo(Math.max(0, tL_top - rTopW), horizonY);
+          sCtx.lineTo(Math.max(0, tL_bot - rBotW), bottomY);
+          sCtx.moveTo(Math.min(this.width, tR_top + rTopW), horizonY);
+          sCtx.lineTo(Math.min(this.width, tR_bot + rBotW), bottomY);
+          sCtx.stroke();
+
+          this._staticTrackSprite = sCan;
+          this._staticTrackW = this.width;
+          this._staticTrackH = this.height;
+          this._staticTrackDpr = this.dpr;
+          this._staticTrackLanes = nLanes;
+          this._staticTrackTheme = trackThemeId;
         }
-        const activeTimeMs = cTime >= 0 ? cTime : safePerfNow;
-        const riverFlowPos = this._getRiverFlowPos(activeTimeMs);
-        // Usar fase continua sin recortar antes de multiplicar para evitar saltos de módulo al acelerar
-        const riverFlowPhase = Math.max(0, riverFlowPos * 0.00105);
-        const riverScroll = riverFlowPhase % 1.0;
-        const curSpeed = this._getRiverSpeedMult(activeTimeMs);
-        const speedExcite = Math.max(0, Math.min(1.6, (curSpeed - 0.72) / 0.85));
-        const stepDt = Math.min(0.033, Math.max(0.004, this._frameDt || 0.016));
-
-        // 0. Sombras profundas de las orillas sumergidas y lecho de cantos rodados subacuáticos
-        ctx.fillStyle = 'rgba(2, 18, 34, 0.38)';
+        ctx.drawImage(this._staticTrackSprite, 0, 0, this.width, this.height);
+        bakedSideRails = true;
+      } else {
+        if (isMushTrack && (!this._mushTrackGrad || this._mushTrackGradH !== bottomY)) {
+          this._mushTrackGradH = bottomY;
+          const mg = ctx.createLinearGradient(this.width / 2, horizonY, this.width / 2, bottomY);
+          mg.addColorStop(0.00, '#e9d5ff');
+          mg.addColorStop(0.24, '#f5d0fe');
+          mg.addColorStop(0.52, '#fdf4ff');
+          mg.addColorStop(0.78, '#e0f2fe');
+          mg.addColorStop(1.00, '#f3e8ff');
+          this._mushTrackGrad = mg;
+        }
+        if (isHighwayTrack && (!this._hwTrackGrad || this._hwTrackGradH !== bottomY)) {
+          this._hwTrackGradH = bottomY;
+          const hg = ctx.createLinearGradient(this.width / 2, horizonY, this.width / 2, bottomY);
+          hg.addColorStop(0.00, '#090d16');
+          hg.addColorStop(0.28, '#111827');
+          hg.addColorStop(0.65, '#1e293b');
+          hg.addColorStop(1.00, '#0f172a');
+          this._hwTrackGrad = hg;
+        }
+        if (isRiverTrack && (!this._riverTrackGrad || this._riverTrackGradH !== bottomY)) {
+          this._riverTrackGradH = bottomY;
+          const rg = ctx.createLinearGradient(this.width / 2, horizonY, this.width / 2, bottomY);
+          rg.addColorStop(0.00, '#021324');
+          rg.addColorStop(0.18, '#04385c');
+          rg.addColorStop(0.45, '#0369a1');
+          rg.addColorStop(0.75, '#0891b2');
+          rg.addColorStop(0.92, '#06b6d4');
+          rg.addColorStop(1.00, '#0e7490');
+          this._riverTrackGrad = rg;
+        }
         ctx.beginPath();
         ctx.moveTo(tL_top, horizonY);
-        ctx.lineTo(getBoundaryX(0.24, horizonY), horizonY);
-        ctx.lineTo(getBoundaryX(0.24, bottomY), bottomY);
-        ctx.lineTo(tL_bot, bottomY);
-        ctx.closePath();
-        ctx.moveTo(getBoundaryX(2.76, horizonY), horizonY);
         ctx.lineTo(tR_top, horizonY);
         ctx.lineTo(tR_bot, bottomY);
-        ctx.lineTo(getBoundaryX(2.76, bottomY), bottomY);
+        ctx.lineTo(tL_bot, bottomY);
         ctx.closePath();
+        ctx.fillStyle = isRiverTrack
+          ? (this._riverTrackGrad || '#0284c7')
+          : (isHighwayTrack
+              ? (this._hwTrackGrad || '#1e293b')
+              : (isMushTrack ? (this._mushTrackGrad || '#fdf4ff') : (this._trackGrad || '#f8fafc')));
         ctx.fill();
 
-        // 0B. Malla de refracción solar (cáusticas cristalinas agrupadas en 1 solo path por banda de grosor para 0 tirones en rápidos)
-        const causticBands = 12;
-        ctx.strokeStyle = 'rgba(165, 243, 252, 0.11)';
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        for (let cb = 0; cb < causticBands; cb++) {
-          const u0 = ((cb / causticBands) + riverFlowPhase * 0.82) % 1.0;
-          if (u0 < 0.06 || u0 > 0.95) continue;
-          const p0 = Math.pow(u0, 1.7);
-          const cy = horizonY + (bottomY - horizonY) * p0;
-          const lx = getBoundaryX(0.15, cy);
-          const rx = getBoundaryX(2.85, cy);
-          const wSpan = rx - lx;
-          const waveY = (3 + 7 * p0) * Math.sin(activeTimeMs * 0.0045 + cb * 1.7);
-          ctx.moveTo(lx, cy);
-          ctx.bezierCurveTo(
-            lx + wSpan * 0.33, cy + waveY,
-            lx + wSpan * 0.66, cy - waveY,
-            rx, cy + waveY * 0.4
-          );
-        }
-        ctx.stroke();
-
-        // 1. Peces Koi nadando suavemente bajo la superficie translúcida del río
-        if (this._riverSwimmingKoi && this._riverKoiSprites && this._riverKoiSprites.length > 0) {
-          for (let k = 0; k < this._riverSwimmingKoi.length; k++) {
-            const koi = this._riverSwimmingKoi[k];
-            koi.lane += koi.vx * stepDt * curSpeed;
-            koi.p += koi.vp * stepDt * curSpeed;
-            if (koi.lane < 0.18 || koi.lane > 1.82) koi.vx = -koi.vx;
-            if (koi.p < 0.14 || koi.p > 0.88) koi.vp = -koi.vp;
-            const kCoord = this.getPerspectiveCoord(koi.lane, koi.p, this._coordScratch1);
-            const kw = 46 * kCoord.scale;
-            const kh = 30 * kCoord.scale;
-            const ang = Math.atan2(koi.vp * 1.4, koi.vx) + Math.sin(activeTimeMs * 0.009 + koi.phase) * 0.14;
-            ctx.save();
-            ctx.globalAlpha = 0.48;
-            ctx.translate(kCoord.x, kCoord.y);
-            ctx.rotate(ang);
-            ctx.drawImage(this._riverKoiSprites[koi.variant % this._riverKoiSprites.length], -kw * 0.5, -kh * 0.5, kw, kh);
-            ctx.restore();
-          }
-        }
-
-        // 1B. Focas Ultra Realistas nadando ágilmente por el cauce y dejando estelas de espuma en V
-        if (this._riverSwimmingSeals && this._riverSealSprites && this._riverSealSprites.length > 0) {
-          for (let sIdx = 0; sIdx < this._riverSwimmingSeals.length; sIdx++) {
-            const seal = this._riverSwimmingSeals[sIdx];
-            seal.lane += seal.vx * stepDt * (0.85 + curSpeed * 0.35);
-            seal.p += seal.vp * stepDt * (0.85 + curSpeed * 0.35);
-            if (seal.lane < 0.22) { seal.lane = 0.22; seal.vx = Math.abs(seal.vx); }
-            if (seal.lane > 1.78) { seal.lane = 1.78; seal.vx = -Math.abs(seal.vx); }
-            if (seal.p < 0.18) { seal.p = 0.18; seal.vp = Math.abs(seal.vp); }
-            if (seal.p > 0.84) { seal.p = 0.84; seal.vp = -Math.abs(seal.vp); }
-
-            const sCoord = this.getPerspectiveCoord(seal.lane, seal.p, this._coordScratch1);
-            const sw = 88 * sCoord.scale;
-            const sh = 55 * sCoord.scale;
-            const swimWiggle = Math.sin(activeTimeMs * 0.0085 + seal.phase) * 0.11;
-            const sAng = Math.atan2(seal.vp * 1.35, seal.vx) + swimWiggle;
-
-            ctx.save();
-            ctx.translate(sCoord.x, sCoord.y);
-            ctx.rotate(sAng);
-
-            // Estela hidrodinámica en V y anillos de agua alrededor de la foca
-            ctx.strokeStyle = 'rgba(224, 242, 254, 0.55)';
-            ctx.lineWidth = Math.max(1.2, 2.0 * sCoord.scale);
-            ctx.beginPath();
-            ctx.moveTo(sw * 0.36, 0);
-            ctx.quadraticCurveTo(0, -sh * 0.44, -sw * 0.58, -sh * (0.56 + 0.08 * Math.sin(activeTimeMs * 0.01 + sIdx)));
-            ctx.moveTo(sw * 0.36, 0);
-            ctx.quadraticCurveTo(0, sh * 0.44, -sw * 0.58, sh * (0.56 + 0.08 * Math.cos(activeTimeMs * 0.01 + sIdx)));
-            ctx.stroke();
-
-            ctx.globalAlpha = 0.92;
-            ctx.drawImage(this._riverSealSprites[seal.variant % this._riverSealSprites.length], -sw * 0.5, -sh * 0.5, sw, sh);
-            ctx.restore();
-          }
-        }
-
-        // 2. Pequeñas Olitas 3D Reactivas a la Velocidad agrupadas en 3 pases vectoriales (de 84 strokes a 3 strokes por frame = 0 tirones al acelerar)
-        const MAX_WAVELETS = 22;
-        ctx.lineCap = 'round';
-        // Pase 1: Seno oscuro bajo la cresta
-        ctx.strokeStyle = 'rgba(3, 36, 62, 0.44)';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        for (let wIdx = 0; wIdx < MAX_WAVELETS; wIdx++) {
-          const u0 = ((wIdx / MAX_WAVELETS) + riverFlowPhase * (1.0 + (wIdx % 3) * 0.14)) % 1.0;
-          if (u0 < 0.06 || u0 > 0.95) continue;
-          const p0 = Math.pow(u0, 1.7);
-          const wy = horizonY + (bottomY - horizonY) * p0;
-          const lanePos = 0.18 + ((wIdx * 0.754877) % 2.64);
-          const lateralOsc = Math.sin(activeTimeMs * 0.0038 + wIdx * 1.9) * 0.08;
-          const wx = getBoundaryX(lanePos + lateralOsc, wy);
-          const waveScale = (0.35 + 0.65 * p0) * (0.82 + speedExcite * 0.42);
-          const waveHalfW = (14 + (wIdx % 4) * 5.5) * waveScale;
-          const waveCrestH = (3.5 + (wIdx % 3) * 1.8 + speedExcite * 2.8) * waveScale;
-          ctx.moveTo(wx - waveHalfW * 0.92, wy + waveCrestH * 0.55);
-          ctx.quadraticCurveTo(wx, wy - waveCrestH * 0.45, wx + waveHalfW * 0.92, wy + waveCrestH * 0.55);
-        }
-        ctx.stroke();
-
-        // Pase 2: Cuerpo turquesa cristalino
-        ctx.strokeStyle = 'rgba(125, 211, 252, 0.64)';
-        ctx.lineWidth = 1.9;
-        ctx.beginPath();
-        for (let wIdx = 0; wIdx < MAX_WAVELETS; wIdx++) {
-          const u0 = ((wIdx / MAX_WAVELETS) + riverFlowPhase * (1.0 + (wIdx % 3) * 0.14)) % 1.0;
-          if (u0 < 0.06 || u0 > 0.95) continue;
-          const p0 = Math.pow(u0, 1.7);
-          const wy = horizonY + (bottomY - horizonY) * p0;
-          const lanePos = 0.18 + ((wIdx * 0.754877) % 2.64);
-          const lateralOsc = Math.sin(activeTimeMs * 0.0038 + wIdx * 1.9) * 0.08;
-          const wx = getBoundaryX(lanePos + lateralOsc, wy);
-          const waveScale = (0.35 + 0.65 * p0) * (0.82 + speedExcite * 0.42);
-          const waveHalfW = (14 + (wIdx % 4) * 5.5) * waveScale;
-          const waveCrestH = (3.5 + (wIdx % 3) * 1.8 + speedExcite * 2.8) * waveScale;
-          ctx.moveTo(wx - waveHalfW, wy + waveCrestH * 0.25);
-          ctx.quadraticCurveTo(wx, wy - waveCrestH, wx + waveHalfW, wy + waveCrestH * 0.25);
-        }
-        ctx.stroke();
-
-        // Pase 3: Cresta de espuma blanca rizada (Whitecap)
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.68)';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        for (let wIdx = 0; wIdx < MAX_WAVELETS; wIdx++) {
-          const u0 = ((wIdx / MAX_WAVELETS) + riverFlowPhase * (1.0 + (wIdx % 3) * 0.14)) % 1.0;
-          if (u0 < 0.06 || u0 > 0.95) continue;
-          const p0 = Math.pow(u0, 1.7);
-          const wy = horizonY + (bottomY - horizonY) * p0;
-          const lanePos = 0.18 + ((wIdx * 0.754877) % 2.64);
-          const lateralOsc = Math.sin(activeTimeMs * 0.0038 + wIdx * 1.9) * 0.08;
-          const wx = getBoundaryX(lanePos + lateralOsc, wy);
-          const waveScale = (0.35 + 0.65 * p0) * (0.82 + speedExcite * 0.42);
-          const waveHalfW = (14 + (wIdx % 4) * 5.5) * waveScale;
-          const waveCrestH = (3.5 + (wIdx % 3) * 1.8 + speedExcite * 2.8) * waveScale;
-          ctx.moveTo(wx - waveHalfW * 0.68, wy - waveCrestH * 0.12);
-          ctx.quadraticCurveTo(wx, wy - waveCrestH * 1.05, wx + waveHalfW * 0.68, wy - waveCrestH * 0.12);
-        }
-        ctx.stroke();
-
-        // 2B. Líneas de corriente rápida agrupadas en 1 solo path
-        const numStreaks = 14;
-        ctx.strokeStyle = 'rgba(224, 242, 254, 0.36)';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        for (let sIdx = 0; sIdx < numStreaks; sIdx++) {
-          const u0 = ((sIdx / numStreaks) + riverFlowPhase * 1.25) % 1.0;
-          const u1 = Math.min(1.0, u0 + (0.040 + 0.030 * Math.min(1.6, curSpeed)));
-          if (u1 <= u0 + 0.005) continue;
-          const p0 = Math.pow(u0, 1.7);
-          const p1 = Math.pow(u1, 1.7);
-          const y0 = horizonY + (bottomY - horizonY) * p0;
-          const y1 = horizonY + (bottomY - horizonY) * p1;
-          const laneFrac = ((sIdx * 0.618) % 2.6) + 0.2;
-          const sway = Math.sin(u0 * 12.0 + activeTimeMs * 0.004 + sIdx) * 0.05;
-          const x0 = getBoundaryX(laneFrac + sway, y0);
-          const x1 = getBoundaryX(laneFrac - sway, y1);
-          ctx.moveTo(x0, y0);
-          ctx.lineTo(x1, y1);
-        }
-        ctx.stroke();
-
-        // 3. Corrientes divisorias ondulantes de espuma viva entre los 3 carriles (agrupadas)
-        ctx.beginPath();
-        const steps = 16;
-        for (let l = 1; l <= 2; l++) {
-          for (let s = 0; s <= steps; s++) {
-            const u = s / steps;
-            const p = Math.pow(u, 1.7);
-            const ry = horizonY + (bottomY - horizonY) * p;
-            const rippleX = Math.sin(u * 14.0 - riverFlowPhase * Math.PI * 4 + l * 2.1) * ((2.8 + speedExcite * 2.0) * p);
-            const rx = getBoundaryX(l, ry) + rippleX;
-            if (s === 0) ctx.moveTo(rx, ry);
-            else ctx.lineTo(rx, ry);
-          }
-        }
-        ctx.strokeStyle = 'rgba(186, 230, 253, 0.36)';
-        ctx.lineWidth = 4.2;
-        ctx.stroke();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
-        ctx.lineWidth = 1.8;
-        ctx.stroke();
-      } else if (isHighwayTrack) {
-        const roadScroll = ((cTime >= 0 ? cTime : safePerfNow) * 0.0014) % 1.0;
-        const kerbSegs = 18;
-        for (let k = 0; k < kerbSegs; k++) {
-          const u0 = (k / kerbSegs + roadScroll) % 1.0;
-          const u1 = Math.min(1.0, u0 + (1.0 / kerbSegs));
-          if (u1 <= u0) continue;
-          const p0 = Math.pow(u0, 1.7);
-          const p1 = Math.pow(u1, 1.7);
-          const y0 = horizonY + (bottomY - horizonY) * p0;
-          const y1 = horizonY + (bottomY - horizonY) * p1;
-          ctx.fillStyle = (k % 2 === 0) ? '#ef4444' : '#f8fafc';
-
-          // Piano izquierdo
-          ctx.beginPath();
-          ctx.moveTo(getBoundaryX(0, y0), y0);
-          ctx.lineTo(getBoundaryX(0.11, y0), y0);
-          ctx.lineTo(getBoundaryX(0.11, y1), y1);
-          ctx.lineTo(getBoundaryX(0, y1), y1);
-          ctx.closePath();
-          ctx.fill();
-
-          // Piano derecho
-          ctx.beginPath();
-          ctx.moveTo(getBoundaryX(2.89, y0), y0);
-          ctx.lineTo(getBoundaryX(3, y0), y0);
-          ctx.lineTo(getBoundaryX(3, y1), y1);
-          ctx.lineTo(getBoundaryX(2.89, y1), y1);
-          ctx.closePath();
+        if (this._trackEdgeShadowGrad && !isHighwayTrack && !isRiverTrack && !isMushTrack) {
+          ctx.fillStyle = this._trackEdgeShadowGrad;
           ctx.fill();
         }
 
-        // Líneas discontinuas blancas de autopista dividiendo los 3 carriles con escorzo 3D
-        const dashCount = 11;
-        ctx.fillStyle = '#f8fafc';
-        for (let d = 0; d < dashCount; d++) {
-          const uStart = ((d / dashCount) + roadScroll) % 1.0;
-          const uEnd = Math.min(1.0, uStart + (0.48 / dashCount));
-          if (uEnd <= uStart + 0.005) continue;
-          const p0 = Math.pow(uStart, 1.7);
-          const p1 = Math.pow(uEnd, 1.7);
-          const y0 = horizonY + (bottomY - horizonY) * p0;
-          const y1 = horizonY + (bottomY - horizonY) * p1;
-          const w0 = 1.2 + 2.8 * p0;
-          const w1 = 1.2 + 2.8 * p1;
+        ctx.fillStyle = isRiverTrack
+          ? 'rgba(125, 211, 252, 0.16)'
+          : (isHighwayTrack
+              ? 'rgba(255, 255, 255, 0.045)'
+              : (isMushTrack ? 'rgba(255, 255, 255, 0.56)' : 'rgba(255, 255, 255, 0.38)'));
+        ctx.beginPath();
+        for (let l = 0; l < nLanes; l++) {
+          ctx.moveTo(this.getLaneBoundaryX(l + 0.28, horizonY), horizonY);
+          ctx.lineTo(this.getLaneBoundaryX(l + 0.72, horizonY), horizonY);
+          ctx.lineTo(this.getLaneBoundaryX(l + 0.72, bottomY), bottomY);
+          ctx.lineTo(this.getLaneBoundaryX(l + 0.28, bottomY), bottomY);
+          ctx.closePath();
+        }
+        ctx.fill();
 
+        if (isRiverTrack) {
+          if (!this._riverAssetsReady) {
+            this.initRiverModeAssets();
+            this._prepareRiverChoreography();
+          }
+          const activeTimeMs = cTime >= 0 ? cTime : safePerfNow;
+          const riverFlowPos = this._getRiverFlowPos(activeTimeMs);
+          const riverFlowPhase = Math.max(0, riverFlowPos * 0.00105);
+          const curSpeed = this._getRiverSpeedMult(activeTimeMs);
+          const speedExcite = Math.max(0, Math.min(1.6, (curSpeed - 0.72) / 0.85));
+          const stepDt = Math.min(0.033, Math.max(0.004, this._frameDt || 0.016));
+
+          ctx.fillStyle = 'rgba(2, 18, 34, 0.38)';
+          ctx.beginPath();
+          ctx.moveTo(tL_top, horizonY);
+          ctx.lineTo(this.getLaneBoundaryX(0.24, horizonY), horizonY);
+          ctx.lineTo(this.getLaneBoundaryX(0.24, bottomY), bottomY);
+          ctx.lineTo(tL_bot, bottomY);
+          ctx.closePath();
+          ctx.moveTo(this.getLaneBoundaryX(2.76, horizonY), horizonY);
+          ctx.lineTo(tR_top, horizonY);
+          ctx.lineTo(tR_bot, bottomY);
+          ctx.lineTo(this.getLaneBoundaryX(2.76, bottomY), bottomY);
+          ctx.closePath();
+          ctx.fill();
+
+          const causticBands = 12;
+          ctx.strokeStyle = 'rgba(165, 243, 252, 0.11)';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          for (let cb = 0; cb < causticBands; cb++) {
+            const u0 = ((cb / causticBands) + riverFlowPhase * 0.82) % 1.0;
+            if (u0 < 0.06 || u0 > 0.95) continue;
+            const p0 = Math.pow(u0, 1.7);
+            const cy = horizonY + (bottomY - horizonY) * p0;
+            const lx = this.getLaneBoundaryX(0.15, cy);
+            const rx = this.getLaneBoundaryX(2.85, cy);
+            const wSpan = rx - lx;
+            const waveY = (3 + 7 * p0) * Math.sin(activeTimeMs * 0.0045 + cb * 1.7);
+            ctx.moveTo(lx, cy);
+            ctx.bezierCurveTo(lx + wSpan * 0.33, cy + waveY, lx + wSpan * 0.66, cy - waveY, rx, cy + waveY * 0.4);
+          }
+          ctx.stroke();
+
+          if (this._riverSwimmingKoi && this._riverKoiSprites && this._riverKoiSprites.length > 0) {
+            for (let k = 0; k < this._riverSwimmingKoi.length; k++) {
+              const koi = this._riverSwimmingKoi[k];
+              koi.lane += koi.vx * stepDt * curSpeed;
+              koi.p += koi.vp * stepDt * curSpeed;
+              if (koi.lane < 0.18 || koi.lane > 1.82) koi.vx = -koi.vx;
+              if (koi.p < 0.14 || koi.p > 0.88) koi.vp = -koi.vp;
+              const kCoord = this.getPerspectiveCoord(koi.lane, koi.p, this._coordScratch1);
+              const kw = 46 * kCoord.scale;
+              const kh = 30 * kCoord.scale;
+              const ang = Math.atan2(koi.vp * 1.4, koi.vx) + Math.sin(activeTimeMs * 0.009 + koi.phase) * 0.14;
+              ctx.save();
+              ctx.globalAlpha = 0.48;
+              ctx.translate(kCoord.x, kCoord.y);
+              ctx.rotate(ang);
+              ctx.drawImage(this._riverKoiSprites[koi.variant % this._riverKoiSprites.length], -kw * 0.5, -kh * 0.5, kw, kh);
+              ctx.restore();
+            }
+          }
+
+          if (this._riverSwimmingSeals && this._riverSealSprites && this._riverSealSprites.length > 0) {
+            for (let sIdx = 0; sIdx < this._riverSwimmingSeals.length; sIdx++) {
+              const seal = this._riverSwimmingSeals[sIdx];
+              seal.lane += seal.vx * stepDt * (0.85 + curSpeed * 0.35);
+              seal.p += seal.vp * stepDt * (0.85 + curSpeed * 0.35);
+              if (seal.lane < 0.22) { seal.lane = 0.22; seal.vx = Math.abs(seal.vx); }
+              if (seal.lane > 1.78) { seal.lane = 1.78; seal.vx = -Math.abs(seal.vx); }
+              if (seal.p < 0.18) { seal.p = 0.18; seal.vp = Math.abs(seal.vp); }
+              if (seal.p > 0.84) { seal.p = 0.84; seal.vp = -Math.abs(seal.vp); }
+
+              const sCoord = this.getPerspectiveCoord(seal.lane, seal.p, this._coordScratch1);
+              const sw = 88 * sCoord.scale;
+              const sh = 55 * sCoord.scale;
+              const swimWiggle = Math.sin(activeTimeMs * 0.0085 + seal.phase) * 0.11;
+              const sAng = Math.atan2(seal.vp * 1.35, seal.vx) + swimWiggle;
+
+              ctx.save();
+              ctx.translate(sCoord.x, sCoord.y);
+              ctx.rotate(sAng);
+
+              ctx.strokeStyle = 'rgba(224, 242, 254, 0.55)';
+              ctx.lineWidth = Math.max(1.2, 2.0 * sCoord.scale);
+              ctx.beginPath();
+              ctx.moveTo(sw * 0.36, 0);
+              ctx.quadraticCurveTo(0, -sh * 0.44, -sw * 0.58, -sh * (0.56 + 0.08 * Math.sin(activeTimeMs * 0.01 + sIdx)));
+              ctx.moveTo(sw * 0.36, 0);
+              ctx.quadraticCurveTo(0, sh * 0.44, -sw * 0.58, sh * (0.56 + 0.08 * Math.cos(activeTimeMs * 0.01 + sIdx)));
+              ctx.stroke();
+
+              ctx.globalAlpha = 0.92;
+              ctx.drawImage(this._riverSealSprites[seal.variant % this._riverSealSprites.length], -sw * 0.5, -sh * 0.5, sw, sh);
+              ctx.restore();
+            }
+          }
+
+          const MAX_WAVELETS = 22;
+          ctx.lineCap = 'round';
+          ctx.strokeStyle = 'rgba(3, 36, 62, 0.44)';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          for (let wIdx = 0; wIdx < MAX_WAVELETS; wIdx++) {
+            const u0 = ((wIdx / MAX_WAVELETS) + riverFlowPhase * (1.0 + (wIdx % 3) * 0.14)) % 1.0;
+            if (u0 < 0.06 || u0 > 0.95) continue;
+            const p0 = Math.pow(u0, 1.7);
+            const wy = horizonY + (bottomY - horizonY) * p0;
+            const lanePos = 0.18 + ((wIdx * 0.754877) % 2.64);
+            const lateralOsc = Math.sin(activeTimeMs * 0.0038 + wIdx * 1.9) * 0.08;
+            const wx = this.getLaneBoundaryX(lanePos + lateralOsc, wy);
+            const waveScale = (0.35 + 0.65 * p0) * (0.82 + speedExcite * 0.42);
+            const waveHalfW = (14 + (wIdx % 4) * 5.5) * waveScale;
+            const waveCrestH = (3.5 + (wIdx % 3) * 1.8 + speedExcite * 2.8) * waveScale;
+            ctx.moveTo(wx - waveHalfW * 0.92, wy + waveCrestH * 0.55);
+            ctx.quadraticCurveTo(wx, wy - waveCrestH * 0.45, wx + waveHalfW * 0.92, wy + waveCrestH * 0.55);
+          }
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(125, 211, 252, 0.64)';
+          ctx.lineWidth = 1.9;
+          ctx.beginPath();
+          for (let wIdx = 0; wIdx < MAX_WAVELETS; wIdx++) {
+            const u0 = ((wIdx / MAX_WAVELETS) + riverFlowPhase * (1.0 + (wIdx % 3) * 0.14)) % 1.0;
+            if (u0 < 0.06 || u0 > 0.95) continue;
+            const p0 = Math.pow(u0, 1.7);
+            const wy = horizonY + (bottomY - horizonY) * p0;
+            const lanePos = 0.18 + ((wIdx * 0.754877) % 2.64);
+            const lateralOsc = Math.sin(activeTimeMs * 0.0038 + wIdx * 1.9) * 0.08;
+            const wx = this.getLaneBoundaryX(lanePos + lateralOsc, wy);
+            const waveScale = (0.35 + 0.65 * p0) * (0.82 + speedExcite * 0.42);
+            const waveHalfW = (14 + (wIdx % 4) * 5.5) * waveScale;
+            const waveCrestH = (3.5 + (wIdx % 3) * 1.8 + speedExcite * 2.8) * waveScale;
+            ctx.moveTo(wx - waveHalfW, wy + waveCrestH * 0.25);
+            ctx.quadraticCurveTo(wx, wy - waveCrestH, wx + waveHalfW, wy + waveCrestH * 0.25);
+          }
+          ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.68)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          for (let wIdx = 0; wIdx < MAX_WAVELETS; wIdx++) {
+            const u0 = ((wIdx / MAX_WAVELETS) + riverFlowPhase * (1.0 + (wIdx % 3) * 0.14)) % 1.0;
+            if (u0 < 0.06 || u0 > 0.95) continue;
+            const p0 = Math.pow(u0, 1.7);
+            const wy = horizonY + (bottomY - horizonY) * p0;
+            const lanePos = 0.18 + ((wIdx * 0.754877) % 2.64);
+            const lateralOsc = Math.sin(activeTimeMs * 0.0038 + wIdx * 1.9) * 0.08;
+            const wx = this.getLaneBoundaryX(lanePos + lateralOsc, wy);
+            const waveScale = (0.35 + 0.65 * p0) * (0.82 + speedExcite * 0.42);
+            const waveHalfW = (14 + (wIdx % 4) * 5.5) * waveScale;
+            const waveCrestH = (3.5 + (wIdx % 3) * 1.8 + speedExcite * 2.8) * waveScale;
+            ctx.moveTo(wx - waveHalfW * 0.68, wy - waveCrestH * 0.12);
+            ctx.quadraticCurveTo(wx, wy - waveCrestH * 1.05, wx + waveHalfW * 0.68, wy - waveCrestH * 0.12);
+          }
+          ctx.stroke();
+
+          const numStreaks = 14;
+          ctx.strokeStyle = 'rgba(224, 242, 254, 0.36)';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          for (let sIdx = 0; sIdx < numStreaks; sIdx++) {
+            const u0 = ((sIdx / numStreaks) + riverFlowPhase * 1.25) % 1.0;
+            const u1 = Math.min(1.0, u0 + (0.040 + 0.030 * Math.min(1.6, curSpeed)));
+            if (u1 <= u0 + 0.005) continue;
+            const p0 = Math.pow(u0, 1.7);
+            const p1 = Math.pow(u1, 1.7);
+            const y0 = horizonY + (bottomY - horizonY) * p0;
+            const y1 = horizonY + (bottomY - horizonY) * p1;
+            const laneFrac = ((sIdx * 0.618) % 2.6) + 0.2;
+            const sway = Math.sin(u0 * 12.0 + activeTimeMs * 0.004 + sIdx) * 0.05;
+            ctx.moveTo(this.getLaneBoundaryX(laneFrac + sway, y0), y0);
+            ctx.lineTo(this.getLaneBoundaryX(laneFrac - sway, y1), y1);
+          }
+          ctx.stroke();
+
+          ctx.beginPath();
+          const steps = 16;
           for (let l = 1; l <= 2; l++) {
-            const x0 = getBoundaryX(l, y0);
-            const x1 = getBoundaryX(l, y1);
+            for (let s = 0; s <= steps; s++) {
+              const u = s / steps;
+              const p = Math.pow(u, 1.7);
+              const ry = horizonY + (bottomY - horizonY) * p;
+              const rippleX = Math.sin(u * 14.0 - riverFlowPhase * Math.PI * 4 + l * 2.1) * ((2.8 + speedExcite * 2.0) * p);
+              const rx = this.getLaneBoundaryX(l, ry) + rippleX;
+              if (s === 0) ctx.moveTo(rx, ry);
+              else ctx.lineTo(rx, ry);
+            }
+          }
+          ctx.strokeStyle = 'rgba(186, 230, 253, 0.36)';
+          ctx.lineWidth = 4.2;
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+        } else if (isHighwayTrack) {
+          const roadScroll = ((cTime >= 0 ? cTime : safePerfNow) * 0.0014) % 1.0;
+          const kerbSegs = 18;
+          for (let k = 0; k < kerbSegs; k++) {
+            const u0 = (k / kerbSegs + roadScroll) % 1.0;
+            const u1 = Math.min(1.0, u0 + (1.0 / kerbSegs));
+            if (u1 <= u0) continue;
+            const p0 = Math.pow(u0, 1.7);
+            const p1 = Math.pow(u1, 1.7);
+            const y0 = horizonY + (bottomY - horizonY) * p0;
+            const y1 = horizonY + (bottomY - horizonY) * p1;
+            ctx.fillStyle = (k % 2 === 0) ? '#ef4444' : '#f8fafc';
+
             ctx.beginPath();
-            ctx.moveTo(x0 - w0, y0);
-            ctx.lineTo(x0 + w0, y0);
-            ctx.lineTo(x1 + w1, y1);
-            ctx.lineTo(x1 - w1, y1);
+            ctx.moveTo(this.getLaneBoundaryX(0, y0), y0);
+            ctx.lineTo(this.getLaneBoundaryX(0.11, y0), y0);
+            ctx.lineTo(this.getLaneBoundaryX(0.11, y1), y1);
+            ctx.lineTo(this.getLaneBoundaryX(0, y1), y1);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.moveTo(this.getLaneBoundaryX(2.89, y0), y0);
+            ctx.lineTo(this.getLaneBoundaryX(3, y0), y0);
+            ctx.lineTo(this.getLaneBoundaryX(3, y1), y1);
+            ctx.lineTo(this.getLaneBoundaryX(2.89, y1), y1);
             ctx.closePath();
             ctx.fill();
           }
-        }
-      } else {
-        // A4. Oclusión ambiental interna a lo largo de los bordes laterales en perspectiva 3D
-        ctx.fillStyle = 'rgba(30, 41, 59, 0.16)';
-        ctx.beginPath();
-        // Borde interior izquierdo
-        ctx.moveTo(tL_top, horizonY);
-        ctx.lineTo(getBoundaryX(0.14, horizonY), horizonY);
-        ctx.lineTo(getBoundaryX(0.14, bottomY), bottomY);
-        ctx.lineTo(tL_bot, bottomY);
-        ctx.closePath();
-        // Borde interior derecho
-        ctx.moveTo(getBoundaryX(nLanes - 0.14, horizonY), horizonY);
-        ctx.lineTo(tR_top, horizonY);
-        ctx.lineTo(tR_bot, bottomY);
-        ctx.lineTo(getBoundaryX(nLanes - 0.14, bottomY), bottomY);
-        ctx.closePath();
-        ctx.fill();
 
-        // B. Líneas de compás en perspectiva 3D agrupadas en 3 pases estáticos (de 18 strokes + 18 string allocs a 3 strokes Zero-GC)
-        const numRungs = 20;
-        const rungSpan = bottomY - horizonY;
-        const rungBands = [
-          { from: 2, to: 8, style: 'rgba(71, 85, 105, 0.04)', width: 0.9 },
-          { from: 8, to: 14, style: 'rgba(71, 85, 105, 0.09)', width: 1.15 },
-          { from: 14, to: numRungs, style: 'rgba(71, 85, 105, 0.15)', width: 1.4 }
-        ];
-        for (let bIdx = 0; bIdx < 3; bIdx++) {
-          const band = rungBands[bIdx];
-          ctx.strokeStyle = band.style;
-          ctx.lineWidth = band.width;
-          ctx.beginPath();
-          for (let r = band.from; r < band.to; r++) {
-            const p = Math.pow(r / numRungs, 2.25);
-            const ry = horizonY + rungSpan * p;
-            ctx.moveTo(getBoundaryX(0, ry) + 2, ry);
-            ctx.lineTo(getBoundaryX(nLanes, ry) - 2, ry);
+          const dashCount = 11;
+          ctx.fillStyle = '#f8fafc';
+          for (let d = 0; d < dashCount; d++) {
+            const uStart = ((d / dashCount) + roadScroll) % 1.0;
+            const uEnd = Math.min(1.0, uStart + (0.48 / dashCount));
+            if (uEnd <= uStart + 0.005) continue;
+            const p0 = Math.pow(uStart, 1.7);
+            const p1 = Math.pow(uEnd, 1.7);
+            const y0 = horizonY + (bottomY - horizonY) * p0;
+            const y1 = horizonY + (bottomY - horizonY) * p1;
+            const w0 = 1.2 + 2.8 * p0;
+            const w1 = 1.2 + 2.8 * p1;
+
+            for (let l = 1; l <= 2; l++) {
+              const x0 = this.getLaneBoundaryX(l, y0);
+              const x1 = this.getLaneBoundaryX(l, y1);
+              ctx.beginPath();
+              ctx.moveTo(x0 - w0, y0);
+              ctx.lineTo(x0 + w0, y0);
+              ctx.lineTo(x1 + w1, y1);
+              ctx.lineTo(x1 - w1, y1);
+              ctx.closePath();
+              ctx.fill();
+            }
           }
-          ctx.stroke();
-        }
+        } else {
+          ctx.fillStyle = 'rgba(30, 41, 59, 0.16)';
+          ctx.beginPath();
+          ctx.moveTo(tL_top, horizonY);
+          ctx.lineTo(this.getLaneBoundaryX(0.14, horizonY), horizonY);
+          ctx.lineTo(this.getLaneBoundaryX(0.14, bottomY), bottomY);
+          ctx.lineTo(tL_bot, bottomY);
+          ctx.closePath();
+          ctx.moveTo(this.getLaneBoundaryX(nLanes - 0.14, horizonY), horizonY);
+          ctx.lineTo(tR_top, horizonY);
+          ctx.lineTo(tR_bot, bottomY);
+          ctx.lineTo(this.getLaneBoundaryX(nLanes - 0.14, bottomY), bottomY);
+          ctx.closePath();
+          ctx.fill();
 
-        // C. Hendiduras divisorias de carril grabadas en 3D (Sombra de surco + Bisel especular blanco)
-        // En Modo Espejo activo, las líneas rectas se detienen donde empieza la torsión 3D de los carriles
-        const mirrorP = (this.isMirrorModeActive || (typeof window !== 'undefined' && window.isMirrorModeActive))
-          ? (this._mirrorPhaseProgress || 0)
-          : 0;
-        const straightEndY = mirrorP > 0.05
-          ? (horizonY + (hitY - horizonY) * 0.30)
-          : bottomY;
+          const numRungs = 20;
+          const rungSpan = bottomY - horizonY;
+          const rungStyles = ['rgba(71, 85, 105, 0.04)', 'rgba(71, 85, 105, 0.09)', 'rgba(71, 85, 105, 0.15)'];
+          const rungWidths = [0.9, 1.15, 1.4];
+          const rungRanges = [2, 8, 14, numRungs];
+          for (let bIdx = 0; bIdx < 3; bIdx++) {
+            ctx.strokeStyle = rungStyles[bIdx];
+            ctx.lineWidth = rungWidths[bIdx];
+            ctx.beginPath();
+            for (let r = rungRanges[bIdx]; r < rungRanges[bIdx + 1]; r++) {
+              const ry = horizonY + rungSpan * Math.pow(r / numRungs, 2.25);
+              ctx.moveTo(this.getLaneBoundaryX(0, ry) + 2, ry);
+              ctx.lineTo(this.getLaneBoundaryX(nLanes, ry) - 2, ry);
+            }
+            ctx.stroke();
+          }
 
-        ctx.strokeStyle = 'rgba(51, 65, 85, 0.34)';
-        ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        for (let l = 1; l < nLanes; l++) {
-          ctx.moveTo(getBoundaryX(l, horizonY), horizonY);
-          ctx.lineTo(getBoundaryX(l, straightEndY), straightEndY);
-        }
-        ctx.stroke();
+          const straightEndY = mirrorP > 0.05 ? (horizonY + (hitY - horizonY) * 0.30) : bottomY;
 
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        for (let l = 1; l < nLanes; l++) {
-          ctx.moveTo(getBoundaryX(l, horizonY) + 1.4, horizonY);
-          ctx.lineTo(getBoundaryX(l, straightEndY) + 1.8, straightEndY);
-        }
-        ctx.stroke();
-
-        if (mirrorP > 0.05 && mirrorP < 0.99) {
-          const restAlpha = (1 - mirrorP);
-          ctx.strokeStyle = `rgba(51, 65, 85, ${(0.34 * restAlpha).toFixed(3)})`;
+          ctx.strokeStyle = 'rgba(51, 65, 85, 0.34)';
           ctx.lineWidth = 2.4;
           ctx.beginPath();
           for (let l = 1; l < nLanes; l++) {
-            ctx.moveTo(getBoundaryX(l, straightEndY), straightEndY);
-            ctx.lineTo(getBoundaryX(l, bottomY), bottomY);
+            ctx.moveTo(this.getLaneBoundaryX(l, horizonY), horizonY);
+            ctx.lineTo(this.getLaneBoundaryX(l, straightEndY), straightEndY);
           }
           ctx.stroke();
+
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          for (let l = 1; l < nLanes; l++) {
+            ctx.moveTo(this.getLaneBoundaryX(l, horizonY) + 1.4, horizonY);
+            ctx.lineTo(this.getLaneBoundaryX(l, straightEndY) + 1.8, straightEndY);
+          }
+          ctx.stroke();
+
+          if (mirrorP > 0.05 && mirrorP < 0.99) {
+            ctx.strokeStyle = hexToRgba('#334155', 0.34 * (1 - mirrorP));
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            for (let l = 1; l < nLanes; l++) {
+              ctx.moveTo(this.getLaneBoundaryX(l, straightEndY), straightEndY);
+              ctx.lineTo(this.getLaneBoundaryX(l, bottomY), bottomY);
+            }
+            ctx.stroke();
+          }
+        }
+
+        if (this._trackHorizonShadowGrad) {
+          const shadowEndY = horizonY + (hitY - horizonY) * 0.30;
+          ctx.fillStyle = this._trackHorizonShadowGrad;
+          ctx.beginPath();
+          ctx.moveTo(tL_top - 1, horizonY);
+          ctx.lineTo(tR_top + 1, horizonY);
+          ctx.lineTo(this.getLaneBoundaryX(nLanes, shadowEndY) + 1, shadowEndY);
+          ctx.lineTo(this.getLaneBoundaryX(0, shadowEndY) - 1, shadowEndY);
+          ctx.closePath();
+          ctx.fill();
         }
       }
 
-      // D. SOMBRA 3D DIFUMINADA AL FINAL DE LA PISTA (Horizonte profundo sin bloques negros)
-      if (this._trackHorizonShadowGrad) {
-        const shadowEndY = horizonY + (hitY - horizonY) * 0.30;
-        const sL_bot = getBoundaryX(0, shadowEndY);
-        const sR_bot = getBoundaryX(nLanes, shadowEndY);
-        ctx.save();
-        ctx.fillStyle = this._trackHorizonShadowGrad;
-        ctx.beginPath();
-        ctx.moveTo(tL_top - 1, horizonY);
-        ctx.lineTo(tR_top + 1, horizonY);
-        ctx.lineTo(sR_bot + 1, shadowEndY);
-        ctx.lineTo(sL_bot - 1, shadowEndY);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // 2. RESPLANDOR DIFUMINADO EN EL CARRIL AL TOCAR UNA TECLA (Color exacto de PERFECT+, PERFECT, GREAT, GOOD - 0 Gradient Allocs por frame)
-      const hitGradCacheKey = `${this.width}_${hitY}_${horizonY}_${nLanes}`;
-      if (!this._laneTapGradCache || this._laneTapGradCacheKey !== hitGradCacheKey) {
+      // 2. RESPLANDOR DIFUMINADO EN EL CARRIL AL TOCAR UNA TECLA (Cache numerico: 0 string allocs por frame)
+      if (!this._laneTapGradCache || this._laneTapCacheW !== this.width || this._laneTapCacheHitY !== hitY || this._laneTapCacheLanes !== nLanes) {
         this._laneTapGradCache = new Map();
-        this._laneTapGradCacheKey = hitGradCacheKey;
+        this._laneTapCacheW = this.width;
+        this._laneTapCacheHitY = hitY;
+        this._laneTapCacheLanes = nLanes;
       }
 
       for (let l = 0; l < nLanes; l++) {
@@ -17265,16 +17448,16 @@ class BeatstarEngine {
             : Math.min(1.0, Math.max(flashTimer / 0.28, glow * 0.75));
           const easeGlow = Math.pow(intensity, 0.85);
 
-          const cKey = `${l}_${flashCol}`;
+          const cKey = l + '_' + flashCol;
           let cached = this._laneTapGradCache.get(cKey);
           if (!cached) {
             const rgb = hexToRgb(flashCol);
             const auraTopY = horizonY + (hitY - horizonY) * 0.22;
             const auraBotY = hitY + 30;
-            const aL_top = getBoundaryX(l, auraTopY);
-            const aR_top = getBoundaryX(l + 1, auraTopY);
-            const aL_bot = getBoundaryX(l, auraBotY);
-            const aR_bot = getBoundaryX(l + 1, auraBotY);
+            const aL_top = this.getLaneBoundaryX(l, auraTopY);
+            const aR_top = this.getLaneBoundaryX(l + 1, auraTopY);
+            const aL_bot = this.getLaneBoundaryX(l, auraBotY);
+            const aR_bot = this.getLaneBoundaryX(l + 1, auraBotY);
 
             const vGrad = ctx.createLinearGradient(0, auraBotY, 0, auraTopY);
             vGrad.addColorStop(0.00, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.62)`);
@@ -17284,8 +17467,8 @@ class BeatstarEngine {
             vGrad.addColorStop(0.78, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.06)`);
             vGrad.addColorStop(1.00, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.000)`);
 
-            const hitCx = (getBoundaryX(l, hitY) + getBoundaryX(l + 1, hitY)) * 0.5;
-            const laneWAtHit = Math.max(30, getBoundaryX(l + 1, hitY) - getBoundaryX(l, hitY));
+            const hitCx = (this.getLaneBoundaryX(l, hitY) + this.getLaneBoundaryX(l + 1, hitY)) * 0.5;
+            const laneWAtHit = Math.max(30, this.getLaneBoundaryX(l + 1, hitY) - this.getLaneBoundaryX(l, hitY));
             const bloomCy = hitY - 8;
             const bloomRadius = laneWAtHit * 0.95;
 
@@ -17302,10 +17485,7 @@ class BeatstarEngine {
             }
           }
 
-          ctx.save();
           ctx.globalAlpha = easeGlow;
-
-          // A. Degradado longitudinal ultra-difuminado que nace en el receptor y se disipa suavemente por el carril
           ctx.fillStyle = cached.vGrad;
           ctx.beginPath();
           ctx.moveTo(cached.aL_top, cached.auraTopY);
@@ -17315,11 +17495,9 @@ class BeatstarEngine {
           ctx.closePath();
           ctx.fill();
 
-          // B. Nebulosa elíptica radial difuminada centrada en la zona de impacto del carril
           ctx.fillStyle = cached.rGrad;
           ctx.fill();
-
-          ctx.restore();
+          ctx.globalAlpha = 1.0;
         }
       }
 
@@ -17379,12 +17557,12 @@ class BeatstarEngine {
           const waveR = 0.45 + 0.55 * Math.cos(p * 11.0 - activeTimeMs * 0.007 + j * 1.3);
           const jetReachL = (10 + 34 * p) * waveL * (1.0 + beatPulse * 0.45 + surgeL * 0.55 + speedExcite * 0.30);
           const jetReachR = (10 + 34 * p) * waveR * (1.0 + beatPulse * 0.45 + surgeR * 0.55 + speedExcite * 0.30);
-          const xL = getBoundaryX(0, yPos);
-          const xR = getBoundaryX(3, yPos);
+          const xL = this.getLaneBoundaryX(0, yPos);
+          const xR = this.getLaneBoundaryX(3, yPos);
 
           ctx.strokeStyle = (j % 2 === 0)
-            ? `rgba(186, 230, 253, ${(0.28 + beatPulse * 0.18).toFixed(2)})`
-            : `rgba(56, 189, 248, ${(0.24 + speedExcite * 0.16).toFixed(2)})`;
+            ? hexToRgba('#bae6fd', 0.28 + beatPulse * 0.18)
+            : hexToRgba('#38bdf8', 0.24 + speedExcite * 0.16);
           ctx.lineWidth = 2.4 + 3.2 * p;
           ctx.beginPath();
           ctx.moveTo(xL + 2, yPos);
@@ -17410,7 +17588,7 @@ class BeatstarEngine {
             const p = Math.pow(u, 1.65);
             const fy = horizonY + (bottomY - horizonY) * p;
             const foamOsc = Math.sin(u * 18.0 - riverFlowPhase * Math.PI * 6 + side * 2.4) * (3.5 + speedExcite * 2.5) * p;
-            const fxPos = getBoundaryX(edgeIdx, fy) + sign * (3.0 * p) + foamOsc;
+            const fxPos = this.getLaneBoundaryX(edgeIdx, fy) + sign * (3.0 * p) + foamOsc;
             if (s === 0) ctx.moveTo(fxPos, fy);
             else ctx.lineTo(fxPos, fy);
           }
@@ -17433,7 +17611,7 @@ class BeatstarEngine {
 
           for (let side = 0; side < 2; side++) {
             const isLeft = side === 0;
-            const bx = getBoundaryX(isLeft ? 0 : 3, ry) + (isLeft ? -rW * 0.42 : rW * 0.42);
+            const bx = this.getLaneBoundaryX(isLeft ? 0 : 3, ry) + (isLeft ? -rW * 0.42 : rW * 0.42);
 
             // Anillo de espuma blanca rompiendo alrededor de cada peñasco
             ctx.fillStyle = 'rgba(224, 242, 254, 0.72)';
@@ -17479,7 +17657,7 @@ class BeatstarEngine {
             const uPad = (pad.p + riverFlowPhase * 0.5) % 1.0;
             const pPad = Math.pow(uPad, 1.7);
             const py = horizonY + (bottomY - horizonY) * pPad;
-            const px = getBoundaryX(pad.side === 0 ? 0.14 : 2.86, py);
+            const px = this.getLaneBoundaryX(pad.side === 0 ? 0.14 : 2.86, py);
             const pSc = (0.45 + 0.55 * pPad) * 34;
             ctx.save();
             ctx.translate(px, py);
@@ -17499,7 +17677,7 @@ class BeatstarEngine {
             const sy = horizonY + (bottomY - horizonY) * pSeal;
             const isLeft = bSeal.side === 0;
             const sc = (0.44 + 0.68 * pSeal);
-            const sx = getBoundaryX(isLeft ? 0.04 : 2.96, sy) + (isLeft ? -8 * sc : 8 * sc);
+            const sx = this.getLaneBoundaryX(isLeft ? 0.04 : 2.96, sy) + (isLeft ? -8 * sc : 8 * sc);
             const bobY = Math.sin(activeTimeMs * 0.0042 + bSeal.bobPhase) * 3.5 * sc;
             const headTilt = Math.sin(activeTimeMs * 0.0028 + bSeal.bobPhase) * 0.08;
             const sprite = this._riverSealBustSprites[bSeal.variant % this._riverSealBustSprites.length];
@@ -17516,40 +17694,34 @@ class BeatstarEngine {
 
         ctx.restore();
       } else {
-        // 3. BISEL METÁLICO 3D DE PRECISIÓN EN LOS BORDES DE LA AUTOPISTA (Estilo Beatstar Original)
+        // 3. BISEL METÁLICO 3D DE PRECISIÓN EN LOS BORDES DE LA AUTOPISTA (Ya horneado en _staticTrackSprite si bakedSideRails === true)
         const railTopW = 5.0;
         const railBotW = 14.0;
 
-        ctx.save();
-        ctx.fillStyle = '#0d1322';
-        // Bisel lateral izquierdo
-        ctx.beginPath();
-        ctx.moveTo(tL_top, horizonY);
-        ctx.lineTo(Math.max(0, tL_top - railTopW), horizonY);
-        ctx.lineTo(Math.max(0, tL_bot - railBotW), bottomY);
-        ctx.lineTo(tL_bot, bottomY);
-        ctx.closePath();
-        ctx.fill();
+        if (!bakedSideRails) {
+          ctx.fillStyle = '#0d1322';
+          ctx.beginPath();
+          ctx.moveTo(tL_top, horizonY);
+          ctx.lineTo(Math.max(0, tL_top - railTopW), horizonY);
+          ctx.lineTo(Math.max(0, tL_bot - railBotW), bottomY);
+          ctx.lineTo(tL_bot, bottomY);
+          ctx.closePath();
+          ctx.moveTo(tR_top, horizonY);
+          ctx.lineTo(Math.min(this.width, tR_top + railTopW), horizonY);
+          ctx.lineTo(Math.min(this.width, tR_bot + railBotW), bottomY);
+          ctx.lineTo(tR_bot, bottomY);
+          ctx.closePath();
+          ctx.fill();
 
-        // Bisel lateral derecho
-        ctx.beginPath();
-        ctx.moveTo(tR_top, horizonY);
-        ctx.lineTo(Math.min(this.width, tR_top + railTopW), horizonY);
-        ctx.lineTo(Math.min(this.width, tR_bot + railBotW), bottomY);
-        ctx.lineTo(tR_bot, bottomY);
-        ctx.closePath();
-        ctx.fill();
-
-        // Arista exterior cromada de los raíles 3D
-        ctx.strokeStyle = 'rgba(148, 178, 214, 0.48)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(Math.max(0, tL_top - railTopW), horizonY);
-        ctx.lineTo(Math.max(0, tL_bot - railBotW), bottomY);
-        ctx.moveTo(Math.min(this.width, tR_top + railTopW), horizonY);
-        ctx.lineTo(Math.min(this.width, tR_bot + railBotW), bottomY);
-        ctx.stroke();
-        ctx.restore();
+          ctx.strokeStyle = 'rgba(148, 178, 214, 0.48)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(Math.max(0, tL_top - railTopW), horizonY);
+          ctx.lineTo(Math.max(0, tL_bot - railBotW), bottomY);
+          ctx.moveTo(Math.min(this.width, tR_top + railTopW), horizonY);
+          ctx.lineTo(Math.min(this.width, tR_bot + railBotW), bottomY);
+          ctx.stroke();
+        }
 
         // 4. ALAS DE RITMO NEÓN ESTILO BEATSTAR ORIGINAL + EFECTOS ESPECIALES DE BORDE (Fuego, Hielo, Rayos, etc.)
         const numRibs = 34;
@@ -17569,27 +17741,32 @@ class BeatstarEngine {
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
-        const tLx_top = getBoundaryX(0, horizonY);
-        const tLx_bot = getBoundaryX(0, bottomY);
+        const tLx_top = tL_top;
+        const tLx_bot = tL_bot;
         const dyL = bottomY - horizonY;
         const dxL = tLx_bot - tLx_top;
         const lenL = Math.hypot(dxL, dyL) || 1;
         const normLx = -dyL / lenL;
         const normLy = dxL / lenL;
 
-        const tRx_top = getBoundaryX(nLanes, horizonY);
-        const tRx_bot = getBoundaryX(nLanes, bottomY);
+        const tRx_top = tR_top;
+        const tRx_bot = tR_bot;
         const dyR = bottomY - horizonY;
         const dxR = tRx_bot - tRx_top;
         const lenR = Math.hypot(dxR, dyR) || 1;
         const normRx = dyR / lenR;
         const normRy = -dxR / lenR;
 
-        // --- CAPA 1: AURA DIFUMINADA VOLUMÉTRICA LATERAL FIEL AL TEMA DEL EFECTO (Pre-cacheada: 0 allocs/frame) ---
+        // --- CAPA 1: AURA DIFUMINADA VOLUMÉTRICA LATERAL FIEL AL TEMA DEL EFECTO (Cache numerico: 0 string allocs/frame) ---
         const auraSpanTop = 34 + beatPulse * 12;
         const auraSpanBot = 82 + beatPulse * 24;
-        const borderCacheKey = `${this.width}_${this.height}_${fx}_${nLanes}`;
-        if (!this._borderGradCache || this._borderGradCache.key !== borderCacheKey) {
+        if (
+          !this._borderGradCache ||
+          this._borderGradCache.w !== this.width ||
+          this._borderGradCache.h !== this.height ||
+          this._borderGradCache.fx !== fx ||
+          this._borderGradCache.lanes !== nLanes
+        ) {
           const primaryWingCol = theme.cInner;
           const midWingCol = theme.cMid;
           const outerWingCol = theme.cOuter;
@@ -17622,7 +17799,7 @@ class BeatstarEngine {
           vGrad.addColorStop(0.72, primaryWingCol);
           vGrad.addColorStop(1.00, '#ffffff');
 
-          this._borderGradCache = { key: borderCacheKey, lAura, rAura, vGrad, primaryWingCol, midWingCol };
+          this._borderGradCache = { w: this.width, h: this.height, fx, lanes: nLanes, lAura, rAura, vGrad, primaryWingCol, midWingCol };
         }
 
         ctx.globalAlpha = Math.min(1.0, 0.72 + surgeL * 0.35 + beatPulse * 0.20);
@@ -17646,439 +17823,432 @@ class BeatstarEngine {
         ctx.fill();
         ctx.globalAlpha = 1.0;
 
-        // --- CAPA 2: EFECTOS EXTRA TEMÁTICOS EN LOS BORDES LATERALES (13 FIRMAS ÚNICAS · 0 ALLOCS) ---
-        if (fx === 'solar_inferno') {
-          const numFlames = 18;
-          ctx.fillStyle = hexToRgba(theme.cMid, 0.58);
-          ctx.beginPath();
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
-            for (let f = 0; f < numFlames; f++) {
-              const p0 = Math.pow(f / numFlames, 1.2);
-              const p1 = Math.pow((f + 1.35) / numFlames, 1.2);
-              const y0 = horizonY + (bottomY - horizonY) * p0;
-              const y1 = horizonY + (bottomY - horizonY) * p1;
-              const yMid = (y0 + y1) * 0.5;
-              const x0 = getBoundaryX(isLeft ? 0 : nLanes, y0);
-              const x1 = getBoundaryX(isLeft ? 0 : nLanes, y1);
-              const xMid = (x0 + x1) * 0.5;
-              const flicker = 0.58 + 0.30 * Math.sin(f * 2.1 - timeSec * 12.0 + side * 1.7) + 0.20 * Math.cos(f * 3.7 - timeSec * 8.2);
-              const reach = (20 + 42 * p0) * flicker * (1.0 + beatPulse * 0.36 + sideSurge * 0.48);
-              const liftY = -(11 + 24 * p0) * (0.7 + 0.3 * Math.sin(timeSec * 9.2 + f));
-              const tipX = xMid + nX * reach;
-              const tipY = yMid + nY * reach + liftY;
-              ctx.moveTo(x0, y0);
-              ctx.quadraticCurveTo(xMid + nX * reach * 0.65, y0 + liftY * 0.4, tipX, tipY);
-              ctx.quadraticCurveTo(xMid + nX * reach * 0.55, y1, x1, y1);
-            }
-          }
-          ctx.fill();
-
-          ctx.fillStyle = hexToRgba(theme.cInner, 0.76);
-          ctx.beginPath();
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
-            for (let f = 0; f < numFlames; f++) {
-              const p0 = Math.pow(f / numFlames, 1.2);
-              const p1 = Math.pow((f + 1.35) / numFlames, 1.2);
-              const y0 = horizonY + (bottomY - horizonY) * p0;
-              const y1 = horizonY + (bottomY - horizonY) * p1;
-              const yMid = (y0 + y1) * 0.5;
-              const x0 = getBoundaryX(isLeft ? 0 : nLanes, y0);
-              const x1 = getBoundaryX(isLeft ? 0 : nLanes, y1);
-              const xMid = (x0 + x1) * 0.5;
-              const flicker = 0.58 + 0.30 * Math.sin(f * 2.1 - timeSec * 12.0 + side * 1.7) + 0.20 * Math.cos(f * 3.7 - timeSec * 8.2);
-              const reach = (20 + 42 * p0) * flicker * (1.0 + beatPulse * 0.36 + sideSurge * 0.48);
-              const liftY = -(11 + 24 * p0) * (0.7 + 0.3 * Math.sin(timeSec * 9.2 + f));
-              ctx.moveTo(x0, y0 + (y1 - y0) * 0.18);
-              ctx.quadraticCurveTo(xMid + nX * reach * 0.38, yMid + liftY * 0.35, xMid + nX * reach * 0.60, yMid + nY * reach * 0.60 + liftY * 0.65);
-              ctx.quadraticCurveTo(xMid + nX * reach * 0.32, y1 - (y1 - y0) * 0.15, x1, y1 - (y1 - y0) * 0.18);
-            }
-          }
-          ctx.fill();
-        } else if (fx === 'dragon_fire') {
-          // Doble hélice esmeralda y oro entrelazada ascendiendo por ambos raíles
-          ctx.lineCap = 'round';
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
-            for (let strand = 0; strand < 2; strand++) {
-              ctx.beginPath();
-              const steps = 24;
-              for (let k = 0; k <= steps; k++) {
-                const p = k / steps;
-                const yPos = horizonY + (bottomY - horizonY) * p;
-                const xRail = getBoundaryX(isLeft ? 0 : nLanes, yPos);
-                const wave = 0.5 + 0.5 * Math.sin(p * 14.0 - timeSec * 7.2 + strand * Math.PI + side);
-                const off = (8 + 34 * p) * (0.28 + 0.72 * wave) * (1 + beatPulse * 0.3 + sideSurge * 0.45);
-                const rx = xRail + nX * off;
-                const ry = yPos + nY * off;
-                if (k === 0) ctx.moveTo(rx, ry);
-                else ctx.lineTo(rx, ry);
-              }
-              ctx.strokeStyle = strand === 0 ? 'rgba(16, 185, 129, 0.76)' : 'rgba(253, 224, 71, 0.80)';
-              ctx.lineWidth = strand === 0 ? 5.6 : 3.4;
-              ctx.stroke();
-              ctx.strokeStyle = 'rgba(255, 255, 255, 0.68)';
-              ctx.lineWidth = 1.2;
-              ctx.stroke();
-            }
-          }
-        } else if (fx === 'cryo_blizzard') {
-          // Cristales de hielo biselados de doble faceta + escarcha brillante
-          const numSpikes = 18;
-          for (let pass = 0; pass < 2; pass++) {
-            ctx.fillStyle = pass === 0 ? hexToRgba(theme.cMid, 0.62) : 'rgba(224, 242, 254, 0.82)';
+        // --- CAPA 2: EFECTOS EXTRA TEMÁTICOS EN LOS BORDES LATERALES (Recortados en Web movil o perfTier >= 1 para mantener 120 FPS) ---
+        if ((this._perfTier || 0) === 0 && !this._webLightFx) {
+          if (fx === 'solar_inferno') {
+            const numFlames = 18;
+            ctx.fillStyle = hexToRgba(theme.cMid, 0.58);
             ctx.beginPath();
             for (let side = 0; side < 2; side++) {
               const isLeft = side === 0;
               const nX = isLeft ? normLx : normRx;
               const nY = isLeft ? normLy : normRy;
               const sideSurge = isLeft ? surgeL : surgeR;
-              for (let k = 0; k < numSpikes; k++) {
-                const p = Math.pow(k / (numSpikes - 1), 1.22);
-                const yBase = horizonY + (bottomY - horizonY) * p;
-                const xBase = getBoundaryX(isLeft ? 0 : nLanes, yBase);
-                const pulseWave = 0.6 + 0.4 * Math.sin(p * 10 - timeSec * 5.8 + side);
-                const spikeLen = (18 + 38 * p) * pulseWave * (1 + beatPulse * 0.32 + sideSurge * 0.42);
-                const halfW = 5.5 + 10 * p;
-                const tipX = xBase + nX * spikeLen;
-                const tipY = yBase + nY * spikeLen - 8 * p;
-                if (pass === 0) {
-                  ctx.moveTo(xBase, yBase - halfW);
-                  ctx.lineTo(tipX, tipY);
-                  ctx.lineTo(xBase, yBase + halfW);
-                } else {
-                  ctx.moveTo(xBase, yBase - halfW * 0.85);
-                  ctx.lineTo(tipX, tipY);
-                  ctx.lineTo(xBase, yBase);
-                }
+              for (let f = 0; f < numFlames; f++) {
+                const p0 = Math.pow(f / numFlames, 1.2);
+                const p1 = Math.pow((f + 1.35) / numFlames, 1.2);
+                const y0 = horizonY + (bottomY - horizonY) * p0;
+                const y1 = horizonY + (bottomY - horizonY) * p1;
+                const yMid = (y0 + y1) * 0.5;
+                const x0 = this.getLaneBoundaryX(isLeft ? 0 : nLanes, y0);
+                const x1 = this.getLaneBoundaryX(isLeft ? 0 : nLanes, y1);
+                const xMid = (x0 + x1) * 0.5;
+                const flicker = 0.58 + 0.30 * Math.sin(f * 2.1 - timeSec * 12.0 + side * 1.7) + 0.20 * Math.cos(f * 3.7 - timeSec * 8.2);
+                const reach = (20 + 42 * p0) * flicker * (1.0 + beatPulse * 0.36 + sideSurge * 0.48);
+                const liftY = -(11 + 24 * p0) * (0.7 + 0.3 * Math.sin(timeSec * 9.2 + f));
+                const tipX = xMid + nX * reach;
+                const tipY = yMid + nY * reach + liftY;
+                ctx.moveTo(x0, y0);
+                ctx.quadraticCurveTo(xMid + nX * reach * 0.65, y0 + liftY * 0.4, tipX, tipY);
+                ctx.quadraticCurveTo(xMid + nX * reach * 0.55, y1, x1, y1);
               }
             }
             ctx.fill();
-          }
-        } else if (fx === 'zeus_lightning') {
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
 
+            ctx.fillStyle = hexToRgba(theme.cInner, 0.76);
             ctx.beginPath();
-            const steps = 26;
-            for (let k = 0; k <= steps; k++) {
-              const p = k / steps;
-              const yPos = horizonY + (bottomY - horizonY) * p;
-              const xRail = getBoundaryX(isLeft ? 0 : nLanes, yPos);
-              const jag = (11 + 28 * p) * (0.45 + 0.55 * Math.abs(Math.sin(k * 4.3 - timeSec * 26 + side * 2))) * (1 + sideSurge * 0.48);
-              const lx = xRail + nX * jag;
-              const ly = yPos + nY * jag;
-              if (k === 0) ctx.moveTo(lx, ly);
-              else ctx.lineTo(lx, ly);
-              if (k > 3 && k % 6 === 0) {
-                ctx.lineTo(lx + nX * (12 + 16 * p), ly - 6);
-                ctx.moveTo(lx, ly);
+            for (let side = 0; side < 2; side++) {
+              const isLeft = side === 0;
+              const nX = isLeft ? normLx : normRx;
+              const nY = isLeft ? normLy : normRy;
+              const sideSurge = isLeft ? surgeL : surgeR;
+              for (let f = 0; f < numFlames; f++) {
+                const p0 = Math.pow(f / numFlames, 1.2);
+                const p1 = Math.pow((f + 1.35) / numFlames, 1.2);
+                const y0 = horizonY + (bottomY - horizonY) * p0;
+                const y1 = horizonY + (bottomY - horizonY) * p1;
+                const yMid = (y0 + y1) * 0.5;
+                const x0 = this.getLaneBoundaryX(isLeft ? 0 : nLanes, y0);
+                const x1 = this.getLaneBoundaryX(isLeft ? 0 : nLanes, y1);
+                const xMid = (x0 + x1) * 0.5;
+                const flicker = 0.58 + 0.30 * Math.sin(f * 2.1 - timeSec * 12.0 + side * 1.7) + 0.20 * Math.cos(f * 3.7 - timeSec * 8.2);
+                const reach = (20 + 42 * p0) * flicker * (1.0 + beatPulse * 0.36 + sideSurge * 0.48);
+                const liftY = -(11 + 24 * p0) * (0.7 + 0.3 * Math.sin(timeSec * 9.2 + f));
+                ctx.moveTo(x0, y0 + (y1 - y0) * 0.18);
+                ctx.quadraticCurveTo(xMid + nX * reach * 0.38, yMid + liftY * 0.35, xMid + nX * reach * 0.60, yMid + nY * reach * 0.60 + liftY * 0.65);
+                ctx.quadraticCurveTo(xMid + nX * reach * 0.32, y1 - (y1 - y0) * 0.15, x1, y1 - (y1 - y0) * 0.18);
               }
             }
-            ctx.strokeStyle = hexToRgba(theme.cMid, 0.78);
-            ctx.lineWidth = 6.0;
-            ctx.stroke();
-
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 2.0;
-            ctx.stroke();
-          }
-        } else if (fx === 'cyber_neon') {
-          // Doble neón synthwave + ticks digitales pulsantes
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
-
-            const ticks = 18;
-            for (let k = 1; k < ticks; k++) {
-              const p = Math.pow(((k / ticks) + (timeSec * 0.30) % (1 / ticks)), 1.28);
-              if (p > 1.0) continue;
-              const yPos = horizonY + (bottomY - horizonY) * p;
-              const xRail = getBoundaryX(isLeft ? 0 : nLanes, yPos);
-              const len = (14 + 34 * p) * (0.55 + 0.45 * Math.sin(k * 2.1 + timeSec * 8)) * (1 + sideSurge * 0.4);
-              ctx.strokeStyle = k % 2 === 0 ? '#00f2fe' : '#ff007f';
-              ctx.lineWidth = 2.2 + 2.4 * p;
-              ctx.beginPath();
-              ctx.moveTo(xRail + nX * 4, yPos);
-              ctx.lineTo(xRail + nX * len, yPos + nY * len);
-              ctx.stroke();
-            }
-          }
-        } else if (fx === 'black_hole') {
-          // Ondas de acreción gravitacional + orbes de luz atrapados orbitando los bordes
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
-
-            for (let ribbon = 0; ribbon < 2; ribbon++) {
-              ctx.beginPath();
-              const steps = 22;
-              for (let k = 0; k <= steps; k++) {
-                const p = k / steps;
-                const yPos = horizonY + (bottomY - horizonY) * p;
-                const xRail = getBoundaryX(isLeft ? 0 : nLanes, yPos);
-                const wave = 0.5 + 0.5 * Math.sin(p * 12.0 + timeSec * (5.0 + ribbon * 2.5) + ribbon * 2.4 + side);
-                const offset = (12 + 34 * p) * wave * (1 + beatPulse * 0.3 + sideSurge * 0.42);
-                const rx = xRail + nX * offset;
-                const ry = yPos + nY * offset;
-                if (k === 0) ctx.moveTo(rx, ry);
-                else ctx.lineTo(rx, ry);
-              }
-              ctx.strokeStyle = ribbon === 0 ? 'rgba(249, 115, 22, 0.72)' : 'rgba(236, 72, 153, 0.78)';
-              ctx.lineWidth = ribbon === 0 ? 5.2 : 2.4;
-              ctx.stroke();
-            }
-          }
-        } else if (fx === 'aurora_borealis' || fx === 'deep_cosmos') {
-          ctx.lineCap = 'round';
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
-
-            for (let ribbon = 0; ribbon < 3; ribbon++) {
-              ctx.beginPath();
-              const steps = 22;
-              for (let k = 0; k <= steps; k++) {
-                const p = k / steps;
-                const yPos = horizonY + (bottomY - horizonY) * p;
-                const xRail = getBoundaryX(isLeft ? 0 : nLanes, yPos);
-                const wave = 0.52 + 0.48 * Math.sin(p * 10.5 - timeSec * (3.8 + ribbon * 1.4) + ribbon * 2.1 + side);
-                const offset = (12 + 38 * p) * wave * (1 + beatPulse * 0.28 + sideSurge * 0.38);
-                const rx = xRail + nX * offset;
-                const ry = yPos + nY * offset;
-                if (k === 0) ctx.moveTo(rx, ry);
-                else ctx.lineTo(rx, ry);
-              }
-              ctx.strokeStyle = ribbon === 0 ? hexToRgba(theme.cOuter, 0.45) : (ribbon === 1 ? hexToRgba(theme.cMid, 0.68) : hexToRgba(theme.cInner, 0.78));
-              ctx.lineWidth = ribbon === 0 ? 8.5 : (ribbon === 1 ? 4.4 : 2.0);
-              ctx.stroke();
-            }
-          }
-        } else if (fx === 'asteroid_impact') {
-          // Estelas ardientes de meteoros descendiendo junto a la pista
-          const numMeteors = 10;
-          ctx.lineCap = 'round';
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
-
-            for (let k = 1; k < numMeteors; k++) {
-              const p = Math.pow(((k / numMeteors) + (timeSec * 0.28) % (1 / numMeteors)), 1.32);
-              if (p > 1.0) continue;
-              const yPos = horizonY + (bottomY - horizonY) * p;
-              const xRail = getBoundaryX(isLeft ? 0 : nLanes, yPos);
-              const distOut = (18 + 34 * p) * (1 + sideSurge * 0.38);
-              const mx = xRail + nX * distOut;
-              const my = yPos + nY * distOut;
-              const tail = 14 + 26 * p;
-              ctx.strokeStyle = 'rgba(249, 115, 22, 0.76)';
-              ctx.lineWidth = 2.6 + 3.4 * p;
-              ctx.beginPath();
-              ctx.moveTo(mx + nX * tail * 0.4, my - tail);
-              ctx.lineTo(mx, my);
-              ctx.stroke();
-              ctx.fillStyle = '#fde047';
-              ctx.beginPath();
-              ctx.arc(mx, my, 2.2 + 3.0 * p, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
-        } else if (fx === 'grand_fireworks' || fx === 'supernova_burst' || fx === 'quantum_prism') {
-          const numNodes = 14;
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
-
-            for (let k = 1; k < numNodes; k++) {
-              const p = Math.pow(((k / numNodes) + (timeSec * 0.18) % (1 / numNodes)), 1.25);
-              if (p > 1.0) continue;
-              const yPos = horizonY + (bottomY - horizonY) * p;
-              const xRail = getBoundaryX(isLeft ? 0 : nLanes, yPos);
-              const distOut = (16 + 34 * p) * (0.65 + 0.35 * Math.sin(k * 2.7 + timeSec * 5)) * (1 + sideSurge * 0.35);
-              const nx = xRail + nX * distOut;
-              const ny = yPos + nY * distOut;
-              const sz = (4.5 + 7.5 * p) * (1 + beatPulse * 0.35);
-
-              if (fx === 'quantum_prism') {
-                ctx.save();
-                ctx.translate(nx, ny);
-                ctx.rotate(timeSec * 3.0 + k);
-                ctx.strokeStyle = k % 2 === 0 ? '#00f2fe' : '#39ff14';
-                ctx.lineWidth = 1.9;
-                ctx.strokeRect(-sz * 0.5, -sz * 0.5, sz, sz);
-                ctx.rotate(Math.PI / 4);
-                ctx.strokeStyle = '#c084fc';
-                ctx.strokeRect(-sz * 0.32, -sz * 0.32, sz * 0.64, sz * 0.64);
-                ctx.restore();
-              } else {
-                ctx.strokeStyle = k % 2 === 0 ? theme.cInner : theme.cMid;
-                ctx.lineWidth = 2.1;
+            ctx.fill();
+          } else if (fx === 'dragon_fire') {
+            ctx.lineCap = 'round';
+            for (let side = 0; side < 2; side++) {
+              const isLeft = side === 0;
+              const nX = isLeft ? normLx : normRx;
+              const nY = isLeft ? normLy : normRy;
+              const sideSurge = isLeft ? surgeL : surgeR;
+              for (let strand = 0; strand < 2; strand++) {
                 ctx.beginPath();
-                ctx.moveTo(nx - sz, ny);
-                ctx.lineTo(nx + sz, ny);
-                ctx.moveTo(nx, ny - sz);
-                ctx.lineTo(nx, ny + sz);
-                ctx.moveTo(nx - sz * 0.55, ny - sz * 0.55);
-                ctx.lineTo(nx + sz * 0.55, ny + sz * 0.55);
-                ctx.moveTo(nx + sz * 0.55, ny - sz * 0.55);
-                ctx.lineTo(nx - sz * 0.55, ny + sz * 0.55);
+                const steps = 24;
+                for (let k = 0; k <= steps; k++) {
+                  const p = k / steps;
+                  const yPos = horizonY + (bottomY - horizonY) * p;
+                  const xRail = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yPos);
+                  const wave = 0.5 + 0.5 * Math.sin(p * 14.0 - timeSec * 7.2 + strand * Math.PI + side);
+                  const off = (8 + 34 * p) * (0.28 + 0.72 * wave) * (1 + beatPulse * 0.3 + sideSurge * 0.45);
+                  const rx = xRail + nX * off;
+                  const ry = yPos + nY * off;
+                  if (k === 0) ctx.moveTo(rx, ry);
+                  else ctx.lineTo(rx, ry);
+                }
+                ctx.strokeStyle = strand === 0 ? 'rgba(16, 185, 129, 0.76)' : 'rgba(253, 224, 71, 0.80)';
+                ctx.lineWidth = strand === 0 ? 5.6 : 3.4;
+                ctx.stroke();
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.68)';
+                ctx.lineWidth = 1.2;
                 ctx.stroke();
               }
             }
-          }
-        } else if (fx === 'astral_transcendence') {
-          // CINTAS DE AURORA CELESTIAL DIFUMINADAS EN PERSPECTIVA 3D + ORBES DE LUZ SUAVE EN LOS LATERALES
-          const ribbonGlowCols = ['rgba(253, 224, 71, 0.28)', 'rgba(56, 189, 248, 0.26)', 'rgba(232, 121, 249, 0.24)'];
-          const ribbonCoreCols = ['rgba(254, 249, 195, 0.72)', 'rgba(186, 230, 253, 0.68)', 'rgba(245, 208, 254, 0.64)'];
-          ctx.lineCap = 'round';
-          for (let side = 0; side < 2; side++) {
-            const isLeft = side === 0;
-            const nX = isLeft ? normLx : normRx;
-            const nY = isLeft ? normLy : normRy;
-            const sideSurge = isLeft ? surgeL : surgeR;
-
-            for (let strand = 0; strand < 3; strand++) {
+          } else if (fx === 'cryo_blizzard') {
+            const numSpikes = 18;
+            for (let pass = 0; pass < 2; pass++) {
+              ctx.fillStyle = pass === 0 ? hexToRgba(theme.cMid, 0.62) : 'rgba(224, 242, 254, 0.82)';
               ctx.beginPath();
-              const steps = 22;
+              for (let side = 0; side < 2; side++) {
+                const isLeft = side === 0;
+                const nX = isLeft ? normLx : normRx;
+                const nY = isLeft ? normLy : normRy;
+                const sideSurge = isLeft ? surgeL : surgeR;
+                for (let k = 0; k < numSpikes; k++) {
+                  const p = Math.pow(k / (numSpikes - 1), 1.22);
+                  const yBase = horizonY + (bottomY - horizonY) * p;
+                  const xBase = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yBase);
+                  const pulseWave = 0.6 + 0.4 * Math.sin(p * 10 - timeSec * 5.8 + side);
+                  const spikeLen = (18 + 38 * p) * pulseWave * (1 + beatPulse * 0.32 + sideSurge * 0.42);
+                  const halfW = 5.5 + 10 * p;
+                  const tipX = xBase + nX * spikeLen;
+                  const tipY = yBase + nY * spikeLen - 8 * p;
+                  if (pass === 0) {
+                    ctx.moveTo(xBase, yBase - halfW);
+                    ctx.lineTo(tipX, tipY);
+                    ctx.lineTo(xBase, yBase + halfW);
+                  } else {
+                    ctx.moveTo(xBase, yBase - halfW * 0.85);
+                    ctx.lineTo(tipX, tipY);
+                    ctx.lineTo(xBase, yBase);
+                  }
+                }
+              }
+              ctx.fill();
+            }
+          } else if (fx === 'zeus_lightning') {
+            for (let side = 0; side < 2; side++) {
+              const isLeft = side === 0;
+              const nX = isLeft ? normLx : normRx;
+              const nY = isLeft ? normLy : normRy;
+              const sideSurge = isLeft ? surgeL : surgeR;
+
+              ctx.beginPath();
+              const steps = 26;
               for (let k = 0; k <= steps; k++) {
                 const p = k / steps;
                 const yPos = horizonY + (bottomY - horizonY) * p;
-                const xRail = getBoundaryX(isLeft ? 0 : nLanes, yPos);
-                const phase = p * 9.5 - timeSec * 4.2 + (strand * Math.PI * 2) / 3 + side * 1.5;
-                const wave = 0.55 + 0.45 * Math.sin(phase);
-                const offset = (12 + 36 * p) * wave * (1 + beatPulse * 0.28 + sideSurge * 0.38);
-                const rx = xRail + nX * offset;
-                const ry = yPos + nY * offset;
-                if (k === 0) ctx.moveTo(rx, ry);
-                else ctx.lineTo(rx, ry);
+                const xRail = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yPos);
+                const jag = (11 + 28 * p) * (0.45 + 0.55 * Math.abs(Math.sin(k * 4.3 - timeSec * 26 + side * 2))) * (1 + sideSurge * 0.48);
+                const lx = xRail + nX * jag;
+                const ly = yPos + nY * jag;
+                if (k === 0) ctx.moveTo(lx, ly);
+                else ctx.lineTo(lx, ly);
+                if (k > 3 && k % 6 === 0) {
+                  ctx.lineTo(lx + nX * (12 + 16 * p), ly - 6);
+                  ctx.moveTo(lx, ly);
+                }
               }
-              // Halo difuminado ancho
-              ctx.strokeStyle = ribbonGlowCols[strand];
-              ctx.lineWidth = strand === 0 ? 9.5 : 7.0;
+              ctx.strokeStyle = hexToRgba(theme.cMid, 0.78);
+              ctx.lineWidth = 6.0;
               ctx.stroke();
-              // Filamento interior suave
-              ctx.strokeStyle = ribbonCoreCols[strand];
-              ctx.lineWidth = strand === 0 ? 2.4 : 1.7;
+
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 2.0;
               ctx.stroke();
             }
+          } else if (fx === 'cyber_neon') {
+            for (let side = 0; side < 2; side++) {
+              const isLeft = side === 0;
+              const nX = isLeft ? normLx : normRx;
+              const nY = isLeft ? normLy : normRy;
+              const sideSurge = isLeft ? surgeL : surgeR;
 
-            // Orbes de luz difuminada ascendiendo suavemente por el margen exterior
-            if (!this._transcendentOrbSprite) {
-              const oCan = document.createElement('canvas');
-              oCan.width = 48;
-              oCan.height = 48;
-              const oCtx = oCan.getContext('2d');
-              const og = oCtx.createRadialGradient(24, 24, 1, 24, 24, 22);
-              og.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
-              og.addColorStop(0.35, 'rgba(253, 224, 71, 0.65)');
-              og.addColorStop(0.70, 'rgba(56, 189, 248, 0.28)');
-              og.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
-              oCtx.fillStyle = og;
-              oCtx.fillRect(0, 0, 48, 48);
-              this._transcendentOrbSprite = oCan;
+              const ticks = 18;
+              for (let k = 1; k < ticks; k++) {
+                const p = Math.pow(((k / ticks) + (timeSec * 0.30) % (1 / ticks)), 1.28);
+                if (p > 1.0) continue;
+                const yPos = horizonY + (bottomY - horizonY) * p;
+                const xRail = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yPos);
+                const len = (14 + 34 * p) * (0.55 + 0.45 * Math.sin(k * 2.1 + timeSec * 8)) * (1 + sideSurge * 0.4);
+                ctx.strokeStyle = k % 2 === 0 ? '#00f2fe' : '#ff007f';
+                ctx.lineWidth = 2.2 + 2.4 * p;
+                ctx.beginPath();
+                ctx.moveTo(xRail + nX * 4, yPos);
+                ctx.lineTo(xRail + nX * len, yPos + nY * len);
+                ctx.stroke();
+              }
             }
-            const numOrbs = 8;
-            for (let rIdx = 1; rIdx < numOrbs; rIdx++) {
-              const p = Math.pow(((rIdx / numOrbs) + (timeSec * 0.12) % (1 / numOrbs)), 1.22);
-              if (p > 1.0) continue;
-              const yPos = horizonY + (bottomY - horizonY) * p;
-              const xRail = getBoundaryX(isLeft ? 0 : nLanes, yPos);
-              const distOut = (20 + 34 * p) * (1 + beatPulse * 0.22 + sideSurge * 0.30);
-              const rx = xRail + nX * distOut;
-              const ry = yPos + nY * distOut;
-              const sz = (14 + 18 * p) * (1 + beatPulse * 0.25);
-              ctx.drawImage(this._transcendentOrbSprite, rx - sz * 0.5, ry - sz * 0.5, sz, sz);
+          } else if (fx === 'black_hole') {
+            for (let side = 0; side < 2; side++) {
+              const isLeft = side === 0;
+              const nX = isLeft ? normLx : normRx;
+              const nY = isLeft ? normLy : normRy;
+              const sideSurge = isLeft ? surgeL : surgeR;
+
+              for (let ribbon = 0; ribbon < 2; ribbon++) {
+                ctx.beginPath();
+                const steps = 22;
+                for (let k = 0; k <= steps; k++) {
+                  const p = k / steps;
+                  const yPos = horizonY + (bottomY - horizonY) * p;
+                  const xRail = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yPos);
+                  const wave = 0.5 + 0.5 * Math.sin(p * 12.0 + timeSec * (5.0 + ribbon * 2.5) + ribbon * 2.4 + side);
+                  const offset = (12 + 34 * p) * wave * (1 + beatPulse * 0.3 + sideSurge * 0.42);
+                  const rx = xRail + nX * offset;
+                  const ry = yPos + nY * offset;
+                  if (k === 0) ctx.moveTo(rx, ry);
+                  else ctx.lineTo(rx, ry);
+                }
+                ctx.strokeStyle = ribbon === 0 ? 'rgba(249, 115, 22, 0.72)' : 'rgba(236, 72, 153, 0.78)';
+                ctx.lineWidth = ribbon === 0 ? 5.2 : 2.4;
+                ctx.stroke();
+              }
             }
-          }
+          } else if (fx === 'aurora_borealis' || fx === 'deep_cosmos') {
+            ctx.lineCap = 'round';
+            for (let side = 0; side < 2; side++) {
+              const isLeft = side === 0;
+              const nX = isLeft ? normLx : normRx;
+              const nY = isLeft ? normLy : normRy;
+              const sideSurge = isLeft ? surgeL : surgeR;
 
-          // EXTRA EXCLUSIVO CALIDAD TRASCENDENTAL: HALO DE ECLIPSE DIFUMINADO EN EL HORIZONTE + ONDA DE RESONANCIA SUAVE
-          if (!this._transcendentCrownSprite) {
-            const cCan = document.createElement('canvas');
-            cCan.width = 160;
-            cCan.height = 160;
-            const cCtx = cCan.getContext('2d');
-            const cMid = 80;
-            cCtx.globalCompositeOperation = 'lighter';
+              for (let ribbon = 0; ribbon < 3; ribbon++) {
+                ctx.beginPath();
+                const steps = 22;
+                for (let k = 0; k <= steps; k++) {
+                  const p = k / steps;
+                  const yPos = horizonY + (bottomY - horizonY) * p;
+                  const xRail = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yPos);
+                  const wave = 0.52 + 0.48 * Math.sin(p * 10.5 - timeSec * (3.8 + ribbon * 1.4) + ribbon * 2.1 + side);
+                  const offset = (12 + 38 * p) * wave * (1 + beatPulse * 0.28 + sideSurge * 0.38);
+                  const rx = xRail + nX * offset;
+                  const ry = yPos + nY * offset;
+                  if (k === 0) ctx.moveTo(rx, ry);
+                  else ctx.lineTo(rx, ry);
+                }
+                ctx.strokeStyle = ribbon === 0 ? hexToRgba(theme.cOuter, 0.45) : (ribbon === 1 ? hexToRgba(theme.cMid, 0.68) : hexToRgba(theme.cInner, 0.78));
+                ctx.lineWidth = ribbon === 0 ? 8.5 : (ribbon === 1 ? 4.4 : 2.0);
+                ctx.stroke();
+              }
+            }
+          } else if (fx === 'asteroid_impact') {
+            const numMeteors = 10;
+            ctx.lineCap = 'round';
+            for (let side = 0; side < 2; side++) {
+              const isLeft = side === 0;
+              const nX = isLeft ? normLx : normRx;
+              const nY = isLeft ? normLy : normRy;
+              const sideSurge = isLeft ? surgeL : surgeR;
 
-            const rg = cCtx.createRadialGradient(cMid, cMid, 4, cMid, cMid, 76);
-            rg.addColorStop(0.0, 'rgba(255, 255, 255, 0.90)');
-            rg.addColorStop(0.28, 'rgba(253, 224, 71, 0.55)');
-            rg.addColorStop(0.55, 'rgba(56, 189, 248, 0.32)');
-            rg.addColorStop(0.80, 'rgba(168, 85, 247, 0.14)');
-            rg.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
-            cCtx.fillStyle = rg;
-            cCtx.fillRect(0, 0, 160, 160);
+              for (let k = 1; k < numMeteors; k++) {
+                const p = Math.pow(((k / numMeteors) + (timeSec * 0.28) % (1 / numMeteors)), 1.32);
+                if (p > 1.0) continue;
+                const yPos = horizonY + (bottomY - horizonY) * p;
+                const xRail = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yPos);
+                const distOut = (18 + 34 * p) * (1 + sideSurge * 0.38);
+                const mx = xRail + nX * distOut;
+                const my = yPos + nY * distOut;
+                const tail = 14 + 26 * p;
+                ctx.strokeStyle = 'rgba(249, 115, 22, 0.76)';
+                ctx.lineWidth = 2.6 + 3.4 * p;
+                ctx.beginPath();
+                ctx.moveTo(mx + nX * tail * 0.4, my - tail);
+                ctx.lineTo(mx, my);
+                ctx.stroke();
+                ctx.fillStyle = '#fde047';
+                ctx.beginPath();
+                ctx.arc(mx, my, 2.2 + 3.0 * p, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+          } else if (fx === 'grand_fireworks' || fx === 'supernova_burst' || fx === 'quantum_prism') {
+            const numNodes = 14;
+            for (let side = 0; side < 2; side++) {
+              const isLeft = side === 0;
+              const nX = isLeft ? normLx : normRx;
+              const nY = isLeft ? normLy : normRy;
+              const sideSurge = isLeft ? surgeL : surgeR;
 
-            const ringG = cCtx.createRadialGradient(cMid, cMid, 32, cMid, cMid, 58);
-            ringG.addColorStop(0.0, 'rgba(253, 224, 71, 0)');
-            ringG.addColorStop(0.5, 'rgba(254, 240, 138, 0.65)');
-            ringG.addColorStop(0.75, 'rgba(56, 189, 248, 0.45)');
-            ringG.addColorStop(1.0, 'rgba(56, 189, 248, 0)');
-            cCtx.fillStyle = ringG;
-            cCtx.beginPath();
-            cCtx.arc(cMid, cMid, 58, 0, Math.PI * 2);
-            cCtx.fill();
+              for (let k = 1; k < numNodes; k++) {
+                const p = Math.pow(((k / numNodes) + (timeSec * 0.18) % (1 / numNodes)), 1.25);
+                if (p > 1.0) continue;
+                const yPos = horizonY + (bottomY - horizonY) * p;
+                const xRail = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yPos);
+                const distOut = (16 + 34 * p) * (0.65 + 0.35 * Math.sin(k * 2.7 + timeSec * 5)) * (1 + sideSurge * 0.35);
+                const nx = xRail + nX * distOut;
+                const ny = yPos + nY * distOut;
+                const sz = (4.5 + 7.5 * p) * (1 + beatPulse * 0.35);
 
-            this._transcendentCrownSprite = cCan;
-          }
+                if (fx === 'quantum_prism') {
+                  ctx.save();
+                  ctx.translate(nx, ny);
+                  ctx.rotate(timeSec * 3.0 + k);
+                  ctx.strokeStyle = k % 2 === 0 ? '#00f2fe' : '#39ff14';
+                  ctx.lineWidth = 1.9;
+                  ctx.strokeRect(-sz * 0.5, -sz * 0.5, sz, sz);
+                  ctx.rotate(Math.PI / 4);
+                  ctx.strokeStyle = '#c084fc';
+                  ctx.strokeRect(-sz * 0.32, -sz * 0.32, sz * 0.64, sz * 0.64);
+                  ctx.restore();
+                } else {
+                  ctx.strokeStyle = k % 2 === 0 ? theme.cInner : theme.cMid;
+                  ctx.lineWidth = 2.1;
+                  ctx.beginPath();
+                  ctx.moveTo(nx - sz, ny);
+                  ctx.lineTo(nx + sz, ny);
+                  ctx.moveTo(nx, ny - sz);
+                  ctx.lineTo(nx, ny + sz);
+                  ctx.moveTo(nx - sz * 0.55, ny - sz * 0.55);
+                  ctx.lineTo(nx + sz * 0.55, ny + sz * 0.55);
+                  ctx.moveTo(nx + sz * 0.55, ny - sz * 0.55);
+                  ctx.lineTo(nx - sz * 0.55, ny + sz * 0.55);
+                  ctx.stroke();
+                }
+              }
+            }
+          } else if (fx === 'astral_transcendence') {
+            const ribbonGlowCols = ['rgba(253, 224, 71, 0.28)', 'rgba(56, 189, 248, 0.26)', 'rgba(232, 121, 249, 0.24)'];
+            const ribbonCoreCols = ['rgba(254, 249, 195, 0.72)', 'rgba(186, 230, 253, 0.68)', 'rgba(245, 208, 254, 0.64)'];
+            ctx.lineCap = 'round';
+            for (let side = 0; side < 2; side++) {
+              const isLeft = side === 0;
+              const nX = isLeft ? normLx : normRx;
+              const nY = isLeft ? normLy : normRy;
+              const sideSurge = isLeft ? surgeL : surgeR;
 
-          const crownX = this.width * 0.5;
-          const crownY = horizonY + 20;
-          const crownSz = (84 + beatPulse * 16);
-          ctx.save();
-          ctx.translate(crownX, crownY);
-          ctx.rotate(timeSec * 0.45);
-          ctx.globalAlpha = 0.78 + beatPulse * 0.18;
-          ctx.drawImage(this._transcendentCrownSprite, -crownSz * 0.5, -crownSz * 0.5, crownSz, crownSz);
-          ctx.restore();
+              for (let strand = 0; strand < 3; strand++) {
+                ctx.beginPath();
+                const steps = 22;
+                for (let k = 0; k <= steps; k++) {
+                  const p = k / steps;
+                  const yPos = horizonY + (bottomY - horizonY) * p;
+                  const xRail = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yPos);
+                  const phase = p * 9.5 - timeSec * 4.2 + (strand * Math.PI * 2) / 3 + side * 1.5;
+                  const wave = 0.55 + 0.45 * Math.sin(phase);
+                  const offset = (12 + 36 * p) * wave * (1 + beatPulse * 0.28 + sideSurge * 0.38);
+                  const rx = xRail + nX * offset;
+                  const ry = yPos + nY * offset;
+                  if (k === 0) ctx.moveTo(rx, ry);
+                  else ctx.lineTo(rx, ry);
+                }
+                ctx.strokeStyle = ribbonGlowCols[strand];
+                ctx.lineWidth = strand === 0 ? 9.5 : 7.0;
+                ctx.stroke();
+                ctx.strokeStyle = ribbonCoreCols[strand];
+                ctx.lineWidth = strand === 0 ? 2.4 : 1.7;
+                ctx.stroke();
+              }
 
-          // Onda de Resonancia Dimensional difuminada que recorre la pista en los combos de racha
-          if (this._transcendentResonancePulse && this._transcendentResonancePulse > 0.01) {
-            const rp = 1.0 - this._transcendentResonancePulse;
-            this._transcendentResonancePulse = Math.max(0, this._transcendentResonancePulse - 0.026 * frameScale);
-            const waveY = horizonY + (hitY - horizonY) * Math.pow(rp, 1.25);
-            const wL = getBoundaryX(0, waveY) - 14;
-            const wR = getBoundaryX(nLanes, waveY) + 14;
-            ctx.strokeStyle = `rgba(253, 224, 71, ${(this._transcendentResonancePulse * 0.38).toFixed(3)})`;
-            ctx.lineWidth = 12.0;
-            ctx.beginPath();
-            ctx.moveTo(wL, waveY);
-            ctx.quadraticCurveTo(crownX, waveY + 12, wR, waveY);
-            ctx.stroke();
+              if (!this._transcendentOrbSprite) {
+                const oCan = document.createElement('canvas');
+                oCan.width = 48;
+                oCan.height = 48;
+                const oCtx = oCan.getContext('2d');
+                const og = oCtx.createRadialGradient(24, 24, 1, 24, 24, 22);
+                og.addColorStop(0.0, 'rgba(255, 255, 255, 0.95)');
+                og.addColorStop(0.35, 'rgba(253, 224, 71, 0.65)');
+                og.addColorStop(0.70, 'rgba(56, 189, 248, 0.28)');
+                og.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+                oCtx.fillStyle = og;
+                oCtx.fillRect(0, 0, 48, 48);
+                this._transcendentOrbSprite = oCan;
+              }
+              const numOrbs = 8;
+              for (let rIdx = 1; rIdx < numOrbs; rIdx++) {
+                const p = Math.pow(((rIdx / numOrbs) + (timeSec * 0.12) % (1 / numOrbs)), 1.22);
+                if (p > 1.0) continue;
+                const yPos = horizonY + (bottomY - horizonY) * p;
+                const xRail = this.getLaneBoundaryX(isLeft ? 0 : nLanes, yPos);
+                const distOut = (20 + 34 * p) * (1 + beatPulse * 0.22 + sideSurge * 0.30);
+                const rx = xRail + nX * distOut;
+                const ry = yPos + nY * distOut;
+                const sz = (14 + 18 * p) * (1 + beatPulse * 0.25);
+                ctx.drawImage(this._transcendentOrbSprite, rx - sz * 0.5, ry - sz * 0.5, sz, sz);
+              }
+            }
 
-            ctx.strokeStyle = `rgba(255, 255, 255, ${(this._transcendentResonancePulse * 0.75).toFixed(3)})`;
-            ctx.lineWidth = 2.6;
-            ctx.beginPath();
-            ctx.moveTo(wL + 6, waveY);
-            ctx.quadraticCurveTo(crownX, waveY + 12, wR - 6, waveY);
-            ctx.stroke();
+            if (!this._transcendentCrownSprite) {
+              const cCan = document.createElement('canvas');
+              cCan.width = 160;
+              cCan.height = 160;
+              const cCtx = cCan.getContext('2d');
+              const cMid = 80;
+              cCtx.globalCompositeOperation = 'lighter';
+
+              const rg = cCtx.createRadialGradient(cMid, cMid, 4, cMid, cMid, 76);
+              rg.addColorStop(0.0, 'rgba(255, 255, 255, 0.90)');
+              rg.addColorStop(0.28, 'rgba(253, 224, 71, 0.55)');
+              rg.addColorStop(0.55, 'rgba(56, 189, 248, 0.32)');
+              rg.addColorStop(0.80, 'rgba(168, 85, 247, 0.14)');
+              rg.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+              cCtx.fillStyle = rg;
+              cCtx.fillRect(0, 0, 160, 160);
+
+              const ringG = cCtx.createRadialGradient(cMid, cMid, 32, cMid, cMid, 58);
+              ringG.addColorStop(0.0, 'rgba(253, 224, 71, 0)');
+              ringG.addColorStop(0.5, 'rgba(254, 240, 138, 0.65)');
+              ringG.addColorStop(0.75, 'rgba(56, 189, 248, 0.45)');
+              ringG.addColorStop(1.0, 'rgba(56, 189, 248, 0)');
+              cCtx.fillStyle = ringG;
+              cCtx.beginPath();
+              cCtx.arc(cMid, cMid, 58, 0, Math.PI * 2);
+              cCtx.fill();
+
+              this._transcendentCrownSprite = cCan;
+            }
+
+            const crownX = this.width * 0.5;
+            const crownY = horizonY + 20;
+            const crownSz = (84 + beatPulse * 16);
+            ctx.save();
+            ctx.translate(crownX, crownY);
+            ctx.rotate(timeSec * 0.45);
+            ctx.globalAlpha = 0.78 + beatPulse * 0.18;
+            ctx.drawImage(this._transcendentCrownSprite, -crownSz * 0.5, -crownSz * 0.5, crownSz, crownSz);
+            ctx.restore();
+
+            if (this._transcendentResonancePulse && this._transcendentResonancePulse > 0.01) {
+              const rp = 1.0 - this._transcendentResonancePulse;
+              this._transcendentResonancePulse = Math.max(0, this._transcendentResonancePulse - 0.026 * frameScale);
+              const waveY = horizonY + (hitY - horizonY) * Math.pow(rp, 1.25);
+              const wL = this.getLaneBoundaryX(0, waveY) - 14;
+              const wR = this.getLaneBoundaryX(nLanes, waveY) + 14;
+              ctx.strokeStyle = hexToRgba('#fde047', this._transcendentResonancePulse * 0.38);
+              ctx.lineWidth = 12.0;
+              ctx.beginPath();
+              ctx.moveTo(wL, waveY);
+              ctx.quadraticCurveTo(crownX, waveY + 12, wR, waveY);
+              ctx.stroke();
+
+              ctx.strokeStyle = '#ffffff';
+              ctx.globalAlpha = this._transcendentResonancePulse * 0.75;
+              ctx.lineWidth = 2.6;
+              ctx.beginPath();
+              ctx.moveTo(wL + 6, waveY);
+              ctx.quadraticCurveTo(crownX, waveY + 12, wR - 6, waveY);
+              ctx.stroke();
+              ctx.globalAlpha = 1.0;
+            }
           }
         }
 
-        // --- CAPA 3: ECUALIZADOR RÍTMICO LATERAL HORIZONTAL EN PERSPECTIVA 3D (Beatstar Original Stage Wings) ---
+        // --- CAPA 3: ECUALIZADOR RÍTMICO LATERAL HORIZONTAL EN PERSPECTIVA 3D (Geometria pre-cacheada: 0 Math.pow y 0 getLaneBoundaryX por frame) ---
         const startY = horizonY + 14;
         const endY = hitY - 14;
         const spanRhythmY = Math.max(60, endY - startY);
@@ -18087,124 +18257,169 @@ class BeatstarEngine {
         const borderVertGrad = this._borderGradCache.vGrad;
         const midWingCol = this._borderGradCache.midWingCol;
 
-        if (!this._ribScratch) {
-          this._ribScratch = {
-            y: new Float32Array(numRibs),
-            xStartL: new Float32Array(numRibs),
+        if (
+          !this._ribLayoutCache ||
+          this._ribLayoutCache.w !== this.width ||
+          this._ribLayoutCache.h !== this.height ||
+          this._ribLayoutCache.horizonY !== horizonY ||
+          this._ribLayoutCache.hitY !== hitY ||
+          this._ribLayoutCache.lanes !== nLanes ||
+          this._ribLayoutCache.n !== numRibs
+        ) {
+          const pArr = new Float32Array(numRibs);
+          const yArr = new Float32Array(numRibs);
+          const xLArr = new Float32Array(numRibs);
+          const xRArr = new Float32Array(numRibs);
+          const maxWArr = new Float32Array(numRibs);
+          const envScaleArr = new Float32Array(numRibs);
+          const baseMinArr = new Float32Array(numRibs);
+          const cadenceArr = new Float32Array(numRibs);
+          const bandArr = new Uint8Array(numRibs);
+          for (let s = 0; s < numRibs; s++) {
+            const pNorm = s / (numRibs - 1);
+            const p = Math.pow(pNorm, 1.32);
+            const yPos = startY + spanRhythmY * p;
+            const railWAtY = railTopW + (railBotW - railTopW) * p;
+            const railGap = 4.5 + 3.5 * p;
+            const xStartL = this.getLaneBoundaryX(0, yPos) - railWAtY - railGap;
+            const xStartR = this.getLaneBoundaryX(nLanes, yPos) + railWAtY + railGap;
+            const maxWingReach = Math.max(12, Math.min(this.width * 0.21, xStartL - 6));
+            const wingEnvelope = Math.sin(Math.pow(pNorm, 0.72) * Math.PI * 0.94);
+
+            pArr[s] = p;
+            yArr[s] = yPos;
+            xLArr[s] = xStartL;
+            xRArr[s] = xStartR;
+            maxWArr[s] = maxWingReach;
+            envScaleArr[s] = maxWingReach * 0.72 * wingEnvelope;
+            baseMinArr[s] = 5 + 8 * p;
+            cadenceArr[s] = (s % 2 === 0) ? 1.0 : 0.70;
+            bandArr[s] = Math.min(11, Math.floor(pNorm * 12));
+          }
+          this._ribLayoutCache = {
+            w: this.width,
+            h: this.height,
+            horizonY,
+            hitY,
+            lanes: nLanes,
+            n: numRibs,
+            p: pArr,
+            y: yArr,
+            xStartL: xLArr,
+            xStartR: xRArr,
+            maxW: maxWArr,
+            envScale: envScaleArr,
+            baseMin: baseMinArr,
+            cadence: cadenceArr,
+            bandIdx: bandArr,
             lenL: new Float32Array(numRibs),
-            xStartR: new Float32Array(numRibs),
-            lenR: new Float32Array(numRibs),
-            p: new Float32Array(numRibs)
+            lenR: new Float32Array(numRibs)
           };
         }
-        const rs = this._ribScratch;
+        const rl = this._ribLayoutCache;
+        const phaseA = audioTime * bpmSpeed;
+        const phaseB = phaseA * 0.5;
+        const baseDriveL = 1.0 + beatPulse * 0.42 + surgeL * 0.48;
+        const baseDriveR = 1.0 + beatPulse * 0.42 + surgeR * 0.48;
 
         for (let s = 0; s < numRibs; s++) {
-          const pNorm = s / (numRibs - 1);
-          const p = Math.pow(pNorm, 1.32);
-          const yPos = startY + spanRhythmY * p;
+          const p = rl.p[s];
+          const cascadeWave = 0.5 + 0.5 * Math.sin(p * 10.5 - phaseA);
+          const subHarmonic = 0.5 + 0.5 * Math.cos(s * 1.55 + phaseB);
+          const waveTerm = (0.28 + 0.44 * cascadeWave + 0.28 * subHarmonic) * rl.cadence[s];
+          const bIdx = rl.bandIdx[s];
+          const bandSurgeL = eqSurgesL ? (eqSurgesL[bIdx] || 0) : 0;
+          const bandSurgeR = eqSurgesR ? (eqSurgesR[bIdx] || 0) : 0;
 
-          const railWAtY = railTopW + (railBotW - railTopW) * p;
-          const railGap = 4.5 + 3.5 * p;
-          const xStartL = getBoundaryX(0, yPos) - railWAtY - railGap;
-          const xStartR = getBoundaryX(nLanes, yPos) + railWAtY + railGap;
+          const driveL = Math.min(1.25, waveTerm * (baseDriveL + bandSurgeL * 0.45));
+          const driveR = Math.min(1.25, waveTerm * (baseDriveR + bandSurgeR * 0.45));
+          const baseMin = rl.baseMin[s];
+          const envScale = rl.envScale[s];
+          const maxW = rl.maxW[s];
 
-          const maxWingReach = Math.max(12, Math.min(this.width * 0.21, xStartL - 6));
-
-          const cascadeWave = 0.5 + 0.5 * Math.sin(p * 10.5 - audioTime * bpmSpeed);
-          const subHarmonic = 0.5 + 0.5 * Math.cos(s * 1.55 + audioTime * bpmSpeed * 0.5);
-          const barCadence = (s % 2 === 0) ? 1.0 : 0.70;
-          const wingEnvelope = Math.sin(Math.pow(pNorm, 0.72) * Math.PI * 0.94);
-
-          const bandIdx = Math.min(11, Math.floor(pNorm * 12));
-          const bandSurgeL = (eqSurgesL ? eqSurgesL[bandIdx] : 0) || 0;
-          const bandSurgeR = (eqSurgesR ? eqSurgesR[bandIdx] : 0) || 0;
-
-          const driveL = (0.28 + 0.44 * cascadeWave + 0.28 * subHarmonic) * barCadence * (1.0 + beatPulse * 0.42 + surgeL * 0.48 + bandSurgeL * 0.45);
-          const driveR = (0.28 + 0.44 * cascadeWave + 0.28 * subHarmonic) * barCadence * (1.0 + beatPulse * 0.42 + surgeR * 0.48 + bandSurgeR * 0.45);
-
-          const baseMin = 5 + 8 * p;
-          const lenLVal = Math.min(maxWingReach, baseMin + maxWingReach * 0.72 * wingEnvelope * Math.min(1.25, driveL));
-          const lenRVal = Math.min(maxWingReach, baseMin + maxWingReach * 0.72 * wingEnvelope * Math.min(1.25, driveR));
-
-          rs.y[s] = yPos;
-          rs.xStartL[s] = xStartL;
-          rs.lenL[s] = lenLVal;
-          rs.xStartR[s] = xStartR;
-          rs.lenR[s] = lenRVal;
-          rs.p[s] = p;
+          rl.lenL[s] = Math.min(maxW, baseMin + envScale * driveL);
+          rl.lenR[s] = Math.min(maxW, baseMin + envScale * driveR);
         }
 
-        // Pasada A: Halo exterior difuminado de neón (Batched en 1 draw call)
-        ctx.strokeStyle = hexToRgba(midWingCol, 0.30 + beatPulse * 0.14);
-        ctx.lineWidth = 6.0;
-        ctx.beginPath();
-        for (let s = 0; s < numRibs; s++) {
-          const yPos = rs.y[s];
-          const xL = rs.xStartL[s];
-          const xR = rs.xStartR[s];
-          ctx.moveTo(xL, yPos);
-          ctx.lineTo(xL - rs.lenL[s], yPos);
-          ctx.moveTo(xR, yPos);
-          ctx.lineTo(xR + rs.lenR[s], yPos);
+        // 'butt' evita teselar 408 semicirculos de lineCap='round' por frame en Skia/Chrome
+        ctx.lineCap = 'butt';
+
+        // Pasada A: Halo exterior difuminado de neón (solo en tier 0 y sin _webLightFx)
+        if ((this._perfTier || 0) === 0 && !this._webLightFx) {
+          ctx.strokeStyle = hexToRgba(midWingCol, 0.30 + beatPulse * 0.14);
+          ctx.lineWidth = 6.0;
+          ctx.beginPath();
+          for (let s = 0; s < numRibs; s++) {
+            const yPos = rl.y[s];
+            const xL = rl.xStartL[s];
+            const xR = rl.xStartR[s];
+            ctx.moveTo(xL, yPos);
+            ctx.lineTo(xL - rl.lenL[s], yPos);
+            ctx.moveTo(xR, yPos);
+            ctx.lineTo(xR + rl.lenR[s], yPos);
+          }
+          ctx.stroke();
         }
-        ctx.stroke();
 
         // Pasada B: Cuerpo principal de las barras de ritmo con degradado vertical en perspectiva (1 draw call)
         ctx.strokeStyle = borderVertGrad;
         ctx.lineWidth = 2.6 + beatPulse * 0.55;
         ctx.beginPath();
         for (let s = 0; s < numRibs; s++) {
-          const yPos = rs.y[s];
-          const xL = rs.xStartL[s];
-          const xR = rs.xStartR[s];
+          const yPos = rl.y[s];
+          const xL = rl.xStartL[s];
+          const xR = rl.xStartR[s];
           ctx.moveTo(xL, yPos);
-          ctx.lineTo(xL - rs.lenL[s], yPos);
+          ctx.lineTo(xL - rl.lenL[s], yPos);
           ctx.moveTo(xR, yPos);
-          ctx.lineTo(xR + rs.lenR[s], yPos);
+          ctx.lineTo(xR + rl.lenR[s], yPos);
         }
         ctx.stroke();
 
-        // Pasada C: Núcleo interior blanco incandescente junto al raíl + Puntas Peak-Hold flotantes (1 draw call)
-        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.84 + beatPulse * 0.16).toFixed(2)})`;
+        // Pasada C: Núcleo interior blanco incandescente junto al raíl + Puntas Peak-Hold flotantes (0 string allocs)
+        ctx.strokeStyle = '#ffffff';
+        ctx.globalAlpha = 0.84 + beatPulse * 0.16;
         ctx.lineWidth = 1.3;
         ctx.beginPath();
+        const peakBeatExtra = beatPulse * 2.0;
+        const maxRightX = this.width - 2;
         for (let s = 0; s < numRibs; s++) {
-          const yPos = rs.y[s];
-          const xL = rs.xStartL[s];
-          const xR = rs.xStartR[s];
-          const coreLenL = rs.lenL[s] * 0.56;
-          const coreLenR = rs.lenR[s] * 0.56;
+          const yPos = rl.y[s];
+          const xL = rl.xStartL[s];
+          const xR = rl.xStartR[s];
+          const lenLVal = rl.lenL[s];
+          const lenRVal = rl.lenR[s];
 
           ctx.moveTo(xL, yPos);
-          ctx.lineTo(xL - coreLenL, yPos);
+          ctx.lineTo(xL - lenLVal * 0.56, yPos);
           ctx.moveTo(xR, yPos);
-          ctx.lineTo(xR + coreLenR, yPos);
+          ctx.lineTo(xR + lenRVal * 0.56, yPos);
 
-          if (s % 2 === 0) {
-            const p = rs.p[s];
-            const peakGap = 4.0 + 2.5 * p + beatPulse * 2.0;
+          if ((s & 1) === 0) {
+            const p = rl.p[s];
+            const peakGap = 4.0 + 2.5 * p + peakBeatExtra;
             const peakDotLen = 2.2 + 2.0 * p;
-            const tipL = xL - rs.lenL[s] - peakGap;
-            const tipR = xR + rs.lenR[s] + peakGap;
+            const tipL = xL - lenLVal - peakGap;
+            const tipR = xR + lenRVal + peakGap;
             if (tipL - peakDotLen > 2) {
               ctx.moveTo(tipL, yPos);
               ctx.lineTo(tipL - peakDotLen, yPos);
             }
-            if (tipR + peakDotLen < this.width - 2) {
+            if (tipR + peakDotLen < maxRightX) {
               ctx.moveTo(tipR, yPos);
               ctx.lineTo(tipR + peakDotLen, yPos);
             }
           }
         }
         ctx.stroke();
+        ctx.globalAlpha = 1.0;
 
         ctx.restore();
 
         // 5. GUÍAS LÁSER DE NEÓN CONTINUAS DE ALTA INTENSIDAD Y PULSOS VIAJEROS DE COMPÁS
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        ctx.lineCap = 'round';
+        ctx.lineCap = 'butt';
 
         // Halo exterior del raíl láser
         ctx.strokeStyle = hexToRgba(this._borderGradCache.midWingCol, 0.58 + beatPulse * 0.34);
@@ -18233,10 +18448,10 @@ class BeatstarEngine {
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
         ctx.lineWidth = 4.2;
         ctx.beginPath();
-        ctx.moveTo(getBoundaryX(0, pulseY0), pulseY0);
-        ctx.lineTo(getBoundaryX(0, pulseY1), pulseY1);
-        ctx.moveTo(getBoundaryX(nLanes, pulseY0), pulseY0);
-        ctx.lineTo(getBoundaryX(nLanes, pulseY1), pulseY1);
+        ctx.moveTo(this.getLaneBoundaryX(0, pulseY0), pulseY0);
+        ctx.lineTo(this.getLaneBoundaryX(0, pulseY1), pulseY1);
+        ctx.moveTo(this.getLaneBoundaryX(nLanes, pulseY0), pulseY0);
+        ctx.lineTo(this.getLaneBoundaryX(nLanes, pulseY1), pulseY1);
         ctx.stroke();
 
         ctx.restore();
@@ -18369,19 +18584,7 @@ class BeatstarEngine {
     }
 
     _traceQuadOn(ctx, x0T, x1T, x0B, x1B, topY, botY, rad) {
-      const cr = Math.min(rad, (botY - topY) * 0.35, (x1T - x0T) * 0.30);
-      ctx.beginPath();
-      if (cr < 1.2) {
-        ctx.moveTo(x0T, topY); ctx.lineTo(x1T, topY); ctx.lineTo(x1B, botY); ctx.lineTo(x0B, botY);
-        ctx.closePath();
-        return;
-      }
-      ctx.moveTo((x0T + x1T) * 0.5, topY);
-      ctx.arcTo(x1T, topY, x1B, botY, cr);
-      ctx.arcTo(x1B, botY, x0B, botY, cr);
-      ctx.arcTo(x0B, botY, x0T, topY, cr);
-      ctx.arcTo(x0T, topY, x1T, topY, cr);
-      ctx.closePath();
+      tracePerspectiveQuad(ctx, x0T, x1T, x0B, x1B, topY, botY, rad);
     }
 
     renderHitLine(currentTime = null) {
@@ -18815,23 +19018,118 @@ class BeatstarEngine {
           return;
         }
 
-        // 1. FALDÓN ESCÉNICO INFERIOR EN PERSPECTIVA CÓNICA CON REJILLA ACÚSTICA 3D
+        // 1 & 2. CONSOLA 3D + FALDON + CAVIDADES RECEPTORAS PRE-HORNEADAS EN SPRITE OFFSCREEN (1 drawImage/frame!)
         const nLanes = this.numLanes || 3;
-        const apL_top = this.getLaneBoundaryX(0, yDeckBot);
-        const apR_top = this.getLaneBoundaryX(nLanes, yDeckBot);
-        const apL_bot = this.getLaneBoundaryX(0, bottomY);
-        const apR_bot = this.getLaneBoundaryX(nLanes, bottomY);
-        ctx.fillStyle = s.apronGrad;
-        ctx.beginPath();
-        ctx.moveTo(apL_top - 14, yDeckBot);
-        ctx.lineTo(apR_top + 14, yDeckBot);
-        ctx.lineTo(apR_bot + 24, bottomY);
-        ctx.lineTo(apL_bot - 24, bottomY);
-        ctx.closePath();
-        ctx.fill();
+        const chMarginTop = (nLanes === 4) ? 5 : 12;
+        const chMarginBot = (nLanes === 4) ? 7 : 16;
+        const chL_top = this.getLaneBoundaryX(0, yDeckTop) - chMarginTop;
+        const chR_top = this.getLaneBoundaryX(nLanes, yDeckTop) + chMarginTop;
+        const chL_bot = this.getLaneBoundaryX(0, yDeckBot) - chMarginBot;
+        const chR_bot = this.getLaneBoundaryX(nLanes, yDeckBot) + chMarginBot;
+        const lipH = isLarge ? 10 : 7;
+        const yLipBot = yDeckBot + lipH;
+        const chL_lip = this.getLaneBoundaryX(0, yLipBot) - (chMarginBot + 2);
+        const chR_lip = this.getLaneBoundaryX(nLanes, yLipBot) + (chMarginBot + 2);
 
-        // Líneas de fuga y costillas horizontales en el faldón inferior
-        ctx.strokeStyle = `rgba(${laserRgb.r}, ${laserRgb.g}, ${laserRgb.b}, 0.22)`;
+        const wellHalfH = padH * 0.46;
+        const yWellTop = hitY - wellHalfH;
+        const yWellBot = hitY + wellHalfH;
+        const wellMargin = (nLanes === 4) ? (isLarge ? 2.0 : 1.5) : (isLarge ? 3.8 : 2.8);
+        const plateMargin = (nLanes === 4) ? (isLarge ? 3.4 : 2.5) : (isLarge ? 6.2 : 4.4);
+        const maxSink = isLarge ? 7.0 : 4.5;
+        const cornerRad = (nLanes === 4) ? (isLarge ? 8 : 5) : (isLarge ? 10 : 6);
+        const isHwHit = Boolean(this.isHighwayModeActive || (typeof window !== 'undefined' && window.isHighwayModeActive));
+
+        if (
+          !this._staticHitDeckSprite ||
+          this._staticHitDeckW !== this.width ||
+          this._staticHitDeckH !== this.height ||
+          this._staticHitDeckDpr !== this.dpr ||
+          this._staticHitDeckLanes !== nLanes ||
+          this._staticHitDeckHitY !== hitY ||
+          this._staticHitDeckLarge !== isLarge
+        ) {
+          const deckTopOrigin = Math.max(0, Math.floor(yDeckTop - 6));
+          const deckH = Math.max(40, Math.ceil(this.height - deckTopOrigin + 4));
+          const dCan = document.createElement('canvas');
+          const dprVal = this.dpr || 1;
+          dCan.width = Math.max(1, Math.round(this.width * dprVal));
+          dCan.height = Math.max(1, Math.round(deckH * dprVal));
+          const dCtx = dCan.getContext('2d');
+          dCtx.setTransform(dprVal, 0, 0, dprVal, 0, -deckTopOrigin * dprVal);
+
+          // 1. Faldon escenico inferior
+          const apL_top = this.getLaneBoundaryX(0, yDeckBot);
+          const apR_top = this.getLaneBoundaryX(nLanes, yDeckBot);
+          const apL_bot = this.getLaneBoundaryX(0, bottomY);
+          const apR_bot = this.getLaneBoundaryX(nLanes, bottomY);
+          dCtx.fillStyle = s.apronGrad;
+          dCtx.beginPath();
+          dCtx.moveTo(apL_top - 14, yDeckBot);
+          dCtx.lineTo(apR_top + 14, yDeckBot);
+          dCtx.lineTo(apR_bot + 24, bottomY);
+          dCtx.lineTo(apL_bot - 24, bottomY);
+          dCtx.closePath();
+          dCtx.fill();
+
+          // 2A. Pared frontal extruida del puente
+          dCtx.fillStyle = s.deckLipGrad;
+          this._traceQuadOn(dCtx, chL_bot, chR_bot, chL_lip, chR_lip, yDeckBot - 2, yLipBot, 10);
+          dCtx.fill();
+
+          // 2B. Cubierta superior inclinada del puente
+          dCtx.fillStyle = s.deckGrad;
+          this._traceQuadOn(dCtx, chL_top, chR_top, chL_bot, chR_bot, yDeckTop, yDeckBot, 13);
+          dCtx.fill();
+
+          // Filamento especular estatico
+          dCtx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+          dCtx.lineWidth = 1.2;
+          dCtx.beginPath();
+          dCtx.moveTo(chL_top + 12, yDeckTop + 1.5);
+          dCtx.lineTo(chR_top - 12, yDeckTop + 1.5);
+          dCtx.moveTo(chL_bot + 12, yDeckBot - 1.5);
+          dCtx.lineTo(chR_bot - 12, yDeckBot - 1.5);
+          dCtx.stroke();
+
+          // 3A. Cavidades receptoras profundas estaticas por carril
+          const yInnerWallStatic = yWellTop + (isLarge ? 6.5 : 4.5);
+          for (let l = 0; l < nLanes; l++) {
+            const wL_t = this.getLaneBoundaryX(l, yWellTop) + wellMargin;
+            const wR_t = this.getLaneBoundaryX(l + 1, yWellTop) - wellMargin;
+            const wL_b = this.getLaneBoundaryX(l, yWellBot) + wellMargin;
+            const wR_b = this.getLaneBoundaryX(l + 1, yWellBot) - wellMargin;
+            dCtx.fillStyle = s.wellGrad;
+            this._traceQuadOn(dCtx, wL_t, wR_t, wL_b, wR_b, yWellTop, yWellBot, cornerRad);
+            dCtx.fill();
+
+            const iwL = this.getLaneBoundaryX(l, yInnerWallStatic) + wellMargin + 1.5;
+            const iwR = this.getLaneBoundaryX(l + 1, yInnerWallStatic) - wellMargin - 1.5;
+            dCtx.fillStyle = 'rgba(2, 4, 10, 0.92)';
+            dCtx.beginPath();
+            dCtx.moveTo(wL_t, yWellTop);
+            dCtx.lineTo(wR_t, yWellTop);
+            dCtx.lineTo(iwR, yInnerWallStatic);
+            dCtx.lineTo(iwL, yInnerWallStatic);
+            dCtx.closePath();
+            dCtx.fill();
+          }
+
+          this._staticHitDeckSprite = dCan;
+          this._staticHitDeckOriginY = deckTopOrigin;
+          this._staticHitDeckDrawH = deckH;
+          this._staticHitDeckW = this.width;
+          this._staticHitDeckH = this.height;
+          this._staticHitDeckDpr = this.dpr;
+          this._staticHitDeckLanes = nLanes;
+          this._staticHitDeckHitY = hitY;
+          this._staticHitDeckLarge = isLarge;
+        }
+
+        ctx.drawImage(this._staticHitDeckSprite, 0, this._staticHitDeckOriginY, this.width, this._staticHitDeckDrawH);
+
+        // Costillas reactivas del faldon + bordes luminosos del chasis (0 string allocs via hexToRgba)
+        ctx.strokeStyle = hexToRgba(laserCol, 0.22);
         ctx.lineWidth = 1.4;
         ctx.beginPath();
         for (let l = 1; l < nLanes; l++) {
@@ -18847,63 +19145,27 @@ class BeatstarEngine {
         }
         ctx.stroke();
 
-        // 2. CONSOLA / CHASIS 3D EN PERSPECTIVA CÓNICA CON LABIO FRONTAL EXTRUIDO
-        const chMarginTop = (nLanes === 4) ? 5 : 12;
-        const chMarginBot = (nLanes === 4) ? 7 : 16;
-        const chL_top = this.getLaneBoundaryX(0, yDeckTop) - chMarginTop;
-        const chR_top = this.getLaneBoundaryX(nLanes, yDeckTop) + chMarginTop;
-        const chL_bot = this.getLaneBoundaryX(0, yDeckBot) - chMarginBot;
-        const chR_bot = this.getLaneBoundaryX(nLanes, yDeckBot) + chMarginBot;
-
-        // A. Pared frontal extruida del puente (3D Front Lip)
-        const lipH = isLarge ? 10 : 7;
-        const yLipBot = yDeckBot + lipH;
-        const chL_lip = this.getLaneBoundaryX(0, yLipBot) - (chMarginBot + 2);
-        const chR_lip = this.getLaneBoundaryX(nLanes, yLipBot) + (chMarginBot + 2);
-        ctx.fillStyle = s.deckLipGrad;
-        this._traceQuadOn(ctx, chL_bot, chR_bot, chL_lip, chR_lip, yDeckBot - 2, yLipBot, 10);
-        ctx.fill();
-        ctx.strokeStyle = `rgba(${laserRgb.r}, ${laserRgb.g}, ${laserRgb.b}, ${(0.40 + beatPulse * 0.25).toFixed(3)})`;
+        ctx.strokeStyle = hexToRgba(laserCol, 0.40 + beatPulse * 0.25);
         ctx.lineWidth = 1.4;
+        this._traceQuadOn(ctx, chL_bot, chR_bot, chL_lip, chR_lip, yDeckBot - 2, yLipBot, 10);
         ctx.stroke();
 
-        // B. Cubierta superior inclinada del puente (3D Perspective Deck)
-        ctx.fillStyle = s.deckGrad;
-        this._traceQuadOn(ctx, chL_top, chR_top, chL_bot, chR_bot, yDeckTop, yDeckBot, 13);
-        ctx.fill();
-
-        // Bisel metálico cromado perimetral del puente 3D
-        ctx.strokeStyle = `rgba(${laserRgb.r}, ${laserRgb.g}, ${laserRgb.b}, ${(0.38 + beatPulse * 0.28).toFixed(3)})`;
+        ctx.strokeStyle = hexToRgba(laserCol, 0.38 + beatPulse * 0.28);
         ctx.lineWidth = 2.0;
+        this._traceQuadOn(ctx, chL_top, chR_top, chL_bot, chR_bot, yDeckTop, yDeckBot, 13);
         ctx.stroke();
 
-        // Filamento especular en la arista superior e inferior del puente
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(chL_top + 12, yDeckTop + 1.5);
-        ctx.lineTo(chR_top - 12, yDeckTop + 1.5);
-        ctx.moveTo(chL_bot + 12, yDeckBot - 1.5);
-        ctx.lineTo(chR_bot - 12, yDeckBot - 1.5);
-        ctx.stroke();
-
-        // 3. RECEPTORES MECÁNICOS 3D POR CARRIL (Fieles al punto de fuga de la autopista)
-        const wellHalfH = padH * 0.46;
-        const yWellTop = hitY - wellHalfH;
-        const yWellBot = hitY + wellHalfH;
-        const wellMargin = (nLanes === 4) ? (isLarge ? 2.0 : 1.5) : (isLarge ? 3.8 : 2.8);
-        const plateMargin = (nLanes === 4) ? (isLarge ? 3.4 : 2.5) : (isLarge ? 6.2 : 4.4);
-        const maxSink = isLarge ? 7.0 : 4.5;
-        const cornerRad = (nLanes === 4) ? (isLarge ? 8 : 5) : (isLarge ? 10 : 6);
+        // 3. RECEPTORES MECÁNICOS 3D POR CARRIL (0 string allocs por frame)
+        const skipChevrons = Boolean((this._perfTier || 0) >= 2 || this._webLightFx);
+        const chevShift = ((audioTime * 2.2) % 1.0);
+        const yInnerWall = yWellTop + (isLarge ? 6.5 : 4.5);
 
         for (let l = 0; l < nLanes; l++) {
           const elapsedPress = nowPerf - (this.lanePressAnim ? (this.lanePressAnim[l] || 0) : 0);
           const isTapping = elapsedPress >= 0 && elapsedPress < 260;
           let tapWave = 0;
-          let shockProgress = 0;
           if (isTapping) {
             const t = elapsedPress / 260;
-            shockProgress = t;
             tapWave = t < 0.16
               ? (t / 0.16)
               : Math.exp(-((t - 0.16) / 0.84) * 3.6) * Math.cos(((t - 0.16) / 0.84) * Math.PI * 1.8);
@@ -18921,37 +19183,31 @@ class BeatstarEngine {
           ));
 
           const laneFlashCol = (Array.isArray(this.laneFlashColors) && this.laneFlashColors[l]) || laserCol;
-          const activeRgb = isActive ? hexToRgb(laneFlashCol) : laserRgb;
+          const activeCol = isActive ? laneFlashCol : laserCol;
 
-          // A. Cavidad receptora profunda (3D Recessed Socket) con paredes interiores visibles
           const wL_top = this.getLaneBoundaryX(l, yWellTop) + wellMargin;
           const wR_top = this.getLaneBoundaryX(l + 1, yWellTop) - wellMargin;
           const wL_bot = this.getLaneBoundaryX(l, yWellBot) + wellMargin;
           const wR_bot = this.getLaneBoundaryX(l + 1, yWellBot) - wellMargin;
 
-          ctx.fillStyle = s.wellGrad;
-          this._traceQuadOn(ctx, wL_top, wR_top, wL_bot, wR_bot, yWellTop, yWellBot, cornerRad);
-          ctx.fill();
-
-          // Pared interior superior de la cavidad (efecto de profundidad real 3D)
-          const yInnerWall = yWellTop + (isLarge ? 6.5 : 4.5);
-          const iwL = this.getLaneBoundaryX(l, yInnerWall) + wellMargin + 1.5;
-          const iwR = this.getLaneBoundaryX(l + 1, yInnerWall) - wellMargin - 1.5;
-          ctx.fillStyle = isActive
-            ? `rgba(${Math.round(activeRgb.r * 0.35)}, ${Math.round(activeRgb.g * 0.35)}, ${Math.round(activeRgb.b * 0.35)}, 0.90)`
-            : 'rgba(2, 4, 10, 0.92)';
-          ctx.beginPath();
-          ctx.moveTo(wL_top, yWellTop);
-          ctx.lineTo(wR_top, yWellTop);
-          ctx.lineTo(iwR, yInnerWall);
-          ctx.lineTo(iwL, yInnerWall);
-          ctx.closePath();
-          ctx.fill();
+          // Pared interior iluminada solo cuando el carril esta activo (el estado inactivo ya esta horneado)
+          if (isActive) {
+            const iwL = this.getLaneBoundaryX(l, yInnerWall) + wellMargin + 1.5;
+            const iwR = this.getLaneBoundaryX(l + 1, yInnerWall) - wellMargin - 1.5;
+            ctx.fillStyle = hexToRgba(activeCol, 0.36);
+            ctx.beginPath();
+            ctx.moveTo(wL_top, yWellTop);
+            ctx.lineTo(wR_top, yWellTop);
+            ctx.lineTo(iwR, yInnerWall);
+            ctx.lineTo(iwL, yInnerWall);
+            ctx.closePath();
+            ctx.fill();
+          }
 
           // Marco luminoso perimetral de la cavidad
           ctx.strokeStyle = isActive
-            ? `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, ${(0.55 + energy * 0.45).toFixed(3)})`
-            : `rgba(${laserRgb.r}, ${laserRgb.g}, ${laserRgb.b}, ${(0.22 + beatPulse * 0.12).toFixed(3)})`;
+            ? hexToRgba(activeCol, 0.55 + energy * 0.45)
+            : hexToRgba(laserCol, 0.22 + beatPulse * 0.12);
           ctx.lineWidth = isActive ? 1.8 : 1.2;
           this._traceQuadOn(ctx, wL_top, wR_top, wL_bot, wR_bot, yWellTop, yWellBot, cornerRad);
           ctx.stroke();
@@ -18971,11 +19227,9 @@ class BeatstarEngine {
           const pR_bot = this.getLaneBoundaryX(l + 1, yPlateBot) - plateMargin;
           const plateRad = Math.max(4, cornerRad - 2);
 
-          // Cara frontal 3D (Bisel delantero de la tecla receptora)
-          ctx.fillStyle = isActive
-            ? `rgba(${Math.round(activeRgb.r * 0.52)}, ${Math.round(activeRgb.g * 0.52)}, ${Math.round(activeRgb.b * 0.52)}, 0.96)`
-            : '#090d18';
-          this._traceQuadOn(ctx, pL_bev, pR_bev, pL_bot, pR_bot, yBevelTop, yPlateBot, plateRad);
+          // Cara frontal 3D (Bisel delantero de la tecla receptora - traceFastQuad)
+          ctx.fillStyle = isActive ? hexToRgba(activeCol, 0.55) : '#090d18';
+          traceFastQuad(ctx, pL_bev, pR_bev, pL_bot, pR_bot, yBevelTop, yPlateBot, plateRad);
           ctx.fill();
 
           // Cara superior 3D de la tecla receptora
@@ -18983,41 +19237,39 @@ class BeatstarEngine {
           this._traceQuadOn(ctx, pL_top, pR_top, pL_bev, pR_bev, yPlateTop, yBevelTop, plateRad);
           ctx.fill();
 
-          // Retroiluminación interna reactiva al impacto o nota mantenida
+          // Retroiluminación interna reactiva al impacto o nota mantenida (sin save/restore extra)
           if (energy > 0.02) {
-            ctx.save();
             ctx.globalCompositeOperation = 'lighter';
-            ctx.fillStyle = `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, ${(energy * 0.36).toFixed(3)})`;
-            this._traceQuadOn(ctx, pL_top, pR_top, pL_bev, pR_bev, yPlateTop, yBevelTop, plateRad);
+            ctx.fillStyle = hexToRgba(activeCol, energy * 0.36);
             ctx.fill();
-            ctx.restore();
+            ctx.globalCompositeOperation = 'source-over';
           }
 
-          // Chevrons guía en escorzo 3D sobre la placa receptora (animados hacia el centro de impacto)
-          const chevShift = ((audioTime * 2.2) % 1.0);
-          const plateMidXTop = (pL_top + pR_top) * 0.5;
-          const plateMidXBot = (pL_bev + pR_bev) * 0.5;
-          const chevW = (pR_top - pL_top) * 0.24;
-          const chevY = yPlateTop + 5 + chevShift * 5;
-          ctx.strokeStyle = `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, ${(0.20 + energy * 0.35 + (1 - chevShift) * 0.15).toFixed(3)})`;
-          ctx.lineWidth = 1.4;
-          ctx.beginPath();
-          ctx.moveTo(plateMidXTop - chevW, chevY - 2.5);
-          ctx.lineTo(plateMidXTop, chevY + 1.5);
-          ctx.lineTo(plateMidXTop + chevW, chevY - 2.5);
-          const chevBotY = yBevelTop - 4 - chevShift * 4;
-          ctx.moveTo(plateMidXBot - chevW * 1.05, chevBotY + 2.5);
-          ctx.lineTo(plateMidXBot, chevBotY - 1.5);
-          ctx.lineTo(plateMidXBot + chevW * 1.05, chevBotY + 2.5);
+          // Borde especular metálico de la placa 3D (reutiliza el mismo path activo!)
+          ctx.strokeStyle = isActive
+            ? hexToRgba('#ffffff', 0.65 + energy * 0.35)
+            : hexToRgba(laserCol, 0.28 + beatPulse * 0.16);
+          ctx.lineWidth = isActive ? 1.9 : 1.25;
           ctx.stroke();
 
-          // Borde especular metálico de la placa 3D
-          ctx.strokeStyle = isActive
-            ? `rgba(255, 255, 255, ${(0.65 + energy * 0.35).toFixed(3)})`
-            : `rgba(${laserRgb.r}, ${laserRgb.g}, ${laserRgb.b}, ${(0.28 + beatPulse * 0.16).toFixed(3)})`;
-          ctx.lineWidth = isActive ? 1.9 : 1.25;
-          this._traceQuadOn(ctx, pL_top, pR_top, pL_bev, pR_bev, yPlateTop, yBevelTop, plateRad);
-          ctx.stroke();
+          // Chevrons guía en escorzo 3D sobre la placa receptora
+          if (!skipChevrons) {
+            const plateMidXTop = (pL_top + pR_top) * 0.5;
+            const plateMidXBot = (pL_bev + pR_bev) * 0.5;
+            const chevW = (pR_top - pL_top) * 0.24;
+            const chevY = yPlateTop + 5 + chevShift * 5;
+            ctx.strokeStyle = hexToRgba(activeCol, 0.20 + energy * 0.35 + (1 - chevShift) * 0.15);
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(plateMidXTop - chevW, chevY - 2.5);
+            ctx.lineTo(plateMidXTop, chevY + 1.5);
+            ctx.lineTo(plateMidXTop + chevW, chevY - 2.5);
+            const chevBotY = yBevelTop - 4 - chevShift * 4;
+            ctx.moveTo(plateMidXBot - chevW * 1.05, chevBotY + 2.5);
+            ctx.lineTo(plateMidXBot, chevBotY - 1.5);
+            ctx.lineTo(plateMidXBot + chevW * 1.05, chevBotY + 2.5);
+            ctx.stroke();
+          }
         }
 
         // 4. BANDA HOLOGRÁFICA CONTINUA PERFECT+ EN PERSPECTIVA CÓNICA (Atraviesa todos los carriles)
@@ -19030,18 +19282,14 @@ class BeatstarEngine {
         const bandL_bot = this.getLaneBoundaryX(0, yBandBot) - bandOuterMargin;
         const bandR_bot = this.getLaneBoundaryX(nLanes, yBandBot) + bandOuterMargin;
 
-        ctx.save();
-        // Lente acrílica translúcida continua de la ventana Perfect+
         ctx.fillStyle = s.glassBandGrad;
         this._traceQuadOn(ctx, bandL_top, bandR_top, bandL_bot, bandR_bot, yBandTop, yBandBot, 6);
         ctx.fill();
 
-        // Tinte de energía reactiva en la banda Perfect+
-        ctx.fillStyle = `rgba(${laserRgb.r}, ${laserRgb.g}, ${laserRgb.b}, ${(0.12 + beatPulse * 0.10).toFixed(3)})`;
+        ctx.fillStyle = hexToRgba(laserCol, 0.12 + beatPulse * 0.10);
         ctx.fill();
 
-        // Bordes superior e inferior de la ventana Perfect+ (delimitan visualmente el área exacta Perfect+)
-        ctx.strokeStyle = `rgba(${laserRgb.r}, ${laserRgb.g}, ${laserRgb.b}, ${(0.55 + beatPulse * 0.30).toFixed(3)})`;
+        ctx.strokeStyle = hexToRgba(laserCol, 0.55 + beatPulse * 0.30);
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.moveTo(bandL_top + 4, yBandTop);
@@ -19050,40 +19298,44 @@ class BeatstarEngine {
         ctx.lineTo(bandR_bot - 4, yBandBot);
         ctx.stroke();
 
-        // En Modo Carretera: Franja de Línea de Meta Ajedrezada (Checkered Finish Line) sobre la banda Perfect+
-        if (this.isHighwayModeActive || (typeof window !== 'undefined' && window.isHighwayModeActive)) {
+        // En Modo Carretera: Franja de Línea de Meta Ajedrezada (Batched en 2 paths)
+        if (isHwHit) {
           const checkCols = 24;
           const midBandY = (yBandTop + yBandBot) * 0.5;
-          for (let row = 0; row < 2; row++) {
-            const rTop = row === 0 ? yBandTop + 1 : midBandY;
-            const rBot = row === 0 ? midBandY : yBandBot - 1;
-            const xL0 = this.getLaneBoundaryX(0, rTop);
-            const xR0 = this.getLaneBoundaryX(nLanes, rTop);
-            const xL1 = this.getLaneBoundaryX(0, rBot);
-            const xR1 = this.getLaneBoundaryX(nLanes, rBot);
-            for (let col = 0; col < checkCols; col++) {
-              const f0 = col / checkCols;
-              const f1 = (col + 1) / checkCols;
-              ctx.fillStyle = ((row + col) % 2 === 0) ? 'rgba(255, 255, 255, 0.34)' : 'rgba(9, 13, 22, 0.42)';
-              ctx.beginPath();
-              ctx.moveTo(xL0 + (xR0 - xL0) * f0, rTop);
-              ctx.lineTo(xL0 + (xR0 - xL0) * f1, rTop);
-              ctx.lineTo(xL1 + (xR1 - xL1) * f1, rBot);
-              ctx.lineTo(xL1 + (xR1 - xL1) * f0, rBot);
-              ctx.closePath();
-              ctx.fill();
+          for (let parity = 0; parity < 2; parity++) {
+            ctx.fillStyle = parity === 0 ? 'rgba(255, 255, 255, 0.34)' : 'rgba(9, 13, 22, 0.42)';
+            ctx.beginPath();
+            for (let row = 0; row < 2; row++) {
+              const rTop = row === 0 ? yBandTop + 1 : midBandY;
+              const rBot = row === 0 ? midBandY : yBandBot - 1;
+              const xL0 = this.getLaneBoundaryX(0, rTop);
+              const xR0 = this.getLaneBoundaryX(nLanes, rTop);
+              const xL1 = this.getLaneBoundaryX(0, rBot);
+              const xR1 = this.getLaneBoundaryX(nLanes, rBot);
+              for (let col = 0; col < checkCols; col++) {
+                if (((row + col) & 1) !== parity) continue;
+                const f0 = col / checkCols;
+                const f1 = (col + 1) / checkCols;
+                ctx.moveTo(xL0 + (xR0 - xL0) * f0, rTop);
+                ctx.lineTo(xL0 + (xR0 - xL0) * f1, rTop);
+                ctx.lineTo(xL1 + (xR1 - xL1) * f1, rBot);
+                ctx.lineTo(xL1 + (xR1 - xL1) * f0, rBot);
+                ctx.closePath();
+              }
             }
+            ctx.fill();
           }
         }
 
-        // Escáner láser sub-superficial sincronizado al BPM que recorre la lente acrílica Perfect+
+        // Escáner láser sub-superficial sincronizado al BPM
         const scanPhase = ((audioTime * 0.85) % 1.0);
         const scanFrac = 0.5 + 0.44 * Math.sin(scanPhase * Math.PI * 2);
         const scanXTop = bandL_top + (bandR_top - bandL_top) * scanFrac;
         const scanXBot = bandL_bot + (bandR_bot - bandL_bot) * scanFrac;
         const scanW = 18 + beatPulse * 10 + (this.overdriveLevel || 0) * 14;
         ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = `rgba(255, 255, 255, ${(0.16 + beatPulse * 0.14 + (this.overdriveLevel || 0) * 0.12).toFixed(3)})`;
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = 0.16 + beatPulse * 0.14 + (this.overdriveLevel || 0) * 0.12;
         ctx.beginPath();
         ctx.moveTo(scanXTop - scanW, yBandTop);
         ctx.lineTo(scanXTop + scanW, yBandTop);
@@ -19091,7 +19343,8 @@ class BeatstarEngine {
         ctx.lineTo(scanXBot - scanW * 1.15, yBandBot);
         ctx.closePath();
         ctx.fill();
-        ctx.restore();
+        ctx.globalAlpha = 1.0;
+        ctx.globalCompositeOperation = 'source-over';
 
         // 5. NÚCLEOS DE PRECISIÓN PERFECT+, CORCHETES Y ANIMACIONES ESPECTACULARES POR CARRIL
         for (let l = 0; l < nLanes; l++) {
@@ -19116,7 +19369,7 @@ class BeatstarEngine {
           ));
 
           const laneFlashCol = (Array.isArray(this.laneFlashColors) && this.laneFlashColors[l]) || laserCol;
-          const activeRgb = isActive ? hexToRgb(laneFlashCol) : laserRgb;
+          const activeCol = isActive ? laneFlashCol : laserCol;
 
           const currentSink = Math.max(-1.8, (isHolding ? maxSink * 0.88 : 0) + (isTapping ? maxSink * tapWave : (glow > 0.22 ? maxSink * 0.50 : 0)));
           const perfY = hitY + currentSink * 0.55;
@@ -19124,7 +19377,6 @@ class BeatstarEngine {
           const cBandBot = perfY + (isLarge ? 10.5 : 7.5);
           const bandInset = plateMargin + ((nLanes === 4) ? 2.0 : 3.5);
 
-          // Expansión elástica de los corchetes al impactar
           const brkRecoil = (isTapping ? Math.sin(Math.min(1, shockProgress * 2.2) * Math.PI) * 4.5 : 0) + (isHolding ? 2.5 : 0);
           const bL_top = this.getLaneBoundaryX(l, cBandTop) + bandInset - brkRecoil;
           const bR_top = this.getLaneBoundaryX(l + 1, cBandTop) - bandInset + brkRecoil;
@@ -19132,28 +19384,24 @@ class BeatstarEngine {
           const bR_bot = this.getLaneBoundaryX(l + 1, cBandBot) - bandInset + brkRecoil;
           const cx = (bL_top + bR_top + bL_bot + bR_bot) * 0.25;
 
-          ctx.save();
           // A. Resplandor localizado de ventana Perfect+ cuando el carril está activo
           if (energy > 0.01) {
             ctx.globalCompositeOperation = 'lighter';
-            ctx.fillStyle = `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, ${(0.22 + energy * 0.36).toFixed(3)})`;
+            ctx.fillStyle = hexToRgba(activeCol, 0.22 + energy * 0.36);
             this._traceQuadOn(ctx, bL_top, bR_top, bL_bot, bR_bot, cBandTop, cBandBot, 5);
             ctx.fill();
+            ctx.globalCompositeOperation = 'source-over';
           }
 
           // B. Corchetes de bloqueo en perspectiva cónica [   ] con rebote táctil
           const brkLen = Math.max(9, (bR_bot - bL_bot) * 0.19);
-          ctx.strokeStyle = isActive
-            ? '#ffffff'
-            : `rgba(${laserRgb.r}, ${laserRgb.g}, ${laserRgb.b}, ${(0.78 + beatPulse * 0.22).toFixed(3)})`;
+          ctx.strokeStyle = isActive ? '#ffffff' : hexToRgba(laserCol, 0.78 + beatPulse * 0.22);
           ctx.lineWidth = isActive ? 2.5 : 1.7;
           ctx.beginPath();
-          // Corchete izquierdo alineado a la pendiente del carril
           ctx.moveTo(bL_top + brkLen, cBandTop);
           ctx.lineTo(bL_top, cBandTop);
           ctx.lineTo(bL_bot, cBandBot);
           ctx.lineTo(bL_bot + brkLen, cBandBot);
-          // Corchete derecho alineado a la pendiente del carril
           ctx.moveTo(bR_top - brkLen, cBandTop);
           ctx.lineTo(bR_top, cBandTop);
           ctx.lineTo(bR_bot, cBandBot);
@@ -19165,29 +19413,27 @@ class BeatstarEngine {
           const coreL = (bL_top + bL_bot) * 0.5 + 3;
           const coreR = (bR_top + bR_bot) * 0.5 - 3;
 
-          // Halo exterior del láser del carril
-          ctx.strokeStyle = `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, ${(0.58 + energy * 0.42 + beatPulse * 0.20).toFixed(3)})`;
+          ctx.strokeStyle = hexToRgba(activeCol, Math.min(1, 0.58 + energy * 0.42 + beatPulse * 0.20));
           ctx.lineWidth = isActive ? 6.0 : 3.8;
           ctx.beginPath();
           ctx.moveTo(coreL, perfY);
           ctx.lineTo(coreR, perfY);
           ctx.stroke();
 
-          // Filamento central incandescente
-          ctx.strokeStyle = `rgba(255, 255, 255, ${(0.84 + energy * 0.16).toFixed(3)})`;
+          ctx.strokeStyle = '#ffffff';
+          ctx.globalAlpha = 0.84 + energy * 0.16;
           ctx.lineWidth = isActive ? 2.5 : 1.6;
           ctx.beginPath();
           ctx.moveTo(coreL + 3, perfY);
           ctx.lineTo(coreR - 3, perfY);
           ctx.stroke();
+          ctx.globalAlpha = 1.0;
 
-          // Emblema Prisma / Diamante 3D en el centro del carril (achatado en Y por perspectiva cónica)
           const prismScale = 1.0 + beatPulse * 0.18 + energy * 0.48;
           const rx = (isLarge ? 12.0 : 8.5) * prismScale;
           const ry = (isLarge ? 6.6 : 4.8) * prismScale;
 
-          // Anillo exterior del prisma
-          ctx.strokeStyle = `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, ${(0.70 + energy * 0.30).toFixed(3)})`;
+          ctx.strokeStyle = hexToRgba(activeCol, 0.70 + energy * 0.30);
           ctx.lineWidth = 1.6;
           ctx.beginPath();
           ctx.moveTo(cx, perfY - ry * 1.32);
@@ -19197,8 +19443,7 @@ class BeatstarEngine {
           ctx.closePath();
           ctx.stroke();
 
-          // Cuerpo del prisma energético
-          ctx.fillStyle = `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, ${(0.80 + energy * 0.20).toFixed(3)})`;
+          ctx.fillStyle = hexToRgba(activeCol, 0.80 + energy * 0.20);
           ctx.beginPath();
           ctx.moveTo(cx, perfY - ry);
           ctx.lineTo(cx + rx, perfY);
@@ -19207,7 +19452,6 @@ class BeatstarEngine {
           ctx.closePath();
           ctx.fill();
 
-          // Núcleo de diamante blanco puro
           const irx = rx * 0.52;
           const iry = ry * 0.52;
           ctx.fillStyle = '#ffffff';
@@ -19219,7 +19463,7 @@ class BeatstarEngine {
           ctx.closePath();
           ctx.fill();
 
-          // D. ANIMACIÓN DE IMPACTO: Doble Onda de Choque Trapezoidal 3D + Barrido de Luz Ascendente + Destello Anamórfico
+          // D. ANIMACIÓN DE IMPACTO: Onda de Choque Trapezoidal 3D + Destello Anamórfico (0 string allocs)
           if (isTapping && shockProgress > 0 && shockProgress < 1.0) {
             const easeOut = 1 - Math.pow(1 - shockProgress, 2.5);
             const shockAlpha = (1 - shockProgress) * 0.90;
@@ -19231,8 +19475,7 @@ class BeatstarEngine {
             const wL_bot = this.getLaneBoundaryX(l, yWellBot) + wellMargin;
             const wR_bot = this.getLaneBoundaryX(l + 1, yWellBot) - wellMargin;
 
-            // Onda exterior trapezoidal alineada al carril
-            ctx.strokeStyle = `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, ${shockAlpha.toFixed(3)})`;
+            ctx.strokeStyle = hexToRgba(activeCol, shockAlpha);
             ctx.lineWidth = Math.max(1.0, 3.4 * (1 - shockProgress));
             this._traceQuadOn(
               ctx,
@@ -19246,22 +19489,23 @@ class BeatstarEngine {
             );
             ctx.stroke();
 
-            // Segunda onda interior desfasada en blanco brillante
-            if (shockProgress > 0.08) {
+            if (shockProgress > 0.08 && !skipChevrons) {
               const p2 = (shockProgress - 0.08) / 0.92;
               const ease2 = 1 - Math.pow(1 - p2, 2.2);
               const ex2 = ease2 * 8;
               const ey2 = ease2 * 6;
-              ctx.strokeStyle = `rgba(255, 255, 255, ${((1 - p2) * 0.75).toFixed(3)})`;
+              ctx.strokeStyle = '#ffffff';
+              ctx.globalAlpha = (1 - p2) * 0.75;
               ctx.lineWidth = Math.max(0.8, 2.0 * (1 - p2));
               this._traceQuadOn(ctx, bL_top - ex2, bR_top + ex2, bL_bot - ex2, bR_bot + ex2, cBandTop - ey2, cBandBot + ey2, 6);
               ctx.stroke();
+              ctx.globalAlpha = 1.0;
             }
 
-            // Destello horizontal anamórfico en la línea Perfect+
             const flareHalfW = ((coreR - coreL) * 0.65) * (0.5 + easeOut * 0.75);
             const flareH = Math.max(1.5, 5.8 * (1 - shockProgress));
-            ctx.fillStyle = `rgba(255, 255, 255, ${(shockAlpha * 0.95).toFixed(3)})`;
+            ctx.fillStyle = '#ffffff';
+            ctx.globalAlpha = shockAlpha * 0.95;
             ctx.beginPath();
             ctx.moveTo(cx - flareHalfW, perfY);
             ctx.lineTo(cx, perfY - flareH);
@@ -19269,31 +19513,30 @@ class BeatstarEngine {
             ctx.lineTo(cx, perfY + flareH);
             ctx.closePath();
             ctx.fill();
+            ctx.globalAlpha = 1.0;
 
-            // Onda de Choque con Refracción Cristalina (Aberración Cromática Prismática 3D en el Acrílico)
-            const refRx = ((bR_bot - bL_bot) * 0.22) + easeOut * ((bR_bot - bL_bot) * 0.52);
-            const refRy = refRx * 0.44;
-            if (ctx.ellipse) {
-              // Canal Cian (Desfase exterior)
-              ctx.strokeStyle = `rgba(0, 242, 254, ${(shockAlpha * 0.78).toFixed(3)})`;
+            if (!skipChevrons && ctx.ellipse) {
+              const refRx = ((bR_bot - bL_bot) * 0.22) + easeOut * ((bR_bot - bL_bot) * 0.52);
+              const refRy = refRx * 0.44;
+              ctx.strokeStyle = hexToRgba('#00f2fe', shockAlpha * 0.78);
               ctx.lineWidth = Math.max(1.0, 2.6 * (1 - shockProgress));
               ctx.beginPath();
               ctx.ellipse(cx - 2.2 * (1 - shockProgress), perfY, refRx * 1.05, refRy * 1.05, 0, 0, Math.PI * 2);
               ctx.stroke();
 
-              // Canal Magenta (Desfase interior)
-              ctx.strokeStyle = `rgba(255, 0, 127, ${(shockAlpha * 0.72).toFixed(3)})`;
+              ctx.strokeStyle = hexToRgba('#ff007f', shockAlpha * 0.72);
               ctx.lineWidth = Math.max(1.0, 2.2 * (1 - shockProgress));
               ctx.beginPath();
               ctx.ellipse(cx + 2.2 * (1 - shockProgress), perfY, refRx * 0.94, refRy * 0.94, 0, 0, Math.PI * 2);
               ctx.stroke();
 
-              // Destello especular diamante central
-              ctx.strokeStyle = `rgba(255, 255, 255, ${(shockAlpha * 0.90).toFixed(3)})`;
+              ctx.strokeStyle = '#ffffff';
+              ctx.globalAlpha = shockAlpha * 0.90;
               ctx.lineWidth = Math.max(0.8, 1.8 * (1 - shockProgress));
               ctx.beginPath();
               ctx.ellipse(cx, perfY, refRx, refRy, 0, 0, Math.PI * 2);
               ctx.stroke();
+              ctx.globalAlpha = 1.0;
             }
           }
 
@@ -19305,11 +19548,10 @@ class BeatstarEngine {
             const progress = Math.min(1.0, Math.max(0, (cTime - startT) / Math.max(1, endT - startT)));
 
             const ringRx = (bR_bot - bL_bot) * 0.36;
-            const ringRy = ringRx * 0.54; // Escorzo cónico 3D exacto del plano de la pista
+            const ringRy = ringRx * 0.54;
 
-            // Onda de compresión concéntrica hacia el núcleo del reactor
             const inWave = 1.0 - ((nowPerf * 0.0035) % 1.0);
-            ctx.strokeStyle = `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, ${((1 - inWave) * 0.65).toFixed(3)})`;
+            ctx.strokeStyle = hexToRgba(activeCol, (1 - inWave) * 0.65);
             ctx.lineWidth = 1.8;
             ctx.beginPath();
             if (ctx.ellipse) {
@@ -19317,8 +19559,7 @@ class BeatstarEngine {
             }
             ctx.stroke();
 
-            // Anillo base en perspectiva 3D
-            ctx.strokeStyle = `rgba(${activeRgb.r}, ${activeRgb.g}, ${activeRgb.b}, 0.42)`;
+            ctx.strokeStyle = hexToRgba(activeCol, 0.42);
             ctx.lineWidth = 2.4;
             ctx.beginPath();
             if (ctx.ellipse) {
@@ -19328,7 +19569,6 @@ class BeatstarEngine {
             }
             ctx.stroke();
 
-            // Arco de carga progresiva incandescente en perspectiva
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 3.6;
             ctx.beginPath();
@@ -19339,62 +19579,56 @@ class BeatstarEngine {
             }
             ctx.stroke();
 
-            // Nodos orbitales giratorios en el plano 3D de la tecla
             const orbitAngle = nowPerf * 0.009;
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
             for (let n = 0; n < 3; n++) {
               const a = orbitAngle + n * ((Math.PI * 2) / 3);
               const nx = cx + Math.cos(a) * ringRx;
               const ny = perfY + Math.sin(a) * ringRy;
-              ctx.fillStyle = '#ffffff';
-              ctx.beginPath();
+              ctx.moveTo(nx + 3.0, ny);
               ctx.arc(nx, ny, 3.0, 0, Math.PI * 2);
-              ctx.fill();
             }
+            ctx.fill();
           }
 
-          ctx.restore();
+          ctx.globalCompositeOperation = 'source-over';
         }
 
         // 6. EMISORES LÁSER LATERALES 3D Y LÍNEA HORIZONTE DE PRECISIÓN PERFECT+
-        ctx.save();
         ctx.globalCompositeOperation = 'lighter';
         const lineL = this.getLaneBoundaryX(0, hitY) - 12;
         const lineR = this.getLaneBoundaryX(nLanes, hitY) + 12;
 
-        // Haz láser continuo que une los carriles y los emisores exteriores
-        ctx.strokeStyle = `rgba(${laserRgb.r}, ${laserRgb.g}, ${laserRgb.b}, ${(0.48 + beatPulse * 0.32).toFixed(3)})`;
+        ctx.strokeStyle = hexToRgba(laserCol, 0.48 + beatPulse * 0.32);
         ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.moveTo(lineL, hitY);
         ctx.lineTo(lineR, hitY);
         ctx.stroke();
 
-        // Nodos divisores luminosos sobre las separaciones de carril
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
         for (let div = 1; div < nLanes; div++) {
           const divX = this.getLaneBoundaryX(div, hitY);
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
           ctx.moveTo(divX, hitY - 5);
           ctx.lineTo(divX + 3.5, hitY);
           ctx.lineTo(divX, hitY + 5);
           ctx.lineTo(divX - 3.5, hitY);
           ctx.closePath();
-          ctx.fill();
         }
+        ctx.fill();
 
-        // Cabezales Emisores Láser 3D en los extremos izquierdo y derecho de la zona Perfect+
         const podW = 10 + beatPulse * 3.0;
         const podH = 9 + beatPulse * 2.0;
-        ctx.fillStyle = `rgba(${accentRgb.r}, ${accentRgb.g}, ${accentRgb.b}, 0.92)`;
+        ctx.fillStyle = hexToRgba(accentCol, 0.92);
         ctx.beginPath();
-        // Emisor Izquierdo apuntando hacia el centro de la pista
         ctx.moveTo(lineL - podW, hitY - podH * 0.45);
         ctx.lineTo(lineL + 3, hitY - podH);
         ctx.lineTo(lineL + 6, hitY);
         ctx.lineTo(lineL + 3, hitY + podH);
         ctx.lineTo(lineL - podW, hitY + podH * 0.45);
         ctx.closePath();
-        // Emisor Derecho apuntando hacia el centro de la pista
         ctx.moveTo(lineR + podW, hitY - podH * 0.45);
         ctx.lineTo(lineR - 3, hitY - podH);
         ctx.lineTo(lineR - 6, hitY);
@@ -19403,13 +19637,13 @@ class BeatstarEngine {
         ctx.closePath();
         ctx.fill();
 
-        // Núcleo blanco de los emisores laterales
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
         ctx.arc(lineL, hitY, 2.8, 0, Math.PI * 2);
+        ctx.moveTo(lineR + 2.8, hitY);
         ctx.arc(lineR, hitY, 2.8, 0, Math.PI * 2);
         ctx.fill();
-        ctx.restore();
+        ctx.globalCompositeOperation = 'source-over';
 
       } else {
         // Modo 2D
@@ -31320,8 +31554,11 @@ class BeatstarEngine {
         this.animFrameId = null;
       }
       this.isRunning = true;
-      this._perfTier = 0;
+      this._perfTier = this._webLightFx ? 1 : 0;
       this._perfEmaMs = 3.5;
+      this._dtEmaMs = 10.0;
+      this._displayFrameMs = 16.67;
+      this._displaySamples = 0;
       this._perfSlowFrames = 0;
       this._perfFastFrames = 0;
       let lastTime = performance.now();
@@ -31331,7 +31568,8 @@ class BeatstarEngine {
           this.animFrameId = null;
           return;
         }
-        const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+        const rawDtMs = now - lastTime;
+        const dt = Math.min(0.05, Math.max(0.001, rawDtMs / 1000));
         lastTime = now;
         this._frameNow = now;
         const workStart = performance.now();
@@ -31356,21 +31594,34 @@ class BeatstarEngine {
           }
         }
 
-        // Gobernador adaptativo de presupuesto de frame (120 FPS = 8.33ms): recorta efectos secundarios si la GPU/CPU se satura
+        // Gobernador adaptativo CPU+GPU: detecta tasa de refresco real (60/90/120Hz) y caidas GPU-bound en Web
         const workMs = performance.now() - workStart;
+        if (rawDtMs > 4.0 && rawDtMs < 80.0) {
+          if (this._displaySamples < 45) {
+            this._displaySamples++;
+            if (rawDtMs < this._displayFrameMs) {
+              this._displayFrameMs = Math.max(6.8, rawDtMs);
+            }
+          }
+          this._dtEmaMs = this._dtEmaMs * 0.90 + rawDtMs * 0.10;
+        }
         if (workMs > 0 && workMs < 80) {
           this._perfEmaMs = this._perfEmaMs * 0.90 + workMs * 0.10;
-          if (this._perfEmaMs > 7.4 || dt > 0.022) {
+          const targetFrameBudget = Math.max(8.33, this._displayFrameMs * 1.28);
+          const isGpuStressed = this._dtEmaMs > (targetFrameBudget + 3.0) || rawDtMs > (targetFrameBudget + 9.0);
+          const isCpuStressed = this._perfEmaMs > (this._displayFrameMs < 11 ? 6.6 : 8.5);
+          if (isCpuStressed || isGpuStressed) {
             this._perfSlowFrames++;
             this._perfFastFrames = 0;
-            if (this._perfSlowFrames >= 20 && this._perfTier < 2) {
+            if (this._perfSlowFrames >= 14 && this._perfTier < 2) {
               this._perfTier++;
               this._perfSlowFrames = 0;
             }
-          } else if (this._perfEmaMs < 3.8 && dt < 0.014) {
+          } else if (this._perfEmaMs < 3.6 && this._dtEmaMs <= (this._displayFrameMs * 1.12)) {
             this._perfFastFrames++;
             this._perfSlowFrames = 0;
-            if (this._perfFastFrames >= 160 && this._perfTier > 0) {
+            const minTier = this._webLightFx ? 1 : 0;
+            if (this._perfFastFrames >= 180 && this._perfTier > minTier) {
               this._perfTier--;
               this._perfFastFrames = 0;
             }

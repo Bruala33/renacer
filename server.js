@@ -1420,10 +1420,10 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
 
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 99,
-    version_name: '9.9.0',
-    release_notes: 'Piano Community: Correccion completa de carga de estilos, logo y recursos en la version web con cache permanente de trafico minimo en servidor.',
-    download_url: '/download/apk?v=99.0',
+    version_code: 100,
+    version_name: '10.0.0',
+    release_notes: 'Piano Community v10.0.0: Musica de menu silenciada automaticamente al entrar en Oido Arcade, pista 3D y linea de juicio pre-renderizadas en sprites estaticos con cero pausas de memoria y rendimiento ultra fluido en Web y Android.',
+    download_url: '/download/apk?v=100.0',
   });
 });
 

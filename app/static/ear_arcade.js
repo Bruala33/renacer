@@ -2848,6 +2848,23 @@
     // OPEN / CLOSE / NAVIGATION
     // -----------------------------------------------------------------------
     open(seedTrack = null) {
+      window.isEarArcadeActive = true;
+      if (typeof window.pauseMenuAmbientMusic === 'function') {
+        window.pauseMenuAmbientMusic();
+      }
+      try {
+        if (window._previewAudioPlayer && !window._previewAudioPlayer.paused) {
+          window._previewAudioPlayer.pause();
+        }
+        if (window.dualStreamEngine && typeof window.dualStreamEngine.isPlaying === 'function' && window.dualStreamEngine.isPlaying()) {
+          if (typeof window.dualStreamEngine.pause === 'function') {
+            window.dualStreamEngine.pause();
+          } else if (typeof window.dualStreamEngine._stopBothChannelsImmediate === 'function') {
+            window.dualStreamEngine._stopBothChannelsImmediate();
+          }
+        }
+      } catch (_) {}
+
       this._ensureMounted();
       this._isOpen = true;
       this._isDailyMatch = false;
@@ -2912,9 +2929,13 @@
         this._rawAudioCache.delete(oldestKey);
       }
       this._isOpen = false;
+      window.isEarArcadeActive = false;
       const modal = document.getElementById('earArcadeModal');
       if (modal) modal.classList.remove('open');
       this.syncHomeBadge();
+      if (typeof window.resumeMenuAmbientMusic === 'function') {
+        window.resumeMenuAmbientMusic();
+      }
     },
 
     handleBackPress() {
