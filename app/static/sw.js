@@ -1,4 +1,4 @@
-const APP_CACHE = 'beatstar-app-v125b';
+const APP_CACHE = 'beatstar-app-v127';
 const MEDIA_CACHE = 'beatstar-media-permanent-v2';
 
 // Cache-first for immutable/versioned static assets so Render egress drops to ~0 bytes on repeat loads.

@@ -1582,6 +1582,7 @@
     _tunerWhistleGain: null,
     _tunerDecoyGains: [],
     _tunerLastTickSfxMs: 0,
+    _tunerHasBackdrop: false,
 
     // New Trial 18: Chiptune 8-Bit Melody Extractor
     _melodyContour: null,
@@ -1915,6 +1916,7 @@
             </div>
 
             <div class="ea-stage-box" id="eaStageBox">
+              <div id="eaStageBackdrop" class="ea-stage-backdrop" aria-hidden="true"></div>
               <canvas id="eaStageCanvas"></canvas>
               <div class="ea-stage-overlay-top">
                 <span class="ea-stage-telemetry" id="eaTelemetryLabel">DSP ACTIVO</span>
@@ -5397,6 +5399,7 @@
       this._stutterLoopDur = 0.45;
       this._stutterBounce = 0;
       this._tunerSignalClarity = 0;
+      this._setStageBackdrop('');
       this._melodyContour = null;
       this._melodyLastStep = -1;
       this._melodyCurNoteLabel = '---';
@@ -5600,6 +5603,21 @@
       if (el) el.classList.toggle('visible', !!show);
     },
 
+    _setStageBackdrop(url) {
+      const el = document.getElementById('eaStageBackdrop');
+      const cleanUrl = (typeof url === 'string' && url.trim()) ? url.trim() : '';
+      this._tunerHasBackdrop = Boolean(cleanUrl);
+      if (!el) return;
+      if (cleanUrl) {
+        const safeUrl = cleanUrl.replace(/"/g, '%22').replace(/\n|\r/g, '');
+        el.style.backgroundImage = `url("${safeUrl}")`;
+        el.classList.add('visible');
+      } else {
+        el.classList.remove('visible');
+        el.style.backgroundImage = '';
+      }
+    },
+
     _setPrompt(title, sub) {
       const t = document.getElementById('eaPromptTitle');
       const s = document.getElementById('eaPromptSub');
@@ -5702,6 +5720,7 @@
       this._tunerWhistleGain = null;
       this._tunerDecoyGains = [];
       this._tunerDecoys = [];
+      this._setStageBackdrop('');
       this._melodyLeadOsc = null;
       this._melodyBassOsc = null;
       this._melodyLeadGain = null;
@@ -7012,12 +7031,19 @@
         this._roundNodes.push(noiseSrc, nHp, nLp, staticGain, whistleOsc, whistleGain);
 
         const driftHint = driftAmp > 0 ? ' · Señal con deriva' : '';
+        const artistText = String(track.artist || '').trim() || 'Artista';
+        const initialCover = getRealCoverUrl(track) || getSongCoverFallback(track);
+        const safeBgCssUrl = initialCover ? initialCover.replace(/"/g, '%22').replace(/\n|\r/g, '') : '';
         this._setPrompt(
-          'Dial FM 88-108',
-          `${track.title} · Esquiva ${layout.decoys.length} piratas y clava el tono Hi-Fi real${driftHint}`
+          'Sintoniza la emisora real',
+          `Esquiva ${layout.decoys.length} emisoras pirata y busca el tono Hi-Fi limpio${driftHint}`
         );
         const telEl = document.getElementById('eaTelemetryLabel');
         if (telEl) telEl.textContent = `FM ${layout.startMhz.toFixed(2)} MHZ`;
+
+        if (initialCover) {
+          this._setStageBackdrop(initialCover);
+        }
 
         const tickVals = [88, 92, 96, 100, 104, 108];
         const ticksHtml = tickVals.map(v => {
@@ -7030,6 +7056,20 @@
         if (zone) {
           zone.innerHTML = `
             <div class="ea-pitch-panel ea-year-panel ea-tuner-panel">
+              <div class="ea-tuner-target-card" id="eaTunerTargetCard">
+                <div class="ea-tuner-target-bg" id="eaTunerTargetBg" aria-hidden="true"${safeBgCssUrl ? ` style="background-image:url(&quot;${escHtml(safeBgCssUrl)}&quot;)"` : ''}></div>
+                <div class="ea-tuner-target-cover-wrap">
+                  <img id="eaTunerTargetCover" class="ea-tuner-target-cover" src="${escHtml(initialCover || './app_logo.png')}" alt="${escHtml(track.title)}" decoding="async">
+                </div>
+                <div class="ea-tuner-target-meta">
+                  <div class="ea-tuner-target-kicker-row">
+                    <span class="ea-tuner-target-kicker"><span class="ea-tuner-live-dot" aria-hidden="true"></span>BUSCA ESTA CANCIÓN</span>
+                    <span class="ea-tuner-pirate-pill">${layout.decoys.length} PIRATAS${driftAmp > 0 ? ' · DERIVA' : ''}</span>
+                  </div>
+                  <div class="ea-tuner-target-title">${escHtml(track.title)}</div>
+                  <div class="ea-tuner-target-artist">${escHtml(artistText)}</div>
+                </div>
+              </div>
               <div class="ea-pitch-scale-labels ea-year-header">
                 <span>88.0 MHZ</span>
                 <span id="eaTunerReadout" class="ea-year-readout">${layout.startMhz.toFixed(2)} MHZ${driftAmp > 0 ? ' · DERIVA' : ''}</span>
@@ -7048,6 +7088,21 @@
               </div>
             </div>
           `;
+        }
+
+        // Hydrate real photographic cover art for target song card & stage backdrop if not yet cached
+        if (!getRealCoverUrl(track)) {
+          const capturedRoundToken = this._roundToken;
+          fetchCoverForTrack(track).then((realUrl) => {
+            if (!realUrl || !isRealCoverUrl(realUrl)) return;
+            if (capturedRoundToken !== this._roundToken || !this._curTrial || this._curTrial.id !== 'tuner') return;
+            const imgEl = document.getElementById('eaTunerTargetCover');
+            const bgEl = document.getElementById('eaTunerTargetBg');
+            const cleanCssUrl = realUrl.replace(/"/g, '%22').replace(/\n|\r/g, '');
+            if (imgEl) imgEl.src = realUrl;
+            if (bgEl) bgEl.style.backgroundImage = `url("${cleanCssUrl}")`;
+            this._setStageBackdrop(realUrl);
+          }).catch(() => {});
         }
 
         const slider = document.getElementById('eaTunerSlider');
@@ -9032,9 +9087,16 @@
       }
       const w = this._canvasW;
       const h = this._canvasH;
+      const tidPre = this._curTrial ? this._curTrial.id : 'pitch';
 
-      ctx.fillStyle = '#040605';
-      ctx.fillRect(0, 0, w, h);
+      if (tidPre === 'tuner' && this._tunerHasBackdrop) {
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = 'rgba(6, 5, 4, 0.56)';
+        ctx.fillRect(0, 0, w, h);
+      } else {
+        ctx.fillStyle = '#040605';
+        ctx.fillRect(0, 0, w, h);
+      }
 
       // Oscilloscope Graticule with subtle crosshair center ticks
       ctx.strokeStyle = 'rgba(74, 222, 128, 0.058)';
@@ -9986,7 +10048,7 @@
 
       // Illuminated vintage amber radio glass bezel (NEVER spoils green before resolve!)
       drawRoundedRectPath(ctx, padX, dialY - 27, scaleW, 54, 8);
-      ctx.fillStyle = 'rgba(16, 13, 9, 0.94)';
+      ctx.fillStyle = this._tunerHasBackdrop ? 'rgba(14, 11, 8, 0.84)' : 'rgba(16, 13, 9, 0.94)';
       ctx.fill();
       ctx.strokeStyle = resolved
         ? 'rgba(74, 222, 128, 0.65)'

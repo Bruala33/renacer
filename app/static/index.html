@@ -26,8 +26,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,600&family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,600&family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="./style.css?v=124.0">
-  <link rel="stylesheet" href="./ear_arcade.css?v=113.0">
+  <link rel="stylesheet" href="./style.css?v=127.0">
+  <link rel="stylesheet" href="./ear_arcade.css?v=126.0">
   <script>
     // ===================================================
     // SISTEMA DE INTERNACIONALIZACIÓN (i18n: ES / EN)
@@ -125,7 +125,7 @@
         apk_download_btn: 'Descargar APK',
         apk_card_title: 'App Oficial Android (APK):',
         apk_card_desc: 'Instala la app oficial en tu móvil para jugar a pantalla completa, vibración háptica y con disponibilidad 100% offline.',
-        apk_card_btn: 'DESCARGAR APK ANDROID (v10.3.0)',
+        apk_card_btn: 'DESCARGAR APK ANDROID (v10.5.0)',
         settings_lang: 'Idioma / Language:',
         settings_note_speed: 'Velocidad de Notas:',
         settings_density: 'Densidad / Dificultad:',
@@ -151,7 +151,7 @@
         onboarding_placeholder: 'Nombre de Usuario (ej. Mozart99)...',
         onboarding_start: 'Guardar Cuenta y Empezar',
         onboarding_apk_hint: 'Recuerda que también puedes descargar la app nativa para Android en cualquier momento desde Ajustes.',
-        onboarding_apk_btn: 'Descargar App (APK Android v10.3.0)',
+        onboarding_apk_btn: 'Descargar App (APK Android v10.5.0)',
         add_fav: 'Añadir a Favoritos',
         remove_fav: 'Quitar de Favoritos',
         add_playlist: 'Añadir a Playlist',
@@ -431,7 +431,7 @@
         apk_download_btn: 'Download APK',
         apk_card_title: 'Official Android App (APK):',
         apk_card_desc: 'Install the official app on your mobile device for full-screen gameplay, haptic feedback, and 100% offline availability.',
-        apk_card_btn: 'DOWNLOAD ANDROID APK (v10.3.0)',
+        apk_card_btn: 'DOWNLOAD ANDROID APK (v10.5.0)',
         settings_lang: 'Language / Idioma:',
         settings_note_speed: 'Note Fall Speed:',
         settings_density: 'Map Density / Difficulty:',
@@ -457,7 +457,7 @@
         onboarding_placeholder: 'Your Nickname (e.g. Mozart99)...',
         onboarding_start: 'Save & Start',
         onboarding_apk_hint: 'Remember you can also download the native Android app at any time from Settings.',
-        onboarding_apk_btn: 'Download App (Android APK v10.3.0)',
+        onboarding_apk_btn: 'Download App (Android APK v10.5.0)',
         add_fav: 'Add to Favorites',
         remove_fav: 'Remove from Favorites',
         add_playlist: 'Add to Playlist',
@@ -2030,14 +2030,14 @@
                 </svg>
                 <span class="text-[#f3d791]" data-i18n="apk_card_title">App Oficial Android (APK):</span>
               </span>
-              <span class="vegas-console-pill">v10.3.0</span>
+              <span class="vegas-console-pill">v10.5.0</span>
             </div>
             <p class="text-[10px] text-[#cbb894] leading-tight" data-i18n="apk_card_desc">
               Instala la edicion Grand Piano Las Vegas en tu movil para jugar a pantalla completa, vibracion haptica y modo 100% offline.
             </p>
-            <a href="/download/apk?v=103.0" onclick="return window.downloadOfficialApk(event, this)" download="PianoCommunity.apk" class="w-full py-2.5 bg-gradient-to-b from-[#f3d791] via-[#d4a84f] to-[#9b6f23] hover:brightness-110 border border-[#fff6d6] text-[#1c1004] font-black rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg transition active:scale-95 cursor-pointer">
+            <a href="/download/apk?v=105.0" onclick="return window.downloadOfficialApk(event, this)" download="PianoCommunity.apk" class="w-full py-2.5 bg-gradient-to-b from-[#f3d791] via-[#d4a84f] to-[#9b6f23] hover:brightness-110 border border-[#fff6d6] text-[#1c1004] font-black rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg transition active:scale-95 cursor-pointer">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span data-i18n="apk_card_btn">DESCARGAR APK ANDROID (v10.3.0)</span>
+              <span data-i18n="apk_card_btn">DESCARGAR APK ANDROID (v10.5.0)</span>
             </a>
           </div>
 
@@ -2627,9 +2627,9 @@
           <p data-i18n="onboarding_apk_hint" class="text-[10px] text-amber-300/90 leading-tight">
             Recuerda que también puedes descargar la app nativa para Android en cualquier momento desde <b>Ajustes</b>.
           </p>
-          <a href="/download/apk?v=103.0" onclick="return window.downloadOfficialApk(event, this)" download="PianoCommunity.apk" class="w-full py-2 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 rounded-xl text-amber-300 text-xs font-bold flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer">
+          <a href="/download/apk?v=105.0" onclick="return window.downloadOfficialApk(event, this)" download="PianoCommunity.apk" class="w-full py-2 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 rounded-xl text-amber-300 text-xs font-bold flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="text-amber-400"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <span data-i18n="onboarding_apk_btn">Descargar App (APK Android v10.3.0)</span>
+            <span data-i18n="onboarding_apk_btn">Descargar App (APK Android v10.5.0)</span>
           </a>
         </div>
       </div>
@@ -2643,7 +2643,7 @@
         </div>
         <div>
           <span class="px-2.5 py-0.5 rounded-full text-[10px] font-black tracking-wider uppercase bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">Nueva Version</span>
-          <h3 id="appUpdateTitle" class="text-sm font-black text-white mt-1.5">Piano Community v10.3.0</h3>
+          <h3 id="appUpdateTitle" class="text-sm font-black text-white mt-1.5">Piano Community v10.5.0</h3>
           <p id="appUpdateNotes" class="text-[11px] text-gray-300 mt-2 leading-relaxed text-left bg-black/50 p-2.5 rounded-xl border border-white/10">
             Nuevas mejoras de audio, corrección de claves y sincronización comunitaria persistente.
           </p>
@@ -5672,7 +5672,7 @@
   <script src="./songs/catalog_top.js?v=112.0"></script>
   <script src="./discover_home.js?v=125.1"></script>
   <script src="./spotify_suite.js?v=122.0"></script>
-  <script src="./ear_arcade.js?v=125.0"></script>
+  <script src="./ear_arcade.js?v=126.0"></script>
   <script>
     let engine = null;
     let currentActiveBeatmap = null;
@@ -8087,11 +8087,11 @@
       return DEFAULT_CLOUD_SERVER;
     }
 
-    // Codigo de version local actualizado a 103 (v10.3.0)
+    // Codigo de version local actualizado a 105 (v10.5.0)
     const CURRENT_APP_VERSION_CODE = (window.AndroidNative && typeof window.AndroidNative.getAppVersionCode === 'function')
-      ? Math.max(103, Number(window.AndroidNative.getAppVersionCode()) || 103)
-      : 103;
-    let appUpdateDownloadUrl = '/download/apk?v=103.0';
+      ? Math.max(105, Number(window.AndroidNative.getAppVersionCode()) || 105)
+      : 105;
+    let appUpdateDownloadUrl = '/download/apk?v=105.0';
 
     async function checkForAppUpdates() {
       // Aviso automatico de actualizacion desactivado para que nunca salte al abrir la app
@@ -11500,9 +11500,12 @@ window.switchMainTab = switchMainTab;
       const isComm = !isMagic && Boolean((item.is_community || item.source === 'community') && item.source !== 'osu' && item.source !== 'beatsaver' && item.source !== 'clonehero' && item.source !== 'catboy' && !String(item.id).startsWith('osu_') && !String(item.id).startsWith('bs_') && !item.sng_url && !item.download_url);
       const cStars = typeof item.stars === 'number' ? item.stars : (parseFloat(item.stars) || 3.5);
       const fallbackCover = getSongCoverFallback(displayTitle, displayArtist);
-      const cachedArtwork = (window._resolvedSongArtworkMap && window._resolvedSongArtworkMap.get(`${normalizeSearchText(displayTitle)}__${normalizeSearchText(displayArtist)}`)) || '';
-      const hasRealCover = Boolean((item.thumbnail && typeof item.thumbnail === 'string' && item.thumbnail.trim() && item.thumbnail !== './app_logo.png' && !item.thumbnail.startsWith('data:image/svg+xml')) || cachedArtwork);
-      const initialCover = hasRealCover ? (cachedArtwork || item.thumbnail) : fallbackCover;
+      const normCoverKey = `${normalizeSearchText(displayTitle)}__${normalizeSearchText(displayArtist)}`;
+      const cachedArtwork = (window._resolvedSongArtworkMap && window._resolvedSongArtworkMap.get(normCoverKey)) || '';
+      const rawCandidateCover = String(item.thumbnail || item.cover_url || item.artworkUrl600 || '').trim();
+      const itemHasRealCover = Boolean(rawCandidateCover && rawCandidateCover !== './app_logo.png' && !rawCandidateCover.startsWith('data:image/svg+xml'));
+      const hasRealCover = Boolean(itemHasRealCover || cachedArtwork);
+      const initialCover = hasRealCover ? (itemHasRealCover ? rawCandidateCover : cachedArtwork) : fallbackCover;
 
       const resolvedTargetTier = normalizeTargetDifficultyTier(targetTierOrNum !== null ? targetTierOrNum : currentTargetDifficulty);
 
@@ -15771,8 +15774,12 @@ function stopPianoCameraLoop() {
           const safeTitle = escapeJsAttr(item.title || t('unknown_song', 'Canción'));
           const safeArtist = escapeJsAttr(item.artist || t('unknown_artist', 'Artista'));
           const fallbackCover = getSongCoverFallback(item.title, item.artist);
-          const hasRealCover = Boolean(item.thumbnail && typeof item.thumbnail === 'string' && item.thumbnail.trim() && item.thumbnail !== './app_logo.png' && !item.thumbnail.startsWith('data:image/svg+xml'));
-          const initialCover = hasRealCover ? item.thumbnail : fallbackCover;
+          const normLibCoverKey = `${normalizeSearchText(item.title || '')}__${normalizeSearchText(item.artist || '')}`;
+          const cachedLibArt = (window._resolvedSongArtworkMap && window._resolvedSongArtworkMap.get(normLibCoverKey)) || '';
+          const rawLibCover = String(item.thumbnail || item.cover_url || '').trim();
+          const libHasOwnCover = Boolean(rawLibCover && rawLibCover !== './app_logo.png' && !rawLibCover.startsWith('data:image/svg+xml'));
+          const hasRealCover = Boolean(libHasOwnCover || cachedLibArt);
+          const initialCover = hasRealCover ? (libHasOwnCover ? rawLibCover : cachedLibArt) : fallbackCover;
 
           const diffChipsHtml = hasDiffs ? item.difficulties.map(diff => {
             const cleanName = (diff.name || 'Media').replace(/\[\d+K\]\s*/gi, '').replace(/^\[[^\]]+\]\s*/, '').trim() || 'Media';
@@ -15880,6 +15887,9 @@ function stopPianoCameraLoop() {
             ${cardsHtml}
           </div>
         `;
+        if (typeof window.prewarmChorusPreviewUrls === 'function') {
+          window.prewarmChorusPreviewUrls(savedCharts);
+        }
       } catch (e) {
         container.innerHTML = `<div class="p-4 text-xs text-red-400">Error: ${e.message}</div>`;
       }
@@ -17917,15 +17927,54 @@ function stopPianoCameraLoop() {
 
     window._chorusPreviewInflight = window._chorusPreviewInflight || new Map();
     window._resolvedSongArtworkMap = window._resolvedSongArtworkMap || new Map();
+    window._songCoverInflightMap = window._songCoverInflightMap || new Map();
+    window._songCoverPersistTimer = null;
 
-    function applyResolvedSongArtworkToDom(sId, normTitleArtist, artworkUrl) {
-      if (!artworkUrl || typeof artworkUrl !== 'string') return;
+    // Cargar caché persistente de portadas (0 bytes de Render, carga instantánea al abrir Buscador/Biblioteca)
+    (function hydratePersistentSongArtworkCache() {
+      try {
+        const raw = localStorage.getItem('beatstar_song_covers_v1');
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          Object.entries(parsed).forEach(([k, v]) => {
+            if (typeof k === 'string' && typeof v === 'string' && /^https?:\/\//i.test(v)) {
+              window._resolvedSongArtworkMap.set(k, v);
+            }
+          });
+        }
+      } catch (_) {}
+    })();
+
+    function schedulePersistSongArtworkCache() {
+      if (window._songCoverPersistTimer) return;
+      window._songCoverPersistTimer = setTimeout(() => {
+        window._songCoverPersistTimer = null;
+        try {
+          const entries = Array.from(window._resolvedSongArtworkMap.entries()).slice(-600);
+          localStorage.setItem('beatstar_song_covers_v1', JSON.stringify(Object.fromEntries(entries)));
+        } catch (_) {}
+      }, 1200);
+    }
+
+    function applyResolvedSongArtworkToDom(sId, normTitleArtist, artworkUrl, itemRef = null) {
+      if (!artworkUrl || typeof artworkUrl !== 'string' || artworkUrl.startsWith('data:image/svg+xml')) return;
       if (normTitleArtist) {
         window._resolvedSongArtworkMap.set(normTitleArtist, artworkUrl);
+        schedulePersistSongArtworkCache();
+      }
+      if (itemRef && typeof itemRef === 'object') {
+        const curT = String(itemRef.thumbnail || '');
+        if (!curT || curT === './app_logo.png' || curT.startsWith('data:image/svg+xml')) {
+          itemRef.thumbnail = artworkUrl;
+        }
+        if (!itemRef.cover_url || String(itemRef.cover_url).startsWith('data:image/svg+xml')) {
+          itemRef.cover_url = artworkUrl;
+        }
       }
       if (!sId) return;
       const imgEl = document.getElementById(`thumbImg_${sId}`);
-      if (imgEl && (imgEl.src.startsWith('data:image/svg+xml') || imgEl.src.endsWith('/app_logo.png'))) {
+      if (imgEl && (!imgEl.src || imgEl.src.startsWith('data:image/svg+xml') || imgEl.src.endsWith('/app_logo.png'))) {
         imgEl.src = artworkUrl;
       }
       const washEl = document.getElementById(`bgWash_${sId}`);
@@ -18107,26 +18156,148 @@ function stopPianoCameraLoop() {
       }
     }
 
-    // Pre-resolución de carátulas sin pre-cargar nunca previews de 30s
-    window.prewarmChorusPreviewUrls = function(items) {
-      if (!Array.isArray(items) || items.length === 0) return;
-      const visibleSlice = items.slice(0, 4);
-      setTimeout(() => {
-        if (isGameCurrentlyActive()) return;
-        visibleSlice.forEach((item, idx) => {
-          if (!item) return;
-          const hasThumb = item.thumbnail && item.thumbnail !== './app_logo.png' && !String(item.thumbnail).startsWith('data:image/svg+xml');
-          if (hasThumb || !item.title) return;
-          setTimeout(() => {
-            if (isGameCurrentlyActive()) return;
-            const normTA = `${normalizeSearchText(item.title || '')}__${normalizeSearchText(item.artist || '')}`;
-            const cachedArt = window._resolvedSongArtworkMap && window._resolvedSongArtworkMap.get(normTA);
-            if (cachedArt) {
-              applyResolvedSongArtworkToDom(safeSongId(item.id), normTA, cachedArt);
+    // Resolución directa desde el cliente (iTunes CDN / YT thumbnail, 0 tráfico a Render) para hidratar carátulas y fondos de las teclas
+    async function fetchDirectSongCoverArtwork(title = '', artist = '', videoId = '') {
+      const fixedTitle = repairSpanishBrokenAccents(String(title || '').trim());
+      const fixedArtist = repairSpanishBrokenAccents(String(artist || '').trim());
+      const parsed = (typeof parseYouTubeMetadataSmart === 'function')
+        ? parseYouTubeMetadataSmart(fixedTitle, fixedArtist)
+        : { coreTitle: fixedTitle, coreArtist: fixedArtist };
+      const cleanTitle = repairSpanishBrokenAccents(parsed.coreTitle || fixedTitle)
+        .replace(/\s*\([^)]*(?:official|video|audio|lyric|hd|4k|remaster|live|en vivo|cover|remix|feat|ft\.)[^)]*\)/gi, '')
+        .replace(/\s*\[[^\]]*\]/g, '')
+        .trim();
+      const cleanArtist = repairSpanishBrokenAccents(
+        (parsed.coreArtist && parsed.coreArtist.toLowerCase() !== 'youtube')
+          ? parsed.coreArtist
+          : fixedArtist.replace(/^youtube$/i, '').trim()
+      ).replace(/\s*(?:feat\.?|ft\.?|&|,|x)\s+.*$/i, '').trim();
+
+      const normTA = `${normalizeSearchText(fixedTitle)}__${normalizeSearchText(fixedArtist)}`;
+      const cached = window._resolvedSongArtworkMap.get(normTA);
+      if (cached) return cached;
+      if (window._songCoverInflightMap.has(normTA)) {
+        return window._songCoverInflightMap.get(normTA);
+      }
+
+      const task = (async () => {
+        const queries = [];
+        if (cleanArtist && cleanTitle) queries.push(`${cleanArtist} ${cleanTitle}`);
+        if (cleanTitle && cleanTitle.length >= 3) queries.push(cleanTitle);
+        if (cleanArtist && cleanArtist.length >= 2) queries.push(cleanArtist);
+
+        const expArtistNorm = normalizeSearchText(cleanArtist);
+        const expArtistTokens = expArtistNorm.split(' ').filter(w => w.length >= 3);
+        const expTitleNorm = normalizeSearchText(cleanTitle);
+        const expTitleTokens = expTitleNorm.split(' ').filter(w => w.length >= 3);
+
+        for (let qi = 0; qi < queries.length; qi++) {
+          const q = queries[qi];
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 2600);
+          try {
+            const resp = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=6&country=ES`, { signal: ctrl.signal });
+            clearTimeout(tid);
+            if (!resp.ok) continue;
+            const data = await resp.json();
+            const results = Array.isArray(data && data.results) ? data.results : [];
+            if (!results.length) continue;
+
+            let bestArt = '';
+            let bestScore = -999;
+            for (const tr of results) {
+              if (!tr || !tr.artworkUrl100) continue;
+              const fArt = normalizeSearchText(tr.artistName || '');
+              const fTit = normalizeSearchText(tr.trackName || '');
+              let sc = 0;
+              if (expArtistTokens.length) {
+                const hits = expArtistTokens.filter(tok => fArt.includes(tok)).length;
+                if (hits > 0) sc += 30 + hits * 15;
+                else if (qi === 0) sc -= 20;
+              }
+              if (expTitleTokens.length) {
+                const tHits = expTitleTokens.filter(tok => fTit.includes(tok)).length;
+                if (tHits > 0) sc += 25 + tHits * 12;
+              }
+              if (sc > bestScore) {
+                bestScore = sc;
+                bestArt = String(tr.artworkUrl100).replace('100x100bb', '300x300bb');
+              }
             }
-          }, idx * 35);
-        });
-      }, 60);
+            if (bestArt && (bestScore >= 10 || qi >= 1)) {
+              window._resolvedSongArtworkMap.set(normTA, bestArt);
+              schedulePersistSongArtworkCache();
+              return bestArt;
+            }
+          } catch (_) {
+            clearTimeout(tid);
+          }
+        }
+
+        const vid = String(videoId || '').trim();
+        if (vid && /^[A-Za-z0-9_-]{11}$/.test(vid)) {
+          const ytArt = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+          window._resolvedSongArtworkMap.set(normTA, ytArt);
+          schedulePersistSongArtworkCache();
+          return ytArt;
+        }
+        return '';
+      })();
+
+      window._songCoverInflightMap.set(normTA, task);
+      try {
+        return await task;
+      } finally {
+        window._songCoverInflightMap.delete(normTA);
+      }
+    }
+
+    // Hidratación en paralelo de portadas y fondos para Buscador, Biblioteca, Favoritos y Playlists (0 tráfico Render)
+    window._coverHydrationToken = 0;
+    window.prewarmChorusPreviewUrls = function(items, opts = {}) {
+      if (!Array.isArray(items) || items.length === 0) return;
+      const myToken = ++window._coverHydrationToken;
+      const getDomId = (typeof opts.getDomId === 'function')
+        ? opts.getDomId
+        : (it) => safeSongId(it && it.id);
+      const slice = items.slice(0, 24);
+      const pending = [];
+
+      slice.forEach((item, idx) => {
+        if (!item || !item.title) return;
+        const rawT = String(item.thumbnail || item.cover_url || '').trim();
+        const hasThumb = Boolean(rawT && rawT !== './app_logo.png' && !rawT.startsWith('data:image/svg+xml'));
+        if (hasThumb) return;
+
+        const normTA = `${normalizeSearchText(item.title || '')}__${normalizeSearchText(item.artist || '')}`;
+        const domId = getDomId(item, idx);
+        const cachedArt = window._resolvedSongArtworkMap && window._resolvedSongArtworkMap.get(normTA);
+        if (cachedArt) {
+          applyResolvedSongArtworkToDom(domId, normTA, cachedArt, item);
+        } else {
+          pending.push({ item, domId, normTA });
+        }
+      });
+
+      if (!pending.length) return;
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < pending.length) {
+          if (myToken !== window._coverHydrationToken || isGameCurrentlyActive()) return;
+          const job = pending[cursor++];
+          const vid = job.item.videoId || (job.item._preferredCandidate && job.item._preferredCandidate.videoId) || '';
+          const artUrl = await fetchDirectSongCoverArtwork(job.item.title, job.item.artist, vid).catch(() => '');
+          if (myToken !== window._coverHydrationToken) return;
+          if (artUrl) {
+            applyResolvedSongArtworkToDom(job.domId, job.normTA, artUrl, job.item);
+          }
+        }
+      };
+
+      const concurrency = Math.min(4, pending.length);
+      for (let w = 0; w < concurrency; w++) {
+        runWorker();
+      }
     };
 
     async function playUrlOrBlobInChorusPreview(urlOrBlob, sId, reqToken, startAtSec = 0) {
@@ -19574,8 +19745,11 @@ function stopPianoCameraLoop() {
           const rawTitle = norm.title;
           const rawArtist = norm.artist;
           const fallbackCover = getSongCoverFallback(rawTitle, rawArtist);
-          const hasRealCover = Boolean(norm.thumbnail && norm.thumbnail !== './app_logo.png' && !norm.thumbnail.startsWith('data:image/svg+xml'));
-          const thumbUrl = norm.thumbnail || fallbackCover;
+          const normPlKey = `${normalizeSearchText(rawTitle)}__${normalizeSearchText(rawArtist)}`;
+          const cachedPlArt = (window._resolvedSongArtworkMap && window._resolvedSongArtworkMap.get(normPlKey)) || '';
+          const ownPlCover = (norm.thumbnail && norm.thumbnail !== './app_logo.png' && !norm.thumbnail.startsWith('data:image/svg+xml')) ? norm.thumbnail : '';
+          const hasRealCover = Boolean(ownPlCover || cachedPlArt);
+          const thumbUrl = ownPlCover || cachedPlArt || fallbackCover;
           const displayIdx = tr?._origIdx !== undefined ? tr._origIdx + 1 : idx + 1;
           const safeTrackId = escapeJsAttr(norm.id);
           const sId = `pl_track_${idx}`;
@@ -19631,6 +19805,10 @@ function stopPianoCameraLoop() {
           ${keysHtml}
         </div>
       `;
+      if (typeof window.prewarmChorusPreviewUrls === 'function') {
+        const plHydrateItems = safeList.map((tr, i) => normalizePlaylistTrackForPlayer(tr, i));
+        window.prewarmChorusPreviewUrls(plHydrateItems, { getDomId: (_, i) => `pl_track_${i}` });
+      }
     }
 
     // =========================================================================
