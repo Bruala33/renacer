@@ -290,10 +290,23 @@ class HighFidelityAudioPlayer {
 
   ensureContext() {
     try {
-      if (!this.audioCtx) {
-        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-        if (AudioContextClass) {
-          this.audioCtx = new AudioContextClass();
+      if (!this.audioCtx || this.audioCtx.state === 'closed') {
+        if (typeof window.createSafeAudioContext === 'function') {
+          this.audioCtx = window.createSafeAudioContext({
+            latencyHint: window.AndroidNative ? 'playback' : 'interactive'
+          });
+        } else {
+          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+          if (AudioContextClass) {
+            try {
+              this.audioCtx = new AudioContextClass({ latencyHint: window.AndroidNative ? 'playback' : 'interactive' });
+            } catch (_) {
+              this.audioCtx = new AudioContextClass();
+            }
+            if (typeof window.registerAudioContext === 'function') {
+              window.registerAudioContext(this.audioCtx);
+            }
+          }
         }
       }
       if (this.audioCtx && this.audioCtx.state === 'suspended') {

@@ -1420,10 +1420,10 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
 
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 102,
-    version_name: '10.2.0',
-    release_notes: 'Piano Community v10.2.0: Corregido el fallo que tomaba las portadas genericas SVG como reales en Oido Arcade, carga real de portadas fotograficas para todas las opciones y sugerencias, y rediseño editorial Cara B del reproductor con fundas de vinilo, tracklist numerado y mosaico de portadas.',
-    download_url: '/download/apk?v=102.0',
+    version_code: 103,
+    version_name: '10.3.0',
+    release_notes: 'Piano Community v10.3.0: Corregido el error de buffer de AudioTrack en Android WebView mediante gestion centralizada de contextos Web Audio, decodificacion offline sin streams de hardware extra y pausa segura al minimizar o cambiar de pista.',
+    download_url: '/download/apk?v=103.0',
   });
 });
 

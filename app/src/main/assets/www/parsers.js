@@ -3442,12 +3442,29 @@ class AudioAutoMapper {
     const arrayBuffer = (fileOrBuffer instanceof ArrayBuffer)
       ? fileOrBuffer.slice(0)
       : await fileOrBuffer.arrayBuffer();
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (OfflineCtx) {
+      const offCtx = new OfflineCtx(1, 1, 44100);
+      return await new Promise((resolve, reject) => {
+        const res = offCtx.decodeAudioData(
+          arrayBuffer,
+          (decoded) => resolve(decoded),
+          (err) => reject(err || new Error('No se pudo decodificar el archivo de audio.'))
+        );
+        if (res && typeof res.then === 'function') {
+          res.then(resolve, reject);
+        }
+      });
+    }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
       throw new Error('Web Audio API no está disponible en este navegador.');
     }
-    const ctx = new AudioCtx();
+    const ctx = new AudioCtx({ latencyHint: 'playback' });
     try {
+      if (ctx.state === 'running') {
+        try { await ctx.suspend(); } catch (_) {}
+      }
       const audioBuffer = await new Promise((resolve, reject) => {
         ctx.decodeAudioData(
           arrayBuffer,
@@ -3457,6 +3474,7 @@ class AudioAutoMapper {
       });
       return audioBuffer;
     } finally {
+      try { if (ctx.state === 'running') await ctx.suspend(); } catch (_) {}
       try { await ctx.close(); } catch (_) {}
     }
   }

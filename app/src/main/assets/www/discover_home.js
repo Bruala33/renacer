@@ -3438,19 +3438,31 @@
         return this.dspEnvelopeCache.get(blob);
       }
       try {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) return null;
-        if (!window._lyricsAnalysisAudioCtx) {
-          window._lyricsAnalysisAudioCtx = new AudioCtx();
-        }
-        const ctx = window._lyricsAnalysisAudioCtx;
         const cachedPcm = window._sharedLastDecodedPcm;
         let audioBuf = (cachedPcm && cachedPcm.blobSize === blob.size && cachedPcm.audioBuf && (Date.now() - cachedPcm.ts) < 25000)
           ? cachedPcm.audioBuf
           : null;
         if (!audioBuf) {
+          const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          let decodeCtx = null;
+          if (OfflineCtx) {
+            decodeCtx = new OfflineCtx(1, 1, 44100);
+          } else if (AudioCtx) {
+            if (!window._lyricsAnalysisAudioCtx) {
+              window._lyricsAnalysisAudioCtx = new AudioCtx({ latencyHint: 'playback' });
+              if (window._lyricsAnalysisAudioCtx.state === 'running') {
+                try { window._lyricsAnalysisAudioCtx.suspend().catch(() => {}); } catch (_) {}
+              }
+              if (typeof window.registerAudioContext === 'function') {
+                window.registerAudioContext(window._lyricsAnalysisAudioCtx);
+              }
+            }
+            decodeCtx = window._lyricsAnalysisAudioCtx;
+          }
+          if (!decodeCtx) return null;
           const ab = await blob.slice(0).arrayBuffer();
-          audioBuf = await ctx.decodeAudioData(ab.slice(0));
+          audioBuf = await decodeCtx.decodeAudioData(ab.slice(0));
           if (audioBuf) {
             if (window._sharedLastDecodedPcmTimer) clearTimeout(window._sharedLastDecodedPcmTimer);
             window._sharedLastDecodedPcm = { blobSize: blob.size, audioBuf, ts: Date.now() };
@@ -4207,10 +4219,25 @@
           if (!resp.ok) return null;
           const ab = await resp.arrayBuffer();
           if (!ab || ab.byteLength < 10000) return null;
+          const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
           const AudioCtx = window.AudioContext || window.webkitAudioContext;
-          if (!AudioCtx) return null;
-          if (!window._lyricsAnalysisAudioCtx) window._lyricsAnalysisAudioCtx = new AudioCtx();
-          const audioBuf = await window._lyricsAnalysisAudioCtx.decodeAudioData(ab.slice(0));
+          let decodeCtx = null;
+          if (OfflineCtx) {
+            decodeCtx = new OfflineCtx(1, 1, 44100);
+          } else if (AudioCtx) {
+            if (!window._lyricsAnalysisAudioCtx) {
+              window._lyricsAnalysisAudioCtx = new AudioCtx({ latencyHint: 'playback' });
+              if (window._lyricsAnalysisAudioCtx.state === 'running') {
+                try { window._lyricsAnalysisAudioCtx.suspend().catch(() => {}); } catch (_) {}
+              }
+              if (typeof window.registerAudioContext === 'function') {
+                window.registerAudioContext(window._lyricsAnalysisAudioCtx);
+              }
+            }
+            decodeCtx = window._lyricsAnalysisAudioCtx;
+          }
+          if (!decodeCtx) return null;
+          const audioBuf = await decodeCtx.decodeAudioData(ab.slice(0));
           return this._computeEnvelopeFromAudioBuffer(audioBuf);
         } catch (_) {
           return null;
@@ -7429,13 +7456,21 @@
             const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
             const AudioCtx = window.AudioContext || window.webkitAudioContext;
             if (OfflineCtx) {
-              const offCtx = new OfflineCtx(1, 44100 * 2, 44100);
+              const offCtx = new OfflineCtx(1, 1, 44100);
               decodedBuffer = await Promise.race([
                 offCtx.decodeAudioData(arrayBuf),
                 new Promise(r => setTimeout(() => r(null), 16000))
               ]);
             } else if (AudioCtx) {
-              if (!window._lyricsAnalysisAudioCtx) window._lyricsAnalysisAudioCtx = new AudioCtx();
+              if (!window._lyricsAnalysisAudioCtx) {
+                window._lyricsAnalysisAudioCtx = new AudioCtx({ latencyHint: 'playback' });
+                if (window._lyricsAnalysisAudioCtx.state === 'running') {
+                  try { window._lyricsAnalysisAudioCtx.suspend().catch(() => {}); } catch (_) {}
+                }
+                if (typeof window.registerAudioContext === 'function') {
+                  window.registerAudioContext(window._lyricsAnalysisAudioCtx);
+                }
+              }
               decodedBuffer = await Promise.race([
                 window._lyricsAnalysisAudioCtx.decodeAudioData(arrayBuf),
                 new Promise(r => setTimeout(() => r(null), 16000))
@@ -12490,7 +12525,15 @@
       if (!AudioCtx) return null;
 
       try {
-        const ctx = new AudioCtx();
+        const ctx = (typeof window.createSafeAudioContext === 'function')
+          ? window.createSafeAudioContext({ latencyHint: 'playback' })
+          : (() => {
+              let c;
+              try { c = new AudioCtx({ latencyHint: 'playback' }); } catch (_) { c = new AudioCtx(); }
+              if (typeof window.registerAudioContext === 'function') window.registerAudioContext(c);
+              return c;
+            })();
+        if (!ctx) return null;
         const srcNode = ctx.createMediaElementSource(audioEl);
         const freqs = [60, 230, 910, 3600, 14000];
         const eqFilters = freqs.map((freq, idx) => {
@@ -12863,6 +12906,16 @@
       }
     }
 
+    _resetAudioElementCleanly(el) {
+      if (!el) return;
+      try {
+        el.pause();
+        el.volume = 0;
+        el.removeAttribute('src');
+        el.load();
+      } catch (_) {}
+    }
+
     _startYtAudioBridge(videoId, startSec, reqId) {
       if (!videoId || reqId !== this._playRequestId) return false;
       try {
@@ -12871,14 +12924,8 @@
         }
         ++this._audioSrcOp;
         if (this._seekGuard) this._seekGuard = null;
-        try {
-          this.previewAudio.pause();
-          this.previewAudio.src = '';
-        } catch (_) {}
-        try {
-          this.fullAudio.pause();
-          this.fullAudio.src = '';
-        } catch (_) {}
+        this._resetAudioElementCleanly(this.previewAudio);
+        this._resetAudioElementCleanly(this.fullAudio);
         this._fullAudioIsLocalBlob = false;
         const safeStart = Math.max(0, Math.floor(Number(startSec) || 0));
         this._ytBridgeVideoId = videoId;
@@ -14491,7 +14538,7 @@
               } else {
                 const targetPos = this.pendingUserSeekSec !== null ? this.pendingUserSeekSec : 0;
                 this.pendingUserSeekSec = null;
-                try { this.previewAudio.pause(); this.previewAudio.src = ''; } catch (_) {}
+                this._resetAudioElementCleanly(this.previewAudio);
                 this.fullAudio.volume = this._getMasterVolume();
                 this.activeSourceType = 'full';
                 this.isPlayingFlag = false;
@@ -15922,12 +15969,20 @@
 
   function playVinylNeedleScratchSound() {
     try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!window._crateScratchAudioCtx) {
-        window._crateScratchAudioCtx = new AudioCtx();
-      }
-      const ctx = window._crateScratchAudioCtx;
+      const ctx = (typeof window.getSharedSfxAudioContext === 'function')
+        ? window.getSharedSfxAudioContext()
+        : (() => {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return null;
+            if (!window._crateScratchAudioCtx) {
+              window._crateScratchAudioCtx = new AudioCtx({ latencyHint: 'playback' });
+              if (typeof window.registerAudioContext === 'function') {
+                window.registerAudioContext(window._crateScratchAudioCtx);
+              }
+            }
+            return window._crateScratchAudioCtx;
+          })();
+      if (!ctx) return;
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
 
       const duration = 0.12;
@@ -20053,6 +20108,15 @@
 
     onTurntablePlatterScratch(e) {
       this.togglePlayPauseMini(e);
+    },
+
+    getActiveMusicAudioContext() {
+      try {
+        if (dualStreamEngine && typeof dualStreamEngine.isPlaying === 'function' && dualStreamEngine.isPlaying()) {
+          return (dualStreamEngine._masterFxBus && dualStreamEngine._masterFxBus.ctx) ? dualStreamEngine._masterFxBus.ctx : null;
+        }
+      } catch (_) {}
+      return null;
     }
   };
 

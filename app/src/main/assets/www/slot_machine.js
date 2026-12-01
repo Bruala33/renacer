@@ -21,12 +21,17 @@
 
   function initSlotAudio() {
     try {
-      if (!slotAudioCtx) {
-        if (window.gameInstance && window.gameInstance.synth && window.gameInstance.synth.audioCtx) {
+      if (!slotAudioCtx || slotAudioCtx.state === 'closed') {
+        if (typeof window.getSharedSfxAudioContext === 'function') {
+          slotAudioCtx = window.getSharedSfxAudioContext();
+        } else if (window.gameInstance && window.gameInstance.synth && window.gameInstance.synth.audioCtx) {
           slotAudioCtx = window.gameInstance.synth.audioCtx;
         } else {
           const AudioCtx = window.AudioContext || window.webkitAudioContext;
-          if (AudioCtx) slotAudioCtx = new AudioCtx();
+          if (AudioCtx) {
+            slotAudioCtx = new AudioCtx({ latencyHint: 'playback' });
+            if (typeof window.registerAudioContext === 'function') window.registerAudioContext(slotAudioCtx);
+          }
         }
       }
       if (slotAudioCtx && slotAudioCtx.state === 'suspended') {

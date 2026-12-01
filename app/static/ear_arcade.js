@@ -2955,6 +2955,9 @@
       if (this._blitzAutoNextTimer) { clearTimeout(this._blitzAutoNextTimer); this._blitzAutoNextTimer = 0; }
       this._flushReadyWaiters();
       this._stopRoundAudio();
+      if (this._audioCtx && this._audioCtx.state === 'running') {
+        try { this._audioCtx.suspend().catch(() => {}); } catch (_) {}
+      }
       this._stopRenderLoop();
       // Aggressively release decoded PCM buffers when leaving Arcade so Android WebView RAM stays lean
       this._readyQueue = [];
@@ -3029,8 +3032,21 @@
     // -----------------------------------------------------------------------
     _ensureAudioContext() {
       if (!this._audioCtx || this._audioCtx.state === 'closed') {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        this._audioCtx = new AC();
+        if (typeof window.createSafeAudioContext === 'function') {
+          this._audioCtx = window.createSafeAudioContext({
+            latencyHint: window.AndroidNative ? 'playback' : 'interactive'
+          });
+        } else {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          try {
+            this._audioCtx = new AC({ latencyHint: window.AndroidNative ? 'playback' : 'interactive' });
+          } catch (_) {
+            this._audioCtx = new AC();
+          }
+          if (typeof window.registerAudioContext === 'function') {
+            window.registerAudioContext(this._audioCtx);
+          }
+        }
         this._hallIrBuffer = null;
         this._vinylCrackleBuffer = null;
         this._fmStaticBuffer = null;

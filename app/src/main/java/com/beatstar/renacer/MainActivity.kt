@@ -11,6 +11,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -69,6 +71,9 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile private var backgroundAudioPlaying: Boolean = false
     @Volatile private var notificationPermRequested: Boolean = false
+    @Volatile private var isActivityPaused: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingWebViewPauseRunnable: Runnable? = null
 
     private fun isRunningOnEmulator(): Boolean {
         val fp = Build.FINGERPRINT.lowercase(Locale.ROOT)
@@ -326,7 +331,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         cleanupWebViewVariationsSeed(this)
         super.onCreate(savedInstanceState)
-        val currentAssetEpoch = "v124.0"
+        val currentAssetEpoch = "v125.1"
         val epochChanged = purgeStaleWebViewAssetsIfNeeded(currentAssetEpoch)
         ensureWebViewCacheDirectories()
 
@@ -577,7 +582,7 @@ class MainActivity : AppCompatActivity() {
                 .putString("asset_epoch", currentAssetEpoch)
                 .apply()
         }
-        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=124.0")
+        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=125.1")
         hideSystemUI()
     }
 
@@ -734,15 +739,35 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         cleanupWebViewVariationsSeed(this)
+        isActivityPaused = true
+        pendingWebViewPauseRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingWebViewPauseRunnable = null
         super.onPause()
         val keepBgMusicAlive = backgroundAudioPlaying || MediaPlaybackService.isCurrentlyPlaying
         if (::webView.isInitialized) {
             try {
                 webView.keepAudioAliveInBackground = keepBgMusicAlive
-                webView.evaluateJavascript("if (typeof window.onAppBackground === 'function') { window.onAppBackground(); }", null)
-                if (!keepBgMusicAlive) {
-                    webView.onPause()
-                    webView.pauseTimers()
+                if (keepBgMusicAlive) {
+                    webView.evaluateJavascript("if (typeof window.onAppBackground === 'function') { window.onAppBackground(); }", null)
+                } else {
+                    var pausedExecuted = false
+                    val pauseWebViewSafely = Runnable {
+                        if (pausedExecuted || !isActivityPaused || isDestroyed || !::webView.isInitialized) return@Runnable
+                        pausedExecuted = true
+                        pendingWebViewPauseRunnable = null
+                        try {
+                            webView.onPause()
+                            webView.pauseTimers()
+                        } catch (_: Exception) {}
+                    }
+                    pendingWebViewPauseRunnable = pauseWebViewSafely
+                    mainHandler.postDelayed(pauseWebViewSafely, 60L)
+                    webView.evaluateJavascript(
+                        "if (typeof window.onAppBackground === 'function') { window.onAppBackground(); } true;"
+                    ) {
+                        mainHandler.removeCallbacks(pauseWebViewSafely)
+                        pauseWebViewSafely.run()
+                    }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -757,6 +782,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         cleanupWebViewVariationsSeed(this)
+        isActivityPaused = false
+        pendingWebViewPauseRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingWebViewPauseRunnable = null
         super.onResume()
         if (::webView.isInitialized) {
             try {
@@ -772,10 +800,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         cleanupWebViewVariationsSeed(this)
+        isActivityPaused = true
+        pendingWebViewPauseRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingWebViewPauseRunnable = null
         MediaPlaybackService.onMediaAction = null
         stopNativeBackgroundPlayback()
         if (::webView.isInitialized) {
             try {
+                webView.keepAudioAliveInBackground = false
+                webView.onPause()
+                webView.pauseTimers()
                 webView.stopLoading()
                 webView.destroy()
             } catch (_: Exception) {}
@@ -853,7 +887,7 @@ class MainActivity : AppCompatActivity() {
                     pInfo.versionCode
                 }
             } catch (e: Exception) {
-                102
+                103
             }
         }
 

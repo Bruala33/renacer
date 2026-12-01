@@ -86,9 +86,16 @@
     }
 
     _ensureCtx() {
-      if (!this.ctx) {
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) this.ctx = new AudioCtx();
+      if (!this.ctx || this.ctx.state === 'closed') {
+        if (typeof window.getSharedSfxAudioContext === 'function') {
+          this.ctx = window.getSharedSfxAudioContext();
+        } else {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) {
+            this.ctx = new AudioCtx({ latencyHint: 'playback' });
+            if (typeof window.registerAudioContext === 'function') window.registerAudioContext(this.ctx);
+          }
+        }
       }
       if (this.ctx && this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
