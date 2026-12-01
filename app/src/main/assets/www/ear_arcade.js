@@ -757,8 +757,10 @@
     if (!url || typeof url !== 'string') return false;
     const s = url.trim();
     if (!s) return false;
+    // Rechazar estrictamente SVGs generados (getSongCoverFallback) y logos/placeholders genericos
+    if (/^data:image\/svg/i.test(s)) return false;
     if (/app_logo|favicon|icon-192|icon-512|placeholder/i.test(s)) return false;
-    return /^(https?:\/\/|data:image\/|blob:|\.?\/covers\/)/i.test(s);
+    return /^(https?:\/\/|data:image\/(?:jpeg|jpg|png|webp);|blob:|\.?\/covers\/)/i.test(s);
   }
 
   function normalizeCoverRes(url, size = 300) {
@@ -784,18 +786,22 @@
 
   function getRealCoverUrl(track) {
     if (!track) return '';
-    const direct = track.artworkUrl600 || track.thumbnail || track.cover_url || '';
-    if (isRealCoverUrl(direct)) {
-      const sig = trackSig(track);
-      if (sig && !COVER_MEM_CACHE.has(sig)) rememberTrackCover(track, direct);
-      return normalizeCoverRes(direct, 300);
+    for (const candidate of [track.artworkUrl600, track.cover_url, track.thumbnail]) {
+      if (isRealCoverUrl(candidate)) {
+        const sig = trackSig(track);
+        if (sig && !COVER_MEM_CACHE.has(sig)) rememberTrackCover(track, candidate);
+        return normalizeCoverRes(candidate, 300);
+      }
     }
     const sig = trackSig(track);
     if (sig && COVER_MEM_CACHE.has(sig)) {
       const cached = COVER_MEM_CACHE.get(sig);
-      track.artworkUrl600 = cached;
-      track.thumbnail = cached;
-      return cached;
+      if (isRealCoverUrl(cached)) {
+        track.artworkUrl600 = cached;
+        track.thumbnail = cached;
+        return cached;
+      }
+      COVER_MEM_CACHE.delete(sig);
     }
     if (window.DiscoverHomeApp && typeof window.DiscoverHomeApp.getBestTrackCover === 'function') {
       const fromApp = window.DiscoverHomeApp.getBestTrackCover(track);
@@ -808,6 +814,28 @@
     return getRealCoverUrl(track) || './app_logo.png';
   }
 
+  function cleanTitleForCoverSearch(rawTitle) {
+    return String(rawTitle || '')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\((?:official|video|audio|lyrics?|letra|hd|4k|hq|visualizer|mv|m\/v|live|en vivo|remaster(?:ed)?|explicit|radio edit|version)[^)]*\)/gi, ' ')
+      .replace(/\b(?:official\s+music\s+video|official\s+video|official\s+audio|music\s+video|lyric\s+video|audio\s+oficial|video\s+oficial|en\s+vivo|hd|4k)\b/gi, ' ')
+      .replace(/\s+(?:ft\.?|feat\.?|featuring)\s+.*$/i, '')
+      .replace(/[|•·—–]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function cleanArtistForCoverSearch(rawArtist) {
+    const s = String(rawArtist || '').trim();
+    if (!s || /^youtube$/i.test(s) || /^desconocido$/i.test(s) || /^varios$/i.test(s)) return '';
+    return s
+      .replace(/\s*-\s*topic$/i, '')
+      .replace(/\s*(?:vevo|official|oficial)$/i, '')
+      .replace(/\s+(?:ft\.?|feat\.?|featuring|&|x|,)\s+.*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   async function fetchCoverForTrack(track) {
     if (!track || !track.title) return '';
     const existing = getRealCoverUrl(track);
@@ -818,31 +846,46 @@
     if (COVER_INFLIGHT.has(sig)) return COVER_INFLIGHT.get(sig);
 
     const job = (async () => {
-      const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 3200);
-      try {
-        const q = `${track.artist || ''} ${track.title || ''}`.trim();
-        const resp = await fetch(
-          `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=4&country=ES`,
-          { signal: ctrl.signal }
-        );
-        clearTimeout(tid);
-        if (!resp.ok) return '';
-        const data = await resp.json();
-        const items = Array.isArray(data?.results) ? data.results : [];
-        const wantArtist = artistSig(track);
-        const best = items.find(it => it && it.artworkUrl100 && (!wantArtist || artistSig({ artist: it.artistName }) === wantArtist))
-          || items.find(it => it && it.artworkUrl100);
-        if (best && best.artworkUrl100) {
-          return rememberTrackCover(track, best.artworkUrl100);
+      const cleanTitle = cleanTitleForCoverSearch(track.title) || String(track.title || '').trim();
+      const cleanArtist = cleanArtistForCoverSearch(track.artist);
+      const queries = [];
+      if (cleanArtist && cleanTitle) queries.push(`${cleanArtist} ${cleanTitle}`);
+      if (cleanTitle && (!cleanArtist || cleanTitle.length >= 3)) queries.push(cleanTitle);
+      if (cleanArtist && cleanArtist.length >= 2) queries.push(cleanArtist);
+
+      for (const q of queries) {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 2800);
+        try {
+          const resp = await fetch(
+            `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=6&country=ES`,
+            { signal: ctrl.signal }
+          );
+          clearTimeout(tid);
+          if (!resp.ok) continue;
+          const data = await resp.json();
+          const items = Array.isArray(data?.results) ? data.results : [];
+          const wantArtist = artistSig({ artist: cleanArtist || track.artist });
+          const best = items.find(it => it && it.artworkUrl100 && (!wantArtist || artistSig({ artist: it.artistName }) === wantArtist))
+            || items.find(it => it && it.artworkUrl100);
+          if (best && best.artworkUrl100) {
+            return rememberTrackCover(track, best.artworkUrl100);
+          }
+        } catch (_) {
+          clearTimeout(tid);
         }
-      } catch (_) {
-        clearTimeout(tid);
-      } finally {
-        COVER_INFLIGHT.delete(sig);
       }
+
+      // Ultimo respaldo fotografico real para canciones exclusivas de YouTube (0 trafico Render)
+      const vid = track.videoId || (String(track.id || '').startsWith('yt_') ? String(track.id).slice(3) : '');
+      if (vid && /^[A-Za-z0-9_-]{8,16}$/.test(vid)) {
+        return rememberTrackCover(track, `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
+      }
+
       return '';
-    })();
+    })().finally(() => {
+      COVER_INFLIGHT.delete(sig);
+    });
 
     COVER_INFLIGHT.set(sig, job);
     return job;
@@ -5755,7 +5798,7 @@
 
     _prehydratePoolCovers(tracks, token) {
       if (!Array.isArray(tracks) || !tracks.length) return;
-      const missing = tracks.filter(t => t && !getRealCoverUrl(t)).slice(0, 14);
+      const missing = tracks.filter(t => t && !getRealCoverUrl(t)).slice(0, 26);
       if (!missing.length) return;
       let idx = 0;
       const worker = async () => {
@@ -5766,18 +5809,20 @@
       };
       worker();
       worker();
+      worker();
     },
 
     _renderChoicesGridHtml(choices) {
+      // Anti-spoiler: nunca mostrar portadas individuales al renderizar la ronda;
+      // todas las opciones cargan su portada real en paralelo y aparecen sincronizadas 4/4.
       return `
         <div class="ea-choices-grid">
           ${choices.map((c, idx) => {
             const sig = trackSig(c.track);
-            const cover = getRealCoverUrl(c.track);
             return `
               <button type="button" class="ea-choice-btn" data-cidx="${idx}" data-sig="${escHtml(sig)}">
-                <span class="ea-choice-art${cover ? ' has-art' : ''}">
-                  <img class="ea-choice-art-img" ${cover ? `src="${escHtml(cover)}"` : ''} alt="" decoding="async">
+                <span class="ea-choice-art">
+                  <img class="ea-choice-art-img" alt="" decoding="async">
                   <span class="ea-choice-idx">0${idx + 1}</span>
                 </span>
                 <span class="ea-choice-meta">
@@ -5792,36 +5837,113 @@
     },
 
     _hydrateChoiceCovers(choices, rootEl) {
-      if (!rootEl || !Array.isArray(choices)) return;
+      if (!rootEl || !Array.isArray(choices) || !choices.length) return;
       const btns = rootEl.querySelectorAll('.ea-choice-btn');
-      choices.forEach((c, idx) => {
+      const roundToken = this._roundToken;
+      const matchToken = this._matchToken;
+      const slots = choices.map((c, idx) => {
         const btn = btns[idx];
-        if (!btn || !c || !c.track) return;
-        const artWrap = btn.querySelector('.ea-choice-art');
-        const img = btn.querySelector('.ea-choice-art-img');
-        if (!img || !artWrap) return;
+        const artWrap = btn ? btn.querySelector('.ea-choice-art') : null;
+        const img = btn ? btn.querySelector('.ea-choice-art-img') : null;
+        return { track: c && c.track ? c.track : null, btn, artWrap, img, url: '', ready: false };
+      });
+      rootEl._eaCoverSlots = slots;
+      rootEl._eaCoversRevealedAll = false;
 
-        const revealLoaded = () => {
-          if (img.naturalWidth > 0) {
-            img.classList.add('loaded');
-            artWrap.classList.add('has-art');
-          }
+      const preloadImage = (url) => new Promise((resolve) => {
+        if (!url || !isRealCoverUrl(url)) { resolve(false); return; }
+        let settled = false;
+        const probe = new Image();
+        probe.decoding = 'async';
+        const done = (ok) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(tid);
+          resolve(ok);
         };
-        img.addEventListener('load', revealLoaded);
-        img.addEventListener('error', () => {
-          img.classList.remove('loaded');
-          artWrap.classList.remove('has-art');
-        });
+        const isValidImg = () => {
+          if (probe.naturalWidth <= 0) return false;
+          // Descartar placeholder gris 120x90 de YouTube cuando el video no tiene miniatura
+          if (/i\.ytimg\.com/i.test(url) && probe.naturalWidth <= 120 && probe.naturalHeight <= 90) return false;
+          return true;
+        };
+        const tid = setTimeout(() => done(false), 3200);
+        probe.onload = () => done(isValidImg());
+        probe.onerror = () => done(false);
+        probe.src = url;
+        if (probe.complete && probe.naturalWidth > 0) done(isValidImg());
+      });
 
-        const existing = getRealCoverUrl(c.track);
-        if (existing) {
-          if (img.complete && img.naturalWidth > 0) revealLoaded();
-        } else {
-          fetchCoverForTrack(c.track).then(url => {
-            if (!url || !img.isConnected) return;
-            img.src = url;
-          }).catch(() => {});
+      const applySlotCover = (slot) => {
+        if (!slot || !slot.url || !slot.img || !slot.artWrap || !slot.img.isConnected) return;
+        if (slot.img.getAttribute('src') !== slot.url) {
+          slot.img.src = slot.url;
         }
+        slot.img.classList.add('loaded');
+        slot.artWrap.classList.add('has-art');
+      };
+
+      const checkAllOrNothingReveal = () => {
+        if (!rootEl.isConnected) return;
+        if (roundToken !== this._roundToken || matchToken !== this._matchToken) return;
+        // Si la ronda ya terminó, mostrar cualquier portada disponible
+        if (this._roundPhase === 'resolved') {
+          slots.forEach(s => { if (s.ready && s.url) applySlotCover(s); });
+          return;
+        }
+        // Durante la pregunta: barrera estricta TODO O NADA (100% de opciones cargadas)
+        if (rootEl._eaCoversRevealedAll) return;
+        const allReady = slots.length > 0 && slots.every(s => s && s.ready && s.url);
+        if (!allReady) return;
+        rootEl._eaCoversRevealedAll = true;
+        requestAnimationFrame(() => {
+          if (!rootEl.isConnected || roundToken !== this._roundToken || matchToken !== this._matchToken) return;
+          slots.forEach(applySlotCover);
+        });
+      };
+
+      slots.forEach((slot) => {
+        if (!slot.track || !slot.img || !slot.artWrap) return;
+        (async () => {
+          const existing = getRealCoverUrl(slot.track);
+          let url = existing || await fetchCoverForTrack(slot.track).catch(() => '');
+          if (!url || !rootEl.isConnected) return;
+          if (roundToken !== this._roundToken || matchToken !== this._matchToken) return;
+
+          let ok = await preloadImage(url);
+          // Si una URL previa (ej. miniatura 120x90 de YT o enlace caido) fallo, reintentar buscando portada real en iTunes
+          if (!ok && existing) {
+            const s = trackSig(slot.track);
+            if (s) COVER_MEM_CACHE.delete(s);
+            slot.track.artworkUrl600 = '';
+            slot.track.thumbnail = '';
+            slot.track.cover_url = '';
+            url = await fetchCoverForTrack(slot.track).catch(() => '');
+            if (url && rootEl.isConnected && roundToken === this._roundToken && matchToken === this._matchToken) {
+              ok = await preloadImage(url);
+            }
+          }
+          if (!ok || !url || !rootEl.isConnected) return;
+          if (roundToken !== this._roundToken || matchToken !== this._matchToken) return;
+          slot.url = url;
+          slot.ready = true;
+          checkAllOrNothingReveal();
+        })().catch(() => {});
+      });
+    },
+
+    _revealChoiceCoversAfterAnswer() {
+      const zone = document.getElementById('eaInteractionZone');
+      if (!zone || !Array.isArray(zone._eaCoverSlots)) return;
+      zone._eaCoverSlots.forEach((slot) => {
+        if (!slot || !slot.img || !slot.artWrap || !slot.img.isConnected) return;
+        const url = slot.url || getRealCoverUrl(slot.track);
+        if (!url) return;
+        if (slot.img.getAttribute('src') !== url) {
+          slot.img.src = url;
+        }
+        slot.img.classList.add('loaded');
+        slot.artWrap.classList.add('has-art');
       });
     },
 
@@ -8212,6 +8334,7 @@
         elapsedMs: Math.round((this._roundElapsedSec || 0) * 1000)
       });
 
+      this._revealChoiceCoversAfterAnswer();
       this._revealCleanTrackAudio();
       this._updateHudUI();
       this._renderRoundPips();

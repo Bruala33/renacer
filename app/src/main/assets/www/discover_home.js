@@ -15766,6 +15766,10 @@
         npLikeBtn.innerHTML = isFav ? SVG_ICONS.heartFilled : SVG_ICONS.heartOutline;
         npLikeBtn.classList.toggle('liked', isFav);
       }
+
+      if (window.DiscoverHomeApp && typeof window.DiscoverHomeApp.refreshNowPlayingDiscoveryIfOpen === 'function') {
+        window.DiscoverHomeApp.refreshNowPlayingDiscoveryIfOpen(track);
+      }
     }
 
     _updatePlayerProgressUI(curSec, durSec) {
@@ -19105,7 +19109,11 @@
     openNowPlayingModal(defaultTab = null) {
       const modal = document.getElementById('nowPlayingTurntableModal');
       if (!modal) return;
+      const wasOpen = modal.classList.contains('open');
       modal.classList.add('open');
+      if (!wasOpen) {
+        modal.scrollTop = 0;
+      }
       let karaokeVisible = false;
       if (defaultTab) {
         this.switchNowPlayingTab(defaultTab);
@@ -19119,6 +19127,7 @@
       if (tr) {
         this._updateKaraokeAmbientBackdrop(tr);
         karaokeService.loadAndRenderTrackLyrics(tr, dualStreamEngine.getRealDurationSec(tr)).catch(() => {});
+        this.refreshNowPlayingDiscovery(tr);
       }
       if (karaokeVisible && typeof karaokeService.startRealtimeLoop === 'function') {
         karaokeService.startRealtimeLoop();
@@ -19128,6 +19137,568 @@
       if (window.SpotifySuite && typeof window.SpotifySuite.syncNowPlayingBadges === 'function') {
         window.SpotifySuite.syncNowPlayingBadges();
       }
+    },
+
+    scrollToNowPlayingExplore() {
+      const modal = document.getElementById('nowPlayingTurntableModal');
+      const drawer = document.getElementById('npExploreDrawerWrap');
+      if (!modal || !drawer) return;
+      const top = Math.max(0, drawer.offsetTop - 16);
+      modal.scrollTo({ top, behavior: 'smooth' });
+    },
+
+    refreshNowPlayingDiscoveryIfOpen(track) {
+      const modal = document.getElementById('nowPlayingTurntableModal');
+      if (!modal || !modal.classList.contains('open')) return;
+      if (track) this.refreshNowPlayingDiscovery(track);
+    },
+
+    _extractExploreBaseTitle(rawTitle) {
+      return String(rawTitle || '')
+        .replace(/\[[^\]]*\]/g, ' ')
+        .replace(/\([^)]*\)/g, ' ')
+        .replace(/\s+-\s+(?:live|en\s+vivo|ac[uú]stic[oa]|acoustic|unplugged|remix|remaster(?:ed)?|version|versi[oó]n|radio\s+edit|instrumental|piano|cover|karaoke|demo|edit|mix|extended|deluxe|single|mono|stereo).*$/i, '')
+        .replace(/\s+(?:ft\.?|feat\.?|featuring)\s+.*$/i, '')
+        .replace(/\b(?:official\s+music\s+video|official\s+video|official\s+audio|music\s+video|lyric\s+video|audio\s+oficial|video\s+oficial|hd|4k)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    },
+
+    _extractExplorePrimaryArtist(rawArtist) {
+      const clean = String(rawArtist || '').trim();
+      if (!clean || /^youtube$/i.test(clean) || /^desconocido$/i.test(clean) || /^varios$/i.test(clean)) return '';
+      return clean
+        .replace(/\s*-\s*topic$/i, '')
+        .replace(/\s*(?:vevo|official|oficial)$/i, '')
+        .split(/\s+(?:feat\.?|ft\.?|featuring|con|with|vs\.?|x)\s+|\s*[,&/·]\s*/i)[0]
+        .trim();
+    },
+
+    _detectExploreVersionBadge(title, artist, primaryArtistNorm) {
+      const t = String(title || '');
+      if (/\b(live|en\s+vivo|directo|concert|concierto|tour|stadium|mtv\s+unplugged)\b/i.test(t)) return 'En vivo';
+      if (/\b(ac[uú]stic[oa]|acoustic|unplugged|stripped)\b/i.test(t)) return 'Acústico';
+      if (/\b(remix|mix|club|dub|sped\s+up|slowed|reverb|mashup|dj|bootleg|extended)\b/i.test(t)) return 'Remix';
+      if (/\b(piano|lullaby|solo\s+piano)\b/i.test(t)) return 'Piano';
+      if (/\b(instrumental|karaoke|backing|orchestral|sinf[oó]nic|strings|violin|guitar)\b/i.test(t)) return 'Instrumental';
+      if (/\b(remaster|remastered|anniversary|deluxe|edition)\b/i.test(t)) return 'Remaster';
+      if (/\b(radio\s+edit|single\s+version|demo|alternate|studio)\b/i.test(t)) return 'Edición';
+      const itemArtNorm = normalizeSongPart(this._extractExplorePrimaryArtist(artist), true);
+      if (primaryArtistNorm && itemArtNorm && itemArtNorm !== primaryArtistNorm) return 'Cover';
+      return 'Versión';
+    },
+
+    _normalizeItunesExploreTrack(item, idPrefix, idx) {
+      if (!item || !item.trackName) return null;
+      const artUrl = item.artworkUrl100 ? String(item.artworkUrl100).replace('100x100bb', '600x600bb') : '';
+      return {
+        id: `${idPrefix}_${item.trackId || Date.now()}_${idx}`,
+        title: String(item.trackName || '').trim(),
+        artist: String(item.artistName || 'Artista').trim(),
+        genre: String(item.primaryGenreName || '').trim(),
+        releaseYear: item.releaseDate ? parseInt(String(item.releaseDate).slice(0, 4), 10) : null,
+        durationSec: item.trackTimeMillis ? Math.max(30, Math.round(item.trackTimeMillis / 1000)) : 185,
+        previewUrl: '',
+        artworkUrl600: artUrl,
+        thumbnail: artUrl || './app_logo.png',
+        source: 'magic_youtube',
+        _isMagicKey: true
+      };
+    },
+
+    async _fetchItunesSongsClientOnly(term, limit = 20, timeoutMs = 2600) {
+      const q = String(term || '').trim();
+      if (!q) return [];
+      const ctrl = new AbortController();
+      const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const resp = await fetch(
+          `https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=${limit}&country=ES`,
+          { signal: ctrl.signal }
+        );
+        clearTimeout(tid);
+        if (!resp.ok) return [];
+        const data = await resp.json();
+        return Array.isArray(data?.results) ? data.results : [];
+      } catch (_) {
+        clearTimeout(tid);
+        return [];
+      }
+    },
+
+    _escExploreHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    },
+
+    _renderNowPlayingExploreUI(state) {
+      const versionsEl = document.getElementById('npExploreVersionsList');
+      const versionsCountEl = document.getElementById('npExploreVersionsCount');
+      const artistNameEl = document.getElementById('npExploreArtistName');
+      const artistListEl = document.getElementById('npExploreArtistList');
+      const similarListEl = document.getElementById('npExploreSimilarList');
+      if (!versionsEl || !artistListEl || !similarListEl) return;
+
+      const pianoIconSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2.5"/><line x1="8" y1="4" x2="8" y2="14"/><line x1="12" y1="4" x2="12" y2="14"/><line x1="16" y1="4" x2="16" y2="14"/><line x1="6" y1="14" x2="6" y2="20"/><line x1="10" y1="14" x2="10" y2="20"/><line x1="14" y1="14" x2="14" y2="20"/><line x1="18" y1="14" x2="18" y2="20"/></svg>`;
+
+      if (artistNameEl) {
+        artistNameEl.textContent = state.primaryArtist || 'este artista';
+      }
+
+      // 1. Otras versiones — Fundas de vinilo con disco asomando
+      const versions = Array.isArray(state.versions) ? state.versions : [];
+      if (versionsCountEl) {
+        versionsCountEl.textContent = versions.length > 0 ? `${versions.length} ED.` : '';
+        versionsCountEl.classList.toggle('hidden', versions.length === 0);
+      }
+      if (state.loading && versions.length === 0) {
+        versionsEl.innerHTML = `<div class="np-explore-skeleton sleeve"></div><div class="np-explore-skeleton sleeve"></div><div class="np-explore-skeleton sleeve"></div>`;
+      } else if (versions.length === 0) {
+        versionsEl.innerHTML = `<div class="np-explore-empty">No se encontraron otras versiones o covers para esta canción.</div>`;
+      } else {
+        versionsEl.innerHTML = versions.map((item, idx) => {
+          const cover = getBestTrackCover(item.track) || './app_logo.png';
+          const badge = this._escExploreHtml(item.badge || 'Versión');
+          const title = this._escExploreHtml(item.track.title || 'Canción');
+          const artist = this._escExploreHtml(item.track.artist || 'Artista');
+          const imgId = `npExpImg_versions_${idx}`;
+          return `
+            <div class="np-sleeve-card" onclick="window.DiscoverHomeApp && window.DiscoverHomeApp.playNowPlayingExploreItem('versions', ${idx})">
+              <div class="np-sleeve-visual">
+                <div class="np-sleeve-disc" aria-hidden="true"></div>
+                <div class="np-sleeve-cover-box">
+                  <img id="${imgId}" src="${this._escExploreHtml(cover)}" onerror="this.onerror=null;this.src='./app_logo.png';" class="np-sleeve-cover-img" alt="" loading="lazy" decoding="async">
+                  <div class="np-sleeve-scrim">
+                    <span class="np-sleeve-tag">${badge}</span>
+                    <button type="button" class="np-sleeve-piano-btn" title="Jugar al piano" onclick="event.stopPropagation(); window.DiscoverHomeApp && window.DiscoverHomeApp.playPianoNowPlayingExploreItem('versions', ${idx})">${pianoIconSvg}</button>
+                  </div>
+                </div>
+              </div>
+              <div class="np-sleeve-info">
+                <span class="np-sleeve-title">${title}</span>
+                <span class="np-sleeve-artist">${artist}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      // 2. Mas del artista — Tracklist numerado estilo contraportada de LP
+      const artistTracks = Array.isArray(state.artistTracks) ? state.artistTracks : [];
+      if (state.loading && artistTracks.length === 0) {
+        artistListEl.innerHTML = `<div class="np-explore-skeleton"></div><div class="np-explore-skeleton"></div><div class="np-explore-skeleton"></div>`;
+      } else if (artistTracks.length === 0) {
+        artistListEl.innerHTML = `<div class="np-explore-empty">No se encontraron más canciones de este artista.</div>`;
+      } else {
+        artistListEl.innerHTML = artistTracks.map((tr, idx) => {
+          const cover = getBestTrackCover(tr) || './app_logo.png';
+          const title = this._escExploreHtml(tr.title || 'Canción');
+          const numStr = String(idx + 1).padStart(2, '0');
+          const metaParts = [];
+          if (tr.releaseYear) metaParts.push(String(tr.releaseYear));
+          if (tr.genre) metaParts.push(tr.genre);
+          if (!metaParts.length) metaParts.push(tr.artist || 'Artista');
+          const sub = this._escExploreHtml(metaParts.join(' · '));
+          const imgId = `npExpImg_artistTracks_${idx}`;
+          return `
+            <div class="np-lp-row" onclick="window.DiscoverHomeApp && window.DiscoverHomeApp.playNowPlayingExploreItem('artistTracks', ${idx})">
+              <span class="np-lp-num">${numStr}</span>
+              <img id="${imgId}" src="${this._escExploreHtml(cover)}" onerror="this.onerror=null;this.src='./app_logo.png';" class="np-lp-art" alt="" loading="lazy" decoding="async">
+              <div class="np-lp-meta">
+                <span class="np-lp-title">${title}</span>
+                <span class="np-lp-sub">${sub}</span>
+              </div>
+              <button type="button" class="np-lp-piano-btn" title="Jugar al piano" onclick="event.stopPropagation(); window.DiscoverHomeApp && window.DiscoverHomeApp.playPianoNowPlayingExploreItem('artistTracks', ${idx})">${pianoIconSvg}</button>
+            </div>
+          `;
+        }).join('');
+      }
+
+      // 3. Sugerencias parecidas — Mosaico editorial 2 columnas a sangre
+      const similarTracks = Array.isArray(state.similarTracks) ? state.similarTracks : [];
+      if (state.loading && similarTracks.length === 0) {
+        similarListEl.innerHTML = `<div class="np-explore-skeleton mosaic"></div><div class="np-explore-skeleton mosaic"></div><div class="np-explore-skeleton mosaic"></div><div class="np-explore-skeleton mosaic"></div>`;
+      } else if (similarTracks.length === 0) {
+        similarListEl.innerHTML = `<div class="np-explore-empty">No se encontraron sugerencias parecidas todavía.</div>`;
+      } else {
+        similarListEl.innerHTML = similarTracks.map((tr, idx) => {
+          const cover = getBestTrackCover(tr) || './app_logo.png';
+          const title = this._escExploreHtml(tr.title || 'Canción');
+          const artist = this._escExploreHtml(tr.artist || 'Artista');
+          const imgId = `npExpImg_similarTracks_${idx}`;
+          return `
+            <div class="np-mosaic-tile" onclick="window.DiscoverHomeApp && window.DiscoverHomeApp.playNowPlayingExploreItem('similarTracks', ${idx})">
+              <img id="${imgId}" src="${this._escExploreHtml(cover)}" onerror="this.onerror=null;this.src='./app_logo.png';" class="np-mosaic-img" alt="" loading="lazy" decoding="async">
+              <button type="button" class="np-mosaic-piano-btn" title="Jugar al piano" onclick="event.stopPropagation(); window.DiscoverHomeApp && window.DiscoverHomeApp.playPianoNowPlayingExploreItem('similarTracks', ${idx})">${pianoIconSvg}</button>
+              <div class="np-mosaic-overlay">
+                <span class="np-mosaic-title">${title}</span>
+                <span class="np-mosaic-artist">${artist}</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    },
+
+    async _hydrateMissingExploreCovers(state, reqToken) {
+      if (!state) return;
+      if (!this._npExploreCoverCache) this._npExploreCoverCache = new Map();
+
+      const tasks = [];
+      const enqueue = (sectionKey, idx, tr) => {
+        if (!tr || !tr.title) return;
+        if (hasRealHttpCover(tr)) return;
+        const sig = this._getTrackCanonSig(tr) || `${tr.title}|${tr.artist}`;
+        if (this._npExploreCoverCache.has(sig)) {
+          const cachedUrl = this._npExploreCoverCache.get(sig);
+          if (cachedUrl) {
+            tr.artworkUrl600 = cachedUrl;
+            tr.thumbnail = cachedUrl;
+            const el = document.getElementById(`npExpImg_${sectionKey}_${idx}`);
+            if (el) el.src = cachedUrl;
+          }
+          return;
+        }
+        tasks.push({ sectionKey, idx, tr, sig });
+      };
+
+      (state.versions || []).forEach((v, i) => enqueue('versions', i, v && v.track));
+      (state.artistTracks || []).forEach((tr, i) => enqueue('artistTracks', i, tr));
+      (state.similarTracks || []).forEach((tr, i) => enqueue('similarTracks', i, tr));
+
+      if (!tasks.length) return;
+
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < tasks.length && reqToken === this._npExploreReqToken) {
+          const item = tasks[cursor++];
+          const cleanT = this._extractExploreBaseTitle(item.tr.title) || item.tr.title;
+          const cleanA = this._extractExplorePrimaryArtist(item.tr.artist);
+          const q = cleanA ? `${cleanA} ${cleanT}` : cleanT;
+          let rows = await this._fetchItunesSongsClientOnly(q, 5, 2400);
+          if (!rows.length && cleanT && cleanA) {
+            rows = await this._fetchItunesSongsClientOnly(cleanT, 4, 2000);
+          }
+          if (reqToken !== this._npExploreReqToken) return;
+          const wantA = normalizeSongPart(cleanA, true);
+          const best = rows.find(r => r && r.artworkUrl100 && (!wantA || normalizeSongPart(r.artistName || '', true).includes(wantA)))
+            || rows.find(r => r && r.artworkUrl100);
+          if (best && best.artworkUrl100) {
+            const hiUrl = String(best.artworkUrl100).replace('100x100bb', '600x600bb');
+            this._npExploreCoverCache.set(item.sig, hiUrl);
+            item.tr.artworkUrl600 = hiUrl;
+            item.tr.thumbnail = hiUrl;
+            if (!item.tr.releaseYear && best.releaseDate) {
+              item.tr.releaseYear = parseInt(String(best.releaseDate).slice(0, 4), 10) || item.tr.releaseYear;
+            }
+            if (!item.tr.genre && best.primaryGenreName) {
+              item.tr.genre = String(best.primaryGenreName);
+            }
+            const imgEl = document.getElementById(`npExpImg_${item.sectionKey}_${item.idx}`);
+            if (imgEl && imgEl.isConnected) {
+              imgEl.src = hiUrl;
+            }
+          }
+        }
+      };
+
+      const concurrency = Math.min(4, tasks.length);
+      await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+    },
+
+    async refreshNowPlayingDiscovery(track) {
+      if (!track || !track.title) return;
+      if (!this._npExploreCache) this._npExploreCache = new Map();
+      if (!this._npExploreArtistCache) this._npExploreArtistCache = new Map();
+      this._npExploreReqToken = (this._npExploreReqToken || 0) + 1;
+      const reqToken = this._npExploreReqToken;
+
+      const curSig = this._getTrackCanonSig(track);
+      const baseTitle = this._extractExploreBaseTitle(track.title) || String(track.title || '').trim();
+      const baseTitleNorm = normalizeSongPart(baseTitle, false);
+      const fullTitleNorm = normalizeSongPart(track.title, false);
+      const primaryArtist = this._extractExplorePrimaryArtist(track.artist);
+      const primaryArtistNorm = normalizeSongPart(primaryArtist, true);
+
+      const cacheKey = `${curSig}|${baseTitleNorm}|${primaryArtistNorm}`;
+      if (this._npExploreCache.has(cacheKey)) {
+        const cached = this._npExploreCache.get(cacheKey);
+        this._npExploreState = cached;
+        this._renderNowPlayingExploreUI(cached);
+        this._hydrateMissingExploreCovers(cached, reqToken).catch(() => {});
+        return;
+      }
+
+      const pool = this.getAllCandidatePool();
+      const curIdStr = String(track.id || '');
+
+      const upgradeTrackArtIfBetter = (existing, incoming) => {
+        if (!existing || !incoming) return;
+        if (!hasRealHttpCover(existing) && hasRealHttpCover(incoming)) {
+          existing.artworkUrl600 = incoming.artworkUrl600 || incoming.thumbnail;
+          existing.thumbnail = existing.artworkUrl600;
+        }
+        if (!existing.releaseYear && incoming.releaseYear) existing.releaseYear = incoming.releaseYear;
+        if (!existing.genre && incoming.genre) existing.genre = incoming.genre;
+      };
+
+      // --- Fase 1 instantanea (0 ms, local en memoria) ---
+      const versions = [];
+      const versionMap = new Map();
+      const addVersion = (tr) => {
+        if (!tr || !tr.title) return;
+        const trId = String(tr.id || '');
+        const trTitleNorm = normalizeSongPart(tr.title, false);
+        const trArtNorm = normalizeSongPart(this._extractExplorePrimaryArtist(tr.artist), true);
+        if (trId && curIdStr && trId === curIdStr) return;
+        // Excluir duplicado exacto de la misma grabacion
+        if (trTitleNorm === fullTitleNorm && trArtNorm === primaryArtistNorm) return;
+        const vKey = `${trTitleNorm}|${trArtNorm}`;
+        if (versionMap.has(vKey)) {
+          upgradeTrackArtIfBetter(versionMap.get(vKey).track, tr);
+          return;
+        }
+        const candBase = normalizeSongPart(this._extractExploreBaseTitle(tr.title), false);
+        if (!baseTitleNorm || !candBase) return;
+        const matchesBase = (candBase === baseTitleNorm) ||
+          (baseTitleNorm.length >= 5 && (candBase.includes(baseTitleNorm) || baseTitleNorm.includes(candBase)));
+        if (!matchesBase) return;
+        const badge = this._detectExploreVersionBadge(tr.title, tr.artist, primaryArtistNorm);
+        const entry = { track: tr, badge };
+        versionMap.set(vKey, entry);
+        versions.push(entry);
+      };
+
+      const artistTracks = [];
+      const artistMap = new Map();
+      const addArtistTrack = (tr) => {
+        if (!tr || !tr.title) return;
+        const trId = String(tr.id || '');
+        if (trId && curIdStr && trId === curIdStr) return;
+        const trArtNorm = normalizeSongPart(this._extractExplorePrimaryArtist(tr.artist), true);
+        const trFullArtNorm = normalizeSongPart(tr.artist || '', true);
+        if (!primaryArtistNorm) return;
+        const isSameArtist = trArtNorm === primaryArtistNorm ||
+          (primaryArtistNorm.length >= 4 && trFullArtNorm.includes(primaryArtistNorm));
+        if (!isSameArtist) return;
+        const trBase = normalizeSongPart(this._extractExploreBaseTitle(tr.title), false);
+        if (trBase && trBase === baseTitleNorm) return;
+        const key = trBase || normalizeSongPart(tr.title, false);
+        if (!key) return;
+        if (artistMap.has(key)) {
+          upgradeTrackArtIfBetter(artistMap.get(key), tr);
+          return;
+        }
+        artistMap.set(key, tr);
+        artistTracks.push(tr);
+      };
+
+      for (const p of pool) {
+        addVersion(p);
+        addArtistTrack(p);
+      }
+
+      // Similares instantaneas desde catalogo local usando ADN musical (coseno + genero + epoca)
+      const seedVec = dnaEngine.encodeTrackVector(track);
+      const seedGenre = String(track.genre || '').toLowerCase();
+      const seedYear = Number(track.releaseYear) || 0;
+      const similarMap = new Map();
+      const similarArtistCounts = new Map();
+      const similarTracks = [];
+      const addSimilarTrack = (tr) => {
+        if (!tr || !tr.title) return false;
+        const trId = String(tr.id || '');
+        if (trId && curIdStr && trId === curIdStr) return false;
+        const trSig = this._getTrackCanonSig(tr);
+        if (!trSig || trSig === curSig) return false;
+        if (similarMap.has(trSig)) {
+          upgradeTrackArtIfBetter(similarMap.get(trSig), tr);
+          return false;
+        }
+        const trBase = normalizeSongPart(this._extractExploreBaseTitle(tr.title), false);
+        if (trBase && trBase === baseTitleNorm) return false;
+        const trArtNorm = normalizeSongPart(this._extractExplorePrimaryArtist(tr.artist), true);
+        if (primaryArtistNorm && trArtNorm === primaryArtistNorm) return false;
+        const cnt = similarArtistCounts.get(trArtNorm) || 0;
+        if (trArtNorm && cnt >= 1) return false;
+        similarMap.set(trSig, tr);
+        if (trArtNorm) similarArtistCounts.set(trArtNorm, cnt + 1);
+        similarTracks.push(tr);
+        return true;
+      };
+
+      const scoredLocal = pool
+        .filter(t => String(t.id) !== curIdStr)
+        .map(t => {
+          let sc = dnaEngine.cosineSimilarity(seedVec, dnaEngine.encodeTrackVector(t));
+          const g = String(t.genre || '').toLowerCase();
+          if (seedGenre && g && (g.includes(seedGenre) || seedGenre.includes(g))) sc += 0.24;
+          const y = Number(t.releaseYear) || 0;
+          if (seedYear && y && Math.abs(seedYear - y) <= 7) sc += 0.14;
+          if (hasRealHttpCover(t)) sc += 0.16;
+          return { track: t, sc };
+        })
+        .sort((a, b) => b.sc - a.sc);
+
+      for (const item of scoredLocal) {
+        if (similarTracks.length >= 8) break;
+        addSimilarTrack(item.track);
+      }
+
+      const initialState = {
+        sig: cacheKey,
+        primaryArtist,
+        loading: true,
+        versions: versions.slice(0, 12),
+        artistTracks: artistTracks.slice(0, 8),
+        similarTracks: similarTracks.slice(0, 8)
+      };
+      this._npExploreState = initialState;
+      this._renderNowPlayingExploreUI(initialState);
+
+      // --- Fase 2: Enriquecimiento directo cliente -> iTunes (0 bytes de trafico Render) ---
+      let detectedGenre = String(track.genre || '').trim();
+      try {
+        const versionPromise = baseTitle
+          ? this._fetchItunesSongsClientOnly(baseTitle, 24, 2800)
+          : Promise.resolve([]);
+
+        let artistPromise;
+        if (!primaryArtist) {
+          artistPromise = Promise.resolve([]);
+        } else if (this._npExploreArtistCache.has(primaryArtistNorm)) {
+          artistPromise = Promise.resolve(this._npExploreArtistCache.get(primaryArtistNorm));
+        } else {
+          artistPromise = this._fetchItunesSongsClientOnly(primaryArtist, 25, 2800).then((rows) => {
+            if (rows.length > 0) {
+              if (this._npExploreArtistCache.size > 40) {
+                const firstK = this._npExploreArtistCache.keys().next().value;
+                this._npExploreArtistCache.delete(firstK);
+              }
+              this._npExploreArtistCache.set(primaryArtistNorm, rows);
+            }
+            return rows;
+          });
+        }
+
+        const [verRows, artRows] = await Promise.all([versionPromise, artistPromise]);
+        if (reqToken !== this._npExploreReqToken) return;
+
+        verRows.forEach((it, idx) => {
+          if (!detectedGenre && it && it.primaryGenreName) detectedGenre = String(it.primaryGenreName);
+          const norm = this._normalizeItunesExploreTrack(it, 'np_ver', idx);
+          if (norm) addVersion(norm);
+        });
+
+        artRows.forEach((it, idx) => {
+          if (!detectedGenre && it && it.primaryGenreName) detectedGenre = String(it.primaryGenreName);
+          const norm = this._normalizeItunesExploreTrack(it, 'np_art', idx);
+          if (norm) {
+            addVersion(norm);
+            addArtistTrack(norm);
+          }
+        });
+
+        // Si aun tenemos pocas versiones (< 4), buscar variantes especificas (live/acoustic/remix/piano) en iTunes
+        if (versions.length < 4 && baseTitle) {
+          const altQuery = primaryArtist ? `${baseTitle} ${primaryArtist} live acoustic remix` : `${baseTitle} acoustic live piano`;
+          const extraVer = await this._fetchItunesSongsClientOnly(altQuery, 14, 2400);
+          if (reqToken !== this._npExploreReqToken) return;
+          extraVer.forEach((it, idx) => {
+            const norm = this._normalizeItunesExploreTrack(it, 'np_ver2', idx);
+            if (norm) addVersion(norm);
+          });
+        }
+
+        // Si las sugerencias parecidas son pocas (< 8) y conocemos el genero, enriquecer desde iTunes (0 Render)
+        if (similarTracks.length < 8 && detectedGenre) {
+          const simQuery = seedYear ? `${detectedGenre} ${Math.floor(seedYear / 10) * 10}s hits` : `${detectedGenre} hits`;
+          const simRows = await this._fetchItunesSongsClientOnly(simQuery, 18, 2400);
+          if (reqToken !== this._npExploreReqToken) return;
+          simRows.forEach((it, idx) => {
+            if (similarTracks.length >= 8) return;
+            const norm = this._normalizeItunesExploreTrack(it, 'np_sim', idx);
+            if (norm) addSimilarTrack(norm);
+          });
+        }
+      } catch (_) {}
+
+      if (reqToken !== this._npExploreReqToken) return;
+
+      // Priorizar variantes oficiales con portada real
+      versions.sort((a, b) => {
+        const aOwn = primaryArtistNorm && normalizeSongPart(this._extractExplorePrimaryArtist(a.track.artist), true) === primaryArtistNorm ? 1 : 0;
+        const bOwn = primaryArtistNorm && normalizeSongPart(this._extractExplorePrimaryArtist(b.track.artist), true) === primaryArtistNorm ? 1 : 0;
+        if (aOwn !== bOwn) return bOwn - aOwn;
+        const aCov = hasRealHttpCover(a.track) ? 1 : 0;
+        const bCov = hasRealHttpCover(b.track) ? 1 : 0;
+        return bCov - aCov;
+      });
+
+      artistTracks.sort((a, b) => (hasRealHttpCover(b) ? 1 : 0) - (hasRealHttpCover(a) ? 1 : 0));
+
+      const finalState = {
+        sig: cacheKey,
+        primaryArtist,
+        loading: false,
+        versions: versions.slice(0, 12),
+        artistTracks: artistTracks.slice(0, 8),
+        similarTracks: similarTracks.slice(0, 8)
+      };
+
+      if (this._npExploreCache.size >= 30) {
+        const oldestKey = this._npExploreCache.keys().next().value;
+        this._npExploreCache.delete(oldestKey);
+      }
+      this._npExploreCache.set(cacheKey, finalState);
+      this._npExploreState = finalState;
+      this._renderNowPlayingExploreUI(finalState);
+
+      // Hidratar en paralelo cualquier portada que falte (Grita, Agua, temas locales) directo desde iTunes (0 Render)
+      this._hydrateMissingExploreCovers(finalState, reqToken).catch(() => {});
+    },
+
+    _getNowPlayingExploreTrack(sectionKey, idx) {
+      const st = this._npExploreState;
+      if (!st) return null;
+      if (sectionKey === 'versions') {
+        return st.versions && st.versions[idx] ? st.versions[idx].track : null;
+      }
+      const list = st[sectionKey];
+      return Array.isArray(list) && list[idx] ? list[idx] : null;
+    },
+
+    playNowPlayingExploreItem(sectionKey, idx) {
+      const track = this._getNowPlayingExploreTrack(sectionKey, idx);
+      if (!track) return;
+      const st = this._npExploreState || {};
+      let queueList = [];
+      let label = 'Descubrir';
+      if (sectionKey === 'versions') {
+        queueList = (st.versions || []).map(v => v.track);
+        label = `Versiones · ${track.title}`;
+      } else if (sectionKey === 'artistTracks') {
+        queueList = st.artistTracks || [];
+        label = st.primaryArtist ? `Más de ${st.primaryArtist}` : 'Artista';
+      } else {
+        queueList = st.similarTracks || [];
+        label = `Similares · ${track.title}`;
+      }
+      const startIndex = Math.max(0, queueList.indexOf(track));
+      dualStreamEngine.loadQueueAndPlay(queueList.length ? queueList : [track], startIndex, label);
+      const modal = document.getElementById('nowPlayingTurntableModal');
+      if (modal) modal.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+
+    playPianoNowPlayingExploreItem(sectionKey, idx) {
+      const track = this._getNowPlayingExploreTrack(sectionKey, idx);
+      if (!track) return;
+      this.closeNowPlayingModal();
+      this.launchPianoGameForTrack(track);
     },
 
     closeNowPlayingModal() {
