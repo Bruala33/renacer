@@ -23,28 +23,48 @@ async function ensureTranscriberLoaded(preferredModel = 'Xenova/whisper-tiny') {
         message: 'Inicializando motor neuronal ONNX local...'
       });
 
-      const baseRoot = new URL('./', self.location.href).href;
+      const workerHref = String(self.location?.href || '');
+      const isLocalApkOrDev = /^(?:file:|https:\/\/appassets\.androidplatform\.net|http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?)/i.test(workerHref);
+      const baseRoot = new URL('./', workerHref).href;
+      const cdnTransformersBase = 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/';
       const localTransformersUrl = new URL('./assets/vendor/transformers/transformers.min.js', baseRoot).href;
+      const cdnTransformersUrl = `${cdnTransformersBase}transformers.min.js`;
+
       let mod = null;
       let localImportErr = null;
-      try {
-        mod = await import(localTransformersUrl);
-      } catch (e1) {
-        localImportErr = e1;
-        mod = await import('https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js');
+      if (isLocalApkOrDev) {
+        try {
+          mod = await import(localTransformersUrl);
+        } catch (e1) {
+          localImportErr = e1;
+          mod = await import(cdnTransformersUrl);
+        }
+      } else {
+        // En web (Render): cargar runtime, WASM y modelos ONNX desde CDN + CacheStorage
+        // para garantizar 0 bytes de tráfico en Render y arranque instantáneo en sesiones posteriores.
+        mod = await import(cdnTransformersUrl);
       }
 
       const { pipeline, env } = mod;
-      env.allowLocalModels = true;
-      env.localModelPath = new URL('./assets/models/', baseRoot).href;
-      env.allowRemoteModels = true;
-      // Los archivos ONNX locales ya residen en disco/APK; evitar CacheStorage previene
-      // errores de cuota/seguridad en Android WebView y ahorra RAM en dispositivos móviles.
-      env.useBrowserCache = false;
-      env.useFSCache = false;
+      if (isLocalApkOrDev) {
+        env.allowLocalModels = true;
+        env.localModelPath = new URL('./assets/models/', baseRoot).href;
+        env.allowRemoteModels = true;
+        // Los archivos ONNX locales ya residen en disco/APK; evitar CacheStorage previene
+        // errores de cuota/seguridad en Android WebView y ahorra RAM en dispositivos móviles.
+        env.useBrowserCache = false;
+        env.useFSCache = false;
+      } else {
+        env.allowLocalModels = false;
+        env.allowRemoteModels = true;
+        env.useBrowserCache = true;
+        env.useFSCache = false;
+      }
 
       if (env.backends && env.backends.onnx && env.backends.onnx.wasm) {
-        env.backends.onnx.wasm.wasmPaths = new URL('./assets/vendor/transformers/', baseRoot).href;
+        env.backends.onnx.wasm.wasmPaths = isLocalApkOrDev
+          ? new URL('./assets/vendor/transformers/', baseRoot).href
+          : cdnTransformersBase;
         env.backends.onnx.wasm.numThreads = 1;
         env.backends.onnx.wasm.proxy = false;
       }
@@ -64,7 +84,7 @@ async function ensureTranscriberLoaded(preferredModel = 'Xenova/whisper-tiny') {
           });
           const pipe = await pipeline('automatic-speech-recognition', modelId, {
             quantized: true,
-            local_files_only: modelId === 'Xenova/whisper-tiny'
+            local_files_only: isLocalApkOrDev && modelId === 'Xenova/whisper-tiny'
           });
           transcriberInstance = pipe;
           loadedModelId = modelId;
@@ -255,7 +275,7 @@ self.onmessage = async (event) => {
         const o = {
           task: 'transcribe',
           return_timestamps: tsMode,
-          max_new_tokens: Math.min(168, Math.max(56, Math.round(winDur * 5.6))),
+          max_new_tokens: Math.min(136, Math.max(48, Math.round(winDur * 5.2))),
           no_repeat_ngram_size: 4,
           repetition_penalty: 1.14
         };

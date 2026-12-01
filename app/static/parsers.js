@@ -4612,9 +4612,13 @@ class AudioAutoMapper {
     // Lanzar búsqueda de letras en paralelo mientras se decodifica y analiza el audio (0ms de bloqueo extra)
     const lyricsTask = LrcLibLyricsHelper.fetchSyncedLyrics(title, artist, 0).catch(() => []);
 
-    const decodedBuffer = await this.decodeAudio(fileOrBlob);
-    const { buffer: finalAudioBuffer, blob: finalAudioBlob } = this.extendStudioBufferIfShort(decodedBuffer, fileOrBlob);
+    let decodedBuffer = await this.decodeAudio(fileOrBlob);
+    const extended = this.extendStudioBufferIfShort(decodedBuffer, fileOrBlob);
+    let finalAudioBuffer = extended.buffer;
+    const finalAudioBlob = extended.blob;
+    decodedBuffer = null;
     const analysis = this.analyzeAudioBuffer(finalAudioBuffer, { densityMode: requestedDensity, targetLanes: 3 });
+    finalAudioBuffer = null;
 
     try {
       const syncedLyrics = await Promise.race([
@@ -4627,6 +4631,7 @@ class AudioAutoMapper {
         }
       } else {
         lyricsTask.then(lateLyrics => {
+          if (typeof window !== 'undefined' && window.engine && window.engine.isRunning) return;
           if (lateLyrics && lateLyrics.length > 0) {
             for (const tKey of Object.keys(analysis.tierNotes || {})) {
               LrcLibLyricsHelper.attachLyricsToNotes(analysis.tierNotes[tKey], lateLyrics);

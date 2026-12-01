@@ -1765,6 +1765,7 @@
         localStorage.removeItem('beatstar_whisper_aligned_v2');
         localStorage.removeItem('beatstar_sync_aligned_v4');
         localStorage.removeItem('beatstar_karaoke_voice_v5');
+        localStorage.removeItem('beatstar_karaoke_voice_v6');
       } catch (_) {}
     }
 
@@ -1873,10 +1874,14 @@
 
       const meta = this.currentMeta || (key ? this.metaCache.get(key) : null);
       const isPlain = Boolean(lines[0]._isPlainOnly || meta?.isPlain || meta?.timingType === 'plain');
+      const isExactSyllable = !isPlain && (Boolean(meta?.isExactSyllableFile) || this.hasExactSyllableLyrics(lines, meta));
       const timingType = isPlain ? 'plain' : String(meta?.timingType || this._detectLinesTimingType(lines));
 
       modeBadge.classList.remove('hidden', 'rich', 'plain', 'working');
-      if (!isPlain && (voiceMeta?.isComplete || meta?.isVoiceSynced || (voiceStatus && voiceStatus.state === 'ready'))) {
+      if (isExactSyllable) {
+        modeBadge.textContent = 'Sílabas exactas';
+        modeBadge.classList.add('rich');
+      } else if (!isPlain && (voiceMeta?.isComplete || meta?.isVoiceSynced || (voiceStatus && voiceStatus.state === 'ready'))) {
         modeBadge.textContent = (voiceStatus && voiceStatus.state === 'ready' && voiceStatus.text)
           ? voiceStatus.text
           : 'Voz · Sílabas 10ms';
@@ -2222,6 +2227,75 @@
         return (hint === 'syllable' || intraWordSplits >= 3) ? 'syllable' : 'word';
       }
       return 'line';
+    }
+
+    /**
+     * Determina si las líneas ya proceden de un archivo con tiempos exactos sílaba a sílaba
+     * (Enhanced LRC con etiquetas intra-palabra, TTML, NetEase YRC, LyricsPlus o chart nativo),
+     * para NO aplicarles jamás la coordinación automática por voz ni sobreescribir sus tiempos.
+     */
+    hasExactSyllableLyrics(lines, meta = null) {
+      if (!Array.isArray(lines) || lines.length < 2) return false;
+      if (lines[0]?._isPlainOnly || lines[0]?._isUnalignedPlainLyrics) return false;
+      const provider = String(meta?.provider || '').toLowerCase();
+      if (provider.startsWith('whisper_') || meta?.isVoiceSynced) return false;
+
+      let validLines = 0;
+      let nativeTimedLines = 0;
+      let distinctTimedLines = 0;
+      let intraWordSplits = 0;
+      let voiceSyncedLines = 0;
+      let acousticGenLines = 0;
+
+      for (let li = 0; li < lines.length; li++) {
+        const l = lines[li];
+        if (!l || l.isIntroCard || l.isMetadata || l.isCue) continue;
+        const txt = String(l.text || '').trim();
+        if (!txt || /^[\(\[♪♫]/.test(txt)) continue;
+        validLines++;
+        if (l._voiceSynced || l._whisperRefined) voiceSyncedLines++;
+        if (l._hasAcousticGeneratedWords) acousticGenLines++;
+        if (l.hasNativeWordTiming === false || l._hasAcousticGeneratedWords || l._voiceSynced || l._whisperRefined || !Array.isArray(l.words) || l.words.length < 2) {
+          continue;
+        }
+        nativeTimedLines++;
+        let distinctSteps = 0;
+        for (let i = 1; i < l.words.length; i++) {
+          const prevW = l.words[i - 1];
+          const curW = l.words[i];
+          const tPrev = Number(prevW?.timeSec);
+          const tCur = Number(curW?.timeSec);
+          if (Number.isFinite(tPrev) && Number.isFinite(tCur) && tCur > tPrev + 0.015) {
+            distinctSteps++;
+          }
+          const prevT = String(prevW?.text || '');
+          const curT = String(curW?.text || '');
+          if (
+            prevT && curT &&
+            !/\s$/.test(prevT) && !/^\s/.test(curT) &&
+            /[A-Za-zÀ-ÿ]/.test(prevT.slice(-1)) && /[A-Za-zÀ-ÿ]/.test(curT[0])
+          ) {
+            intraWordSplits++;
+          }
+        }
+        if (distinctSteps >= 1) distinctTimedLines++;
+      }
+
+      if (validLines < 2) return false;
+      if (voiceSyncedLines > 0 && nativeTimedLines === 0) return false;
+      if (acousticGenLines >= Math.ceil(validLines * 0.5)) return false;
+
+      const declaredTiming = String(meta?.timingType || '').toLowerCase();
+      if (distinctTimedLines >= 2 && (intraWordSplits >= 3 || declaredTiming === 'syllable')) {
+        return true;
+      }
+      if (provider === 'chart_native' && distinctTimedLines >= 3) {
+        return true;
+      }
+      if (Boolean(meta?.isExactSyllableFile) && distinctTimedLines >= 2) {
+        return true;
+      }
+      return false;
     }
 
     parseLrc(lrcText, options = {}) {
@@ -4397,12 +4471,17 @@
         this.knownLeadingSilenceMap.set(key, 0);
         if (this.currentTrackKey === key) this.autoLeadingSilenceSec = 0;
 
+        const isExactSyl = this.hasExactSyllableLyrics(outLines, {
+          timingType: chosenBest.timingType || 'line',
+          provider: String(chosenBest.item?.provider || 'lrclib')
+        });
         this.metaCache.set(key, {
           timingType: chosenBest.timingType || 'line',
           provider: String(chosenBest.item?.provider || 'lrclib'),
           attribution: chosenBest.item?.attribution || null,
           isPlain: false,
           isDspAligned: usedDspLock,
+          isExactSyllableFile: isExactSyl,
           dspShiftSec
         });
       }
@@ -4522,7 +4601,27 @@
       return 0;
     }
 
-    _splitWordIntoNaturalPhoneticSyllables(word) {
+    _detectPhraseLanguage(text, langHint = 'auto') {
+      const hint = String(langHint || '').toLowerCase();
+      if (hint === 'en' || hint === 'es' || hint === 'pt' || hint === 'fr' || hint === 'it') return hint;
+      const s = String(text || '');
+      if (/[áéíóúüñ¿¡ÁÉÍÓÚÜÑ]/.test(s)) return 'es';
+      const low = ` ${s.toLowerCase()} `;
+      let enScore = 0;
+      let esScore = 0;
+      if (/(?:n't|'ve|'ll|'re|'m|'d|\bthe\b|\byou\b|\byour\b|\bthat\b|\bthis\b|\bwith\b|\bwhat\b|\bwhen\b|\bfrom\b|\blove\b|\bknow\b|\bjust\b|\blike\b|\bmake\b|\btime\b|\bfeel\b|\bheart\b|\bnight\b|\bbaby\b|\bnever\b|\bgonna\b|\bwanna\b|\babout\b|\bthere\b|\bwhere\b)/.test(low)) {
+        enScore += 3;
+      }
+      if (/\b(?:i|my|we|she|he|they|are|was|were|have|has|will|can|not|all|out|now|down|back|here|come|take|give|away|over|into|only)\b/.test(low)) {
+        enScore += 2;
+      }
+      if (/\b(?:que|los|las|por|para|con|una|como|pero|todo|toda|nada|siempre|nunca|cuando|donde|quiero|puedo|tengo|estoy|eres|vida|amor|noche|corazon|alma|cielo|fuego|tiempo|besos|ojos|solo|sin|mis|tus|sus|del|muy|mas)\b/.test(low)) {
+        esScore += 3;
+      }
+      return enScore > esScore ? 'en' : 'es';
+    }
+
+    _splitWordIntoNaturalPhoneticSyllables(word, langHint = 'auto') {
       const clean = String(word || '').trim();
       if (!clean) return [];
       if (clean.length <= 3) return [clean];
@@ -4533,6 +4632,89 @@
       const tailPunct = mPunct ? mPunct[2] : '';
       if (core.length <= 3) return [clean];
 
+      const isEnglish = (langHint === 'en') || (
+        langHint !== 'es' &&
+        !/[áéíóúüñÁÉÍÓÚÜÑ]/.test(core) &&
+        /(?:n't$|'ve$|'ll$|'re$|'d$|'s$|tion$|sion$|ght$|tch$|ck$|wh|sh|th)/i.test(core)
+      );
+
+      if (isEnglish) {
+        const lower = core.toLowerCase();
+        // Contar y localizar núcleos vocálicos reales en inglés (respetando dígrafos, 'e' muda final y '-ed' mudo)
+        const enNuclei = [];
+        const isEnVowel = (ch) => /[aeiouy]/.test(ch);
+        let idx = 0;
+        while (idx < lower.length) {
+          if (isEnVowel(lower[idx])) {
+            const start = idx;
+            let end = idx;
+            while (end + 1 < lower.length && isEnVowel(lower[end + 1])) {
+              const pair = lower[end] + lower[end + 1];
+              // Hiatos claros en inglés (ej. re-al, cre-ate, gi-ant, po-et, qui-et, ra-di-o)
+              if (/^(?:eo|ia|io|iu|ua|uo)$/.test(pair) && !/^(?:tion|sion|cious|tious)$/.test(lower.slice(Math.max(0, end - 1), end + 4))) {
+                break;
+              }
+              end++;
+            }
+            enNuclei.push({ start, end });
+            idx = end + 1;
+          } else {
+            idx++;
+          }
+        }
+
+        // Eliminar 'e' muda final (love, time, make, dance, shine, alone -> a-lone), conservando -le silábica (lit-tle, peo-ple)
+        if (enNuclei.length >= 2) {
+          const lastN = enNuclei[enNuclei.length - 1];
+          const isFinalSingleE = lastN.start === lastN.end && lastN.end === lower.length - 1 && lower[lastN.end] === 'e';
+          const isSyllabicLe = isFinalSingleE && lower.length >= 3 && lower[lower.length - 2] === 'l' && !isEnVowel(lower[lower.length - 3]);
+          if (isFinalSingleE && !isSyllabicLe) {
+            enNuclei.pop();
+          } else if (
+            lastN.start === lastN.end &&
+            lastN.end === lower.length - 2 &&
+            lower.endsWith('ed') &&
+            lower.length >= 4 &&
+            !/[td]/.test(lower[lower.length - 3])
+          ) {
+            // Pasado -ed sin sílaba extra (loved, walked, danced, changed)
+            enNuclei.pop();
+          } else if (
+            lastN.start === lastN.end &&
+            lastN.end === lower.length - 2 &&
+            lower.endsWith('es') &&
+            lower.length >= 4 &&
+            !/[sxzch]/.test(lower[lower.length - 3])
+          ) {
+            // Plurales/verbos -es mudos (makes, loves, comes, takes)
+            enNuclei.pop();
+          }
+        }
+
+        if (enNuclei.length <= 1) return [clean];
+
+        const isEnOnsetCluster = (c1, c2) => /^(?:bl|br|cl|cr|dr|fl|fr|gl|gr|pl|pr|tr|ch|sh|th|ph|wh|qu|st|sp|sk|sm|sn|sw|tw)$/.test(c1 + c2);
+        const enSyls = [];
+        let sStart = 0;
+        for (let n = 0; n < enNuclei.length - 1; n++) {
+          const v1End = enNuclei[n].end;
+          const v2Start = enNuclei[n + 1].start;
+          const cons = v2Start - v1End - 1;
+          let splitIdx = v1End + 1;
+          if (cons <= 0) splitIdx = v2Start;
+          else if (cons === 1) splitIdx = v1End + 1;
+          else if (cons === 2) {
+            splitIdx = isEnOnsetCluster(lower[v1End + 1], lower[v1End + 2]) ? (v1End + 1) : (v1End + 2);
+          } else {
+            splitIdx = isEnOnsetCluster(lower[v2Start - 2], lower[v2Start - 1]) ? (v2Start - 2) : (v2Start - 1);
+          }
+          enSyls.push(core.slice(sStart, splitIdx));
+          sStart = splitIdx;
+        }
+        enSyls.push(core.slice(sStart) + tailPunct);
+        return enSyls.filter(Boolean);
+      }
+
       const isVowel = (ch) => /[aeiouáéíóúüAEIOUÁÉÍÓÚÜyY]/.test(ch);
       const isWeakAccented = (ch) => /[íúÍÚ]/.test(ch);
       const isStrongVowel = (ch) => /[aeoáéóAEOÁÉÓ]/.test(ch);
@@ -4541,7 +4723,7 @@
         return /^(?:bl|br|cl|cr|dr|fl|fr|gl|gr|pl|pr|tr|ch|ll|rr|qu|gu|sh|th|ph)$/.test(pair);
       };
 
-      // Identificar núcleos vocálicos respetando diptongos y rompiendo hiatos acentuados (ej. "a-hí", "ko-ra-zón", "re-fle-jo")
+      // Identificar núcleos vocálicos respetando diptongos y rompiendo hiatos acentuados (ej. "a-hí", "co-ra-zón", "re-fle-jo")
       const nuclei = [];
       let i = 0;
       while (i < core.length) {
@@ -4604,32 +4786,63 @@
       return syllables.filter(Boolean);
     }
 
-    tokenizePhraseIntoNaturalSyllables(text, targetDurationMs = 2200) {
+    tokenizePhraseIntoNaturalSyllables(text, targetDurationMs = 2200, langHint = 'auto') {
       const words = String(text || '').trim().split(/\s+/).filter(Boolean);
       if (words.length === 0) return [];
+      const effLang = this._detectPhraseLanguage(text, langHint);
+      const isEnglish = effLang === 'en';
 
-      // 1. Dividir todas las palabras en sílabas fonéticas reales
+      // 1. Dividir todas las palabras en sílabas fonéticas reales según idioma
       const rawSyls = [];
       for (let wIdx = 0; wIdx < words.length; wIdx++) {
         const w = words[wIdx];
-        const parts = this._splitWordIntoNaturalPhoneticSyllables(w);
+        const parts = this._splitWordIntoNaturalPhoneticSyllables(w, effLang);
+        const coreW = w.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ']+$/g, '');
+        const hasWordAccent = /[áéíóúÁÉÍÓÚ]/.test(coreW);
         for (let p = 0; p < parts.length; p++) {
           const isLastInWord = (p === parts.length - 1);
           const sText = parts[p];
+          const cleanPart = sText.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
           const hasAccent = /[áéíóúÁÉÍÓÚ]/.test(sText);
-          const coreW = w.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]+$/g, '');
           const hasPunct = /[,.;:?!…]/.test(sText);
-          const hasWordAccent = /[áéíóúÁÉÍÓÚ]/.test(coreW);
-          const isStressed = hasAccent ||
-            (!hasWordAccent && parts.length > 1 && p === parts.length - 2 && /[aeiounsAEIOUNS]$/.test(coreW)) ||
-            (!hasWordAccent && parts.length > 1 && isLastInWord && !/[aeiounsAEIOUNS]$/.test(coreW)) ||
-            (parts.length === 1 && coreW.length >= 3);
+          const hasStrongPunct = /[,.;:?!…]/.test(sText);
+          let isStressed = false;
+          if (isEnglish) {
+            if (parts.length === 1) {
+              isStressed = cleanPart.length >= 3 && !/^(?:the|and|for|but|are|was|you|her|his|its|our|who|can|not|all|too|out|off|now)$/i.test(cleanPart);
+            } else if (/^(?:tion|sion|ing|ness|ment|ful|less|ly)$/i.test(parts[parts.length - 1].replace(/[^a-z]/gi, ''))) {
+              isStressed = (p === Math.max(0, parts.length - 2));
+            } else {
+              isStressed = (p === 0);
+            }
+          } else {
+            isStressed = hasAccent ||
+              (!hasWordAccent && parts.length > 1 && p === parts.length - 2 && /[aeiounsAEIOUNS]$/.test(coreW)) ||
+              (!hasWordAccent && parts.length > 1 && isLastInWord && !/[aeiounsAEIOUNS]$/.test(coreW)) ||
+              (parts.length === 1 && coreW.length >= 3);
+          }
+
+          const isShortFuncWord = isEnglish
+            ? /^(?:the|a|an|to|of|in|on|at|by|for|and|or|but|as|is|be|my|me|it|we|he|so|no|do)$/i.test(cleanPart)
+            : /^(?:y|e|o|u|a|de|la|el|en|al|lo|le|me|te|se|mi|tu|su|un|no|ni|si|que|por|con|del|las|los)$/i.test(cleanPart);
+          const hasClusterOnset = /^(?:br|bl|cr|cl|dr|fl|fr|gl|gr|pl|pr|tr|str|spr|scr|thr|ch|sh|th|ll|rr)/i.test(cleanPart);
+          const hasCodaConsonant = /[bcdfghjklmnpqrstvwxyzñ]$/i.test(cleanPart);
+          const hasDiphthong = /[aeoáéóAEOÁÉÓ]{2}|[aeiouáéíóú]{2}/i.test(cleanPart);
 
           let weight = 1.0;
-          if (sText.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '').length <= 2 && !hasAccent) weight = 0.84;
+          if (isShortFuncWord && parts.length === 1 && !hasAccent) weight = 0.72;
+          else if (cleanPart.length <= 2 && !hasAccent) weight = 0.80;
+          else if (cleanPart.length >= 4) weight = 1.14;
+          if (hasDiphthong) weight *= 1.12;
+          if (hasCodaConsonant && cleanPart.length >= 3) weight *= 1.09;
+          if (hasClusterOnset) weight *= 1.07;
           if (isStressed) weight *= 1.28;
-          if (isLastInWord) weight *= 1.10;
-          if (hasPunct) weight *= 1.32;
+          if (isLastInWord) weight *= 1.08;
+          if (hasStrongPunct) weight *= 1.38;
+
+          const minDurMs = isShortFuncWord && parts.length === 1
+            ? 56
+            : ((isStressed || hasCodaConsonant || hasClusterOnset || cleanPart.length >= 4) ? 84 : 68);
 
           rawSyls.push({
             rawText: sText,
@@ -4638,41 +4851,42 @@
             isWordEnd: isLastInWord,
             isStressed,
             hasPunct,
+            minDurMs,
             weight
           });
         }
       }
 
-      // 1b. Detectar sinalefas inter-palabra (vocal final + vocal/h+vocal inicial sin puntuación fuerte):
-      // En canto real ("mi a-man-te", "por-que es-te a-mor no es", "co-mo el mí-o", "y en mi al-ma"),
-      // el cantante enlaza ambas vocales en 1 solo tiempo musical en lugar de 2 sílabas plenas.
-      const endsWithVowelRe = /[aeiouáéíóúüAEIOUÁÉÍÓÚÜyY]$/;
-      const startsWithVowelOrHRe = /^[¡¿"'(\[]*(?:[aeiouáéíóúüAEIOUÁÉÍÓÚÜyY]|h[aeiouáéíóúüAEIOUÁÉÍÓÚÜ])/i;
-      const shortFunctionWordRe = /^(?:y|e|o|u|a|mi|tu|su|me|te|se|le|lo|la|de|no|ni|si|sí|que|el|en|al|un|ya)$/i;
-      for (let i = 1; i < rawSyls.length; i++) {
-        const prev = rawSyls[i - 1];
-        const cur = rawSyls[i];
-        if (!prev.isWordEnd || prev.hasPunct) continue;
-        const prevClean = prev.rawText.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
-        const curClean = cur.rawText.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
-        if (!prevClean || !curClean) continue;
-        if (endsWithVowelRe.test(prevClean) && startsWithVowelOrHRe.test(curClean)) {
-          cur.isSinalefaJoin = true;
-          const prevWordText = String(words[prev.wordIdx] || '').replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
-          const isShortFunc = prevClean.length <= 2 || shortFunctionWordRe.test(prevWordText);
-          if (isShortFunc) {
-            prev.weight *= 0.48;
-            cur.weight *= 0.52;
-          } else {
-            prev.weight *= 0.62;
-            cur.weight *= 0.54;
+      // 1b. Detectar sinalefas inter-palabra solo en lenguas romances (en inglés las vocales inter-palabra se articulan más separadas)
+      if (!isEnglish) {
+        const endsWithVowelRe = /[aeiouáéíóúüAEIOUÁÉÍÓÚÜyY]$/;
+        const startsWithVowelOrHRe = /^[¡¿"'(\[]*(?:[aeiouáéíóúüAEIOUÁÉÍÓÚÜyY]|h[aeiouáéíóúüAEIOUÁÉÍÓÚÜ])/i;
+        const shortFunctionWordRe = /^(?:y|e|o|u|a|mi|tu|su|me|te|se|le|lo|la|de|no|ni|si|sí|que|el|en|al|un|ya)$/i;
+        for (let i = 1; i < rawSyls.length; i++) {
+          const prev = rawSyls[i - 1];
+          const cur = rawSyls[i];
+          if (!prev.isWordEnd || prev.hasPunct) continue;
+          const prevClean = prev.rawText.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
+          const curClean = cur.rawText.replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
+          if (!prevClean || !curClean) continue;
+          if (endsWithVowelRe.test(prevClean) && startsWithVowelOrHRe.test(curClean)) {
+            cur.isSinalefaJoin = true;
+            const prevWordText = String(words[prev.wordIdx] || '').replace(/[^a-zA-ZáéíóúüñÁÉÍÓÚÜÑ]/g, '');
+            const isShortFunc = prevClean.length <= 2 || shortFunctionWordRe.test(prevWordText);
+            if (isShortFunc) {
+              prev.weight *= 0.50;
+              cur.weight *= 0.54;
+            } else {
+              prev.weight *= 0.64;
+              cur.weight *= 0.56;
+            }
           }
         }
       }
 
-      // 2. Mantener resolución sílaba a sílaba íntegra (solo fusionar dentro de la misma palabra si excede 36 sílabas o <90ms/sílaba)
+      // 2. Mantener resolución sílaba a sílaba íntegra (solo fusionar dentro de la misma palabra si excede 36 sílabas o <85ms/sílaba)
       const spanMs = Math.max(520, Number(targetDurationMs) || 2200);
-      const maxComfortableTokens = Math.max(4, Math.min(36, Math.floor(spanMs / 90)));
+      const maxComfortableTokens = Math.max(4, Math.min(36, Math.floor(spanMs / 85)));
 
       const tokens = rawSyls.map(s => ({ ...s }));
 
@@ -4699,6 +4913,7 @@
           isStressed: Boolean(a.isStressed || b.isStressed),
           isSinalefaJoin: Boolean(a.isSinalefaJoin),
           hasPunct: Boolean(a.hasPunct || b.hasPunct),
+          minDurMs: Math.min(115, Math.round((Number(a.minDurMs) || 68) * 0.65 + (Number(b.minDurMs) || 68) * 0.65)),
           weight: a.weight * 0.72 + b.weight
         });
       }
@@ -4713,7 +4928,7 @@
             break;
           }
         }
-        tokens[lastStressIdx].weight *= 1.28;
+        tokens[lastStressIdx].weight *= 1.26;
         tokens[lastStressIdx].isPhraseCadenceStress = true;
       }
 
@@ -4727,6 +4942,7 @@
         isSinalefaJoin: Boolean(t.isSinalefaJoin),
         isPhraseCadenceStress: Boolean(t.isPhraseCadenceStress),
         hasPunct: Boolean(t.hasPunct),
+        minDurMs: t.isSinalefaJoin ? 45 : (Number(t.minDurMs) || 68),
         weight: t.weight
       }));
     }
@@ -5222,10 +5438,53 @@
       return out;
     }
 
+    _readLyricsRespCacheEntry(cacheKey) {
+      try {
+        const raw = localStorage.getItem('beatstar_lyrics_resp_v1');
+        if (!raw) return null;
+        const store = JSON.parse(raw);
+        const rec = store && typeof store === 'object' ? store[cacheKey] : null;
+        if (!rec || !Array.isArray(rec.items)) return null;
+        const TTL_MS = 30 * 24 * 3600 * 1000;
+        if (Date.now() - (Number(rec.ts) || 0) > TTL_MS) return null;
+        return rec.items;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    _writeLyricsRespCacheEntry(cacheKey, items) {
+      if (!cacheKey || !Array.isArray(items) || items.length === 0) return;
+      try {
+        let store = {};
+        const raw = localStorage.getItem('beatstar_lyrics_resp_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') store = parsed;
+        }
+        // Guardar solo los mejores 4 candidatos compactos para no saturar cuota de localStorage
+        const compact = items.slice(0, 4).filter(Boolean);
+        store[cacheKey] = { ts: Date.now(), items: compact };
+        const keys = Object.keys(store);
+        if (keys.length > 80) {
+          keys
+            .sort((a, b) => (Number(store[a]?.ts) || 0) - (Number(store[b]?.ts) || 0))
+            .slice(0, keys.length - 65)
+            .forEach((k) => { delete store[k]; });
+        }
+        localStorage.setItem('beatstar_lyrics_resp_v1', JSON.stringify(store));
+      } catch (_) {}
+    }
+
     async _fetchCandidatesMultiProvider(track, totalDurationSec = 195, vidQueryParam = '') {
       const f = this._prepareSearchFields(track);
       const baseUrl = typeof window.getApiBaseUrl === 'function' ? window.getApiBaseUrl() : '';
       const durParam = (Number.isFinite(totalDurationSec) && totalDurationSec > 35) ? Math.round(totalDurationSec) : 0;
+      const cacheKey = `${(f.cleanTitle || '').toLowerCase().trim()}|${(f.primaryArtist || '').toLowerCase().trim()}|${Math.round(durParam / 8)}`;
+      const cachedItems = this._readLyricsRespCacheEntry(cacheKey);
+      if (cachedItems && cachedItems.length > 0) {
+        return this._dedupeCandidatesList(cachedItems);
+      }
 
       const jobs = [];
       const addJob = (url, timeoutMs) => {
@@ -5234,22 +5493,18 @@
         }
       };
 
-      // 1) Servidor multi-proveedor (Unison TTML/LRC, BetterLyrics TTML, LyricsPlus v2, NetEase YRC+LRC, iTunes+LRCLIB, Kugou)
+      // 1) Una sola llamada compacta al servidor multi-proveedor (evita duplicar trafico en Render)
       if (baseUrl || typeof window.getApiBaseUrl === 'function') {
+        const titleParam = f.cleanTitle || f.rawTitleForSearch || track?.title || '';
+        const artistParam = f.primaryArtist || f.rawArtistForSearch || track?.artist || '';
+        const qCombined = `${f.cleanTitle} ${f.primaryArtist}`.trim();
         addJob(
-          `${baseUrl}/api/v1/lyrics?title=${encodeURIComponent(f.cleanTitle || f.rawTitleForSearch || track?.title || '')}&artist=${encodeURIComponent(f.primaryArtist || f.rawArtistForSearch || track?.artist || '')}&duration=${durParam}${vidQueryParam}`,
+          `${baseUrl}/api/v1/lyrics?title=${encodeURIComponent(titleParam)}&artist=${encodeURIComponent(artistParam)}${qCombined ? `&q=${encodeURIComponent(qCombined)}` : ''}&duration=${durParam}${vidQueryParam}`,
           5400
         );
-        const qCombined = `${f.cleanTitle} ${f.primaryArtist}`.trim();
-        if (qCombined) {
-          addJob(
-            `${baseUrl}/api/v1/lyrics?q=${encodeURIComponent(qCombined)}&duration=${durParam}${vidQueryParam}`,
-            5000
-          );
-        }
       }
 
-      // 2) Fallback directo en cliente a LRCLIB (disponible incluso si el backend está frío)
+      // 2) Fallback directo en cliente a LRCLIB (0 bytes en Render, disponible incluso si el backend esta frio)
       if (durParam > 35 && f.cleanTitle && f.primaryArtist && !f.isSoundtrackArtist) {
         addJob(
           `https://lrclib.net/api/get?track_name=${encodeURIComponent(f.cleanTitle)}&artist_name=${encodeURIComponent(f.primaryArtist)}&duration=${durParam}`,
@@ -5304,7 +5559,11 @@
           for (const item of r.value) collected.push(item);
         }
       }
-      return this._dedupeCandidatesList(collected);
+      const deduped = this._dedupeCandidatesList(collected);
+      if (deduped.length > 0) {
+        this._writeLyricsRespCacheEntry(cacheKey, deduped);
+      }
+      return deduped;
     }
 
     async _fetchDurationTargetedCandidates(track, realDurSec, vidQueryParam = '') {
@@ -5469,7 +5728,8 @@
 
     _readPersistedVoiceStore() {
       try {
-        const raw = localStorage.getItem('beatstar_karaoke_voice_v6');
+        try { localStorage.removeItem('beatstar_karaoke_voice_v7'); } catch (_) {}
+        const raw = localStorage.getItem('beatstar_karaoke_voice_v8');
         if (!raw) return {};
         const parsed = JSON.parse(raw);
         return (parsed && typeof parsed === 'object') ? parsed : {};
@@ -5567,7 +5827,7 @@
             .slice(0, keys.length - 50)
             .forEach((k) => { delete store[k]; });
         }
-        localStorage.setItem('beatstar_karaoke_voice_v6', JSON.stringify(store));
+        localStorage.setItem('beatstar_karaoke_voice_v8', JSON.stringify(store));
         return true;
       } catch (_) {
         return false;
@@ -5576,11 +5836,18 @@
 
     applyVoiceAlignedLines(key, alignedLines, meta = {}) {
       if (!key || !Array.isArray(alignedLines) || alignedLines.length === 0) return;
+      const curMetaCheck = this.metaCache.get(key) || null;
+      const curCachedLines = this.cache.get(key) || [];
+      if (this.hasExactSyllableLyrics(curCachedLines, curMetaCheck)) {
+        this._voiceSyncStatusMap.set(key, { text: 'Sílabas exactas', state: 'ready', ts: Date.now() });
+        if (this.currentTrackKey === key) this._syncToolbarUI();
+        return;
+      }
 
       // Conservar traducciones ya cargadas para la pista al actualizar los tiempos con la voz real
       const existingLines = (this.currentTrackKey === key && Array.isArray(this.currentLyrics) && this.currentLyrics.length > 0)
         ? this.currentLyrics
-        : (this.cache.get(key) || []);
+        : curCachedLines;
       const transByNorm = new Map();
       for (const el of existingLines) {
         if (!el) continue;
@@ -5725,22 +5992,37 @@
         this._clearServerVoiceFallbackTimer(key);
       }
 
+      const refLines = Array.isArray(existingLines) && existingLines.length >= 2
+        ? existingLines
+        : (Array.isArray(this.cache.get(key)) && this.cache.get(key).length >= 2 ? this.cache.get(key) : []);
+      const curMeta = this.metaCache.get(key) || null;
+
+      // NO aplicar coordinación automática por voz a letras que ya tienen sílabas exactas de origen
+      if (this.hasExactSyllableLyrics(refLines, curMeta)) {
+        this._clearServerVoiceFallbackTimer(key);
+        this._voiceSyncStatusMap.set(key, { text: 'Sílabas exactas', state: 'ready', ts: Date.now() });
+        if (this.currentTrackKey === key) this._syncToolbarUI();
+        return;
+      }
+
       if (this.isVoiceVerifiedFor(key, effDur)) {
         this._voiceSyncStatusMap.set(key, { text: 'Voz · Sílabas 10ms', state: 'ready', ts: Date.now() });
         if (this.currentTrackKey === key) this._syncToolbarUI();
         return;
       }
 
-      // Verificar primero caché persistente milimétrica v5 para el audio real
+      // Verificar primero caché persistente milimétrica v7 para el audio real
       const persisted = this._findPersistedVoiceAlignedLyrics(track, effDur);
       if (persisted && persisted.lines.length >= 2) {
         this.applyVoiceAlignedLines(key, persisted.lines, { ...persisted.meta, track, isComplete: true });
         return;
       }
 
-      const refLines = Array.isArray(existingLines) && existingLines.length >= 2
-        ? existingLines
-        : (Array.isArray(this.cache.get(key)) && this.cache.get(key).length >= 2 ? this.cache.get(key) : []);
+      // Precalentar los workers Whisper solo cuando realmente se necesita sincronización automática
+      if (typeof this.voiceSyncEngine.prewarmWorker === 'function') {
+        this.voiceSyncEngine.prewarmWorker();
+      }
+
       const refSig = refLines.length >= 2
         ? `${refLines.length}_${refLines[0]?._isPlainOnly ? 'p' : 's'}_${String(refLines[0]?.text || '').slice(0, 16)}`
         : 'none';
@@ -5844,16 +6126,27 @@
           st.nativeLyricsRaw = Array.isArray(nativeLines) ? nativeLines.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined })) : null;
         }
         if (Array.isArray(st.nativeLyrics) && st.nativeLyrics.length >= 4) {
-          const verifiedNative = this._alignNativeLyricsWithDspIfNeeded(st);
+          const rawNatTiming = this._detectLinesTimingType(st.nativeLyricsRaw || st.nativeLyrics);
+          const isNativeExact = this.hasExactSyllableLyrics(st.nativeLyricsRaw || st.nativeLyrics, {
+            provider: 'chart_native',
+            timingType: rawNatTiming
+          });
+          const verifiedNative = isNativeExact
+            ? (st.nativeLyricsRaw || st.nativeLyrics).map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }))
+            : this._alignNativeLyricsWithDspIfNeeded(st);
           this._computeAcousticSyllablesForLines(key, verifiedNative);
-          const natTiming = this._detectLinesTimingType(verifiedNative);
+          const natTiming = this._detectLinesTimingType(verifiedNative, rawNatTiming);
           this.metaCache.set(key, {
-            timingType: natTiming,
+            timingType: isNativeExact ? 'syllable' : natTiming,
             provider: 'chart_native',
             attribution: null,
             isPlain: false,
-            isDspAligned: Boolean(verifiedNative[0]?._vocalVadVerified)
+            isDspAligned: Boolean(verifiedNative[0]?._vocalVadVerified),
+            isExactSyllableFile: isNativeExact
           });
+          if (isNativeExact) {
+            this._voiceSyncStatusMap.set(key, { text: 'Sílabas exactas', state: 'ready', ts: Date.now() });
+          }
           st.isFallbackOnly = false;
           this.cache.set(key, verifiedNative);
           return verifiedNative.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
@@ -5973,8 +6266,23 @@
       if (audioBlob instanceof Blob && audioBlob.size >= 40000) {
         st.audioBlob = audioBlob;
         this._clearServerVoiceFallbackTimer(key);
-        const existingProfile = this.audioWaveformProfiles.get(key);
-        const needWaveProfile = !existingProfile || !existingProfile.isFullPass || (existingProfile.hopSec && existingProfile.hopSec > 0.03);
+      }
+
+      if (this.inflight.has(key)) {
+        try { await this.inflight.get(key); } catch (_) {}
+      }
+
+      // Si esta pista ya tiene letras con sílabas exactas (chart nativo / TTML / YRC / Enhanced LRC),
+      // respetar sus tiempos exactos sin decodificar audio ni lanzar Whisper
+      const cachedNow = this.cache.get(key);
+      const cachedMetaNow = this.metaCache.get(key) || null;
+      if (this.hasExactSyllableLyrics(cachedNow, cachedMetaNow)) {
+        this._voiceSyncStatusMap.set(key, { text: 'Sílabas exactas', state: 'ready', ts: Date.now() });
+        if (this.currentTrackKey === key) this._syncToolbarUI();
+        return cachedNow;
+      }
+
+      if (audioBlob instanceof Blob && audioBlob.size >= 40000) {
         if (!st.dspEnvelope || hasNewDifferentBlob) {
           await this._extractDspEnvelope(audioBlob).then(env => {
             if (env) {
@@ -5986,15 +6294,6 @@
             }
           }).catch(() => {});
         }
-        if (needWaveProfile && typeof dualStreamEngine !== 'undefined' && dualStreamEngine && typeof dualStreamEngine._decodeAndStoreWaveformProfile === 'function') {
-          audioBlob.slice(0, Math.min(audioBlob.size, 5242880)).arrayBuffer()
-            .then(ab => dualStreamEngine._decodeAndStoreWaveformProfile(track, key, ab, 300, true, true))
-            .catch(() => {});
-        }
-      }
-
-      if (this.inflight.has(key)) {
-        try { await this.inflight.get(key); } catch (_) {}
       }
 
       const effDur = st.actualDur || actualDurationSec || this.knownAudioDurations.get(key) || st.expectedDur || 0;
@@ -6004,7 +6303,7 @@
         return this.cache.get(key);
       }
 
-      // Comprobar caché persistente milimétrica v5 con la duración real del audio
+      // Comprobar caché persistente milimétrica v7 con la duración real del audio
       const persistedVoice = this._findPersistedVoiceAlignedLyrics(track, effDur);
       if (persistedVoice && persistedVoice.lines.length >= 2) {
         this.applyVoiceAlignedLines(key, persistedVoice.lines, { ...persistedVoice.meta, track, isComplete: true });
@@ -6025,33 +6324,47 @@
       }
 
       if (Array.isArray(st.nativeLyrics) && st.nativeLyrics.length >= 4) {
-        const verifiedNative = this._alignNativeLyricsWithDspIfNeeded(st);
+        const rawNatTiming = this._detectLinesTimingType(st.nativeLyricsRaw || st.nativeLyrics);
+        const isNativeExact = this.hasExactSyllableLyrics(st.nativeLyricsRaw || st.nativeLyrics, {
+          provider: 'chart_native',
+          timingType: rawNatTiming
+        });
+        const verifiedNative = isNativeExact
+          ? (st.nativeLyricsRaw || st.nativeLyrics).map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }))
+          : this._alignNativeLyricsWithDspIfNeeded(st);
         if (key) {
           this._computeAcousticSyllablesForLines(key, verifiedNative);
         }
-        const natTiming = this._detectLinesTimingType(verifiedNative);
+        const natTiming = this._detectLinesTimingType(verifiedNative, rawNatTiming);
         this.metaCache.set(key, {
-          timingType: natTiming,
+          timingType: isNativeExact ? 'syllable' : natTiming,
           provider: 'chart_native',
           attribution: null,
           isPlain: false,
-          isDspAligned: Boolean(verifiedNative[0]?._vocalVadVerified)
+          isDspAligned: Boolean(verifiedNative[0]?._vocalVadVerified),
+          isExactSyllableFile: isNativeExact
         });
         st.isFallbackOnly = false;
         this.cache.set(key, verifiedNative);
+        if (isNativeExact) {
+          this._voiceSyncStatusMap.set(key, { text: 'Sílabas exactas', state: 'ready', ts: Date.now() });
+        }
         if (this.currentTrackKey === key) {
           this.currentLyrics = verifiedNative.map(l => ({ ...l, words: Array.isArray(l.words) ? l.words.map(w => ({ ...w })) : undefined }));
           this.currentMeta = this.metaCache.get(key) || null;
           this.activeLineIndex = -1;
           this._activeInterludeIdx = -1;
           this.renderLinesToDom();
+          this._syncToolbarUI();
           const curSec = (typeof dualStreamEngine !== 'undefined' && dualStreamEngine)
             ? dualStreamEngine.getCurrentSongTimeSec()
             : (this._lastSyncAudioSec || 0);
           this.syncTime(curSec, { forceScroll: !this._userDetachedScroll });
         }
-        // Lanzar igualmente verificación vocal real sílaba a sílaba sobre el audio real
-        this._launchVoiceSyncIfNeeded(track, key, st.audioBlob, effDur, verifiedNative);
+        // Solo lanzar coordinación automática por voz si el archivo nativo NO trae sílabas exactas
+        if (!isNativeExact) {
+          this._launchVoiceSyncIfNeeded(track, key, st.audioBlob, effDur, verifiedNative);
+        }
         return verifiedNative;
       }
 
@@ -6098,9 +6411,17 @@
         }
       }
 
-      // SIEMPRE lanzar transcripción neural de la voz real + alineación formántica 100 Hz sílaba a sílaba
-      // (incluso si no hubo letra externa, para transcribir al cantante directamente del audio real)
-      this._launchVoiceSyncIfNeeded(track, key, st.audioBlob, effDur, recalibrated || this.cache.get(key) || []);
+      const finalCandidateLines = recalibrated || this.cache.get(key) || [];
+      const finalMeta = this.metaCache.get(key) || null;
+      if (this.hasExactSyllableLyrics(finalCandidateLines, finalMeta)) {
+        this._voiceSyncStatusMap.set(key, { text: 'Sílabas exactas', state: 'ready', ts: Date.now() });
+        if (this.currentTrackKey === key) this._syncToolbarUI();
+        return finalCandidateLines;
+      }
+
+      // Lanzar transcripción neural de la voz real + alineación formántica 100 Hz sílaba a sílaba
+      // únicamente cuando la letra no trae ya tiempos exactos sílaba a sílaba
+      this._launchVoiceSyncIfNeeded(track, key, st.audioBlob, effDur, finalCandidateLines);
       return recalibrated;
     }
 
@@ -6169,13 +6490,6 @@
         this._setFollowBtnVisible(false);
         if (this.voiceSyncEngine && typeof this.voiceSyncEngine.cancelForOtherTrack === 'function') {
           this.voiceSyncEngine.cancelForOtherTrack(key);
-        }
-        if (
-          this.voiceSyncEngine &&
-          typeof this.voiceSyncEngine.prewarmWorker === 'function' &&
-          !this._findPersistedVoiceAlignedLyrics(track, totalDurationSec)
-        ) {
-          this.voiceSyncEngine.prewarmWorker();
         }
       }
       this.autoLeadingSilenceSec = 0;
@@ -6964,6 +7278,66 @@
       }
     }
 
+    _getFft512Tables() {
+      if (this._fft512Tables) return this._fft512Tables;
+      const N = 512;
+      const half = N >> 1;
+      const bitRev = new Uint16Array(N);
+      const logN = 9;
+      for (let i = 0; i < N; i++) {
+        let rev = 0;
+        let x = i;
+        for (let b = 0; b < logN; b++) {
+          rev = (rev << 1) | (x & 1);
+          x >>= 1;
+        }
+        bitRev[i] = rev;
+      }
+      const cosTab = new Float32Array(half);
+      const sinTab = new Float32Array(half);
+      for (let k = 0; k < half; k++) {
+        const ang = (-2.0 * Math.PI * k) / N;
+        cosTab[k] = Math.cos(ang);
+        sinTab[k] = Math.sin(ang);
+      }
+      const hann = new Float32Array(N);
+      for (let i = 0; i < N; i++) {
+        hann[i] = 0.5 * (1.0 - Math.cos((2.0 * Math.PI * i) / (N - 1)));
+      }
+      this._fft512Tables = { N, half, bitRev, cosTab, sinTab, hann };
+      return this._fft512Tables;
+    }
+
+    _fft512InPlace(re, im) {
+      const { N, bitRev, cosTab, sinTab } = this._getFft512Tables();
+      for (let i = 0; i < N; i++) {
+        const j = bitRev[i];
+        if (j > i) {
+          const tr = re[i]; re[i] = re[j]; re[j] = tr;
+          const ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+      }
+      for (let size = 2; size <= N; size <<= 1) {
+        const halfSize = size >> 1;
+        const step = N / size;
+        for (let i = 0; i < N; i += size) {
+          let twIdx = 0;
+          for (let j = i; j < i + halfSize; j++) {
+            const k = j + halfSize;
+            const c = cosTab[twIdx];
+            const s = sinTab[twIdx];
+            twIdx += step;
+            const vr = re[k] * c - im[k] * s;
+            const vi = re[k] * s + im[k] * c;
+            re[k] = re[j] - vr;
+            im[k] = im[j] - vi;
+            re[j] += vr;
+            im[j] += vi;
+          }
+        }
+      }
+    }
+
     _getFft1024Tables() {
       if (this._fft1024Tables) return this._fft1024Tables;
       const N = 1024;
@@ -7249,10 +7623,10 @@
     }
 
     /**
-     * Analizador Rápido de Formantes Vocales a 100 Hz (10 ms) con STFT Mid/Side 1024-pt @ 11.025 kHz:
-     * Aísla la voz principal del acompañamiento estéreo (guitarras/sintes paneados y baterías)
-     * produciendo `vocalFormantFlux`, `vocalHarmonicDb`, `vocEnergyDb`, `vowelFlux`, `vocalProb` y `vocalIslands`
-     * en ~50 ms para una canción entera (sin el coste de un tracker de pitch MIDI).
+     * Analizador Rápido de Formantes Vocales a 100 Hz (10 ms) con:
+     * - Fase 1: 3 bandas Mid/Side a 100 Hz (F1 260–950 Hz, F2 950–2900 Hz, Hi >3000 Hz) + flujo de inclinación formántica F1/F2.
+     * - Fase 2: STFT Mid/Side 512-pt @ 11.025 kHz a 25 Hz (ventana 46 ms, salto 40 ms — más rápido y 1.56x más nítido que 16 Hz)
+     *   con compuerta tonal anti-percusión que rechaza caja/palmas/hi-hats para que las sílabas sigan la voz cantada.
      */
     async _extract100HzVocalFormantProfile(audioBuffer, karaokeEnv = null) {
       if (!audioBuffer) return null;
@@ -7270,18 +7644,19 @@
       const vocEnergyDb = new Float32Array(nFrames);
       const vowelFlux = new Float32Array(nFrames);
       const sibilantRatio = new Float32Array(nFrames);
+      const f1f2Tilt = new Float32Array(nFrames);
       const centerRatioFrames = new Float32Array(nFrames);
 
-      // Fase 1: Envolvente vocal formántica 100 Hz (280–3000 Hz) + sibilantes + foco estéreo central
+      // Fase 1: Envolvente vocal 3 bandas a 100 Hz (F1: 260–950 Hz, F2: 950–2900 Hz, Hi: >2900 Hz) + Side en banda vocal
       const step1 = Math.max(1, Math.round(sr / 22050));
       const sr1 = sr / step1;
       const dt = 1.0 / sr1;
-      const rcHpForm = 1.0 / (2.0 * Math.PI * 280.0);
-      const aHpForm = rcHpForm / (rcHpForm + dt);
-      const rcLpForm = 1.0 / (2.0 * Math.PI * 3000.0);
-      const aLpForm = dt / (rcLpForm + dt);
+      const aHpForm = (1.0 / (2.0 * Math.PI * 260.0)) / ((1.0 / (2.0 * Math.PI * 260.0)) + dt);
+      const aLpF1 = dt / ((1.0 / (2.0 * Math.PI * 950.0)) + dt);
+      const aLpForm = dt / ((1.0 / (2.0 * Math.PI * 2900.0)) + dt);
 
-      let hpForm = 0, prevMidForm = 0, lpForm = 0, lpForm2 = 0;
+      let hpForm = 0, prevMidForm = 0, lpForm = 0, lpForm2 = 0, lpF1 = 0;
+      let hpSide = 0, prevSide = 0, lpSide = 0;
       let globalMidSq = 0;
       let globalSideSq = 0;
       let lastYieldMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
@@ -7296,6 +7671,8 @@
         }
         const base = f * hopSamples;
         let sumVoc = 0;
+        let sumF1 = 0;
+        let sumF2 = 0;
         let sumMid = 0;
         let sumSide = 0;
         let sumSib = 0;
@@ -7313,11 +7690,21 @@
           prevMidForm = mid;
           lpForm = lpForm + aLpForm * (hpForm - lpForm);
           lpForm2 = lpForm2 + aLpForm * (lpForm - lpForm2);
-
+          lpF1 = lpF1 + aLpF1 * (lpForm2 - lpF1);
+          const f2Sig = lpForm2 - lpF1;
           const sib = hpForm - lpForm;
+
+          if (hasStereo) {
+            hpSide = aHpForm * (hpSide + side - prevSide);
+            prevSide = side;
+            lpSide = lpSide + aLpForm * (hpSide - lpSide);
+            sumSide += lpSide * lpSide;
+          }
+
           sumVoc += lpForm2 * lpForm2;
+          sumF1 += lpF1 * lpF1;
+          sumF2 += f2Sig * f2Sig;
           sumMid += mid * mid;
-          sumSide += side * side;
           sumSib += sib * sib;
           cnt++;
         }
@@ -7327,12 +7714,15 @@
 
         const invCnt = 1.0 / Math.max(1, cnt);
         const rmsVoc = Math.sqrt(sumVoc * invCnt + 1e-12);
+        const rmsF1 = Math.sqrt(sumF1 * invCnt + 1e-12);
+        const rmsF2 = Math.sqrt(sumF2 * invCnt + 1e-12);
         const rmsSide = Math.sqrt(sumSide * invCnt + 1e-12);
         const rmsSib = Math.sqrt(sumSib * invCnt + 1e-12);
-        const centerFocus = Math.max(0.5, Math.min(4.0, rmsVoc / (rmsSide * 0.65 + 0.0004)));
-        centerRatioFrames[f] = rmsVoc / (rmsVoc + rmsSide * 0.85 + 0.0005);
-        vocEnergyDb[f] = 20 * Math.log10(rmsVoc) + 3.8 * Math.log2(centerFocus);
+        const centerFocus = Math.max(0.45, Math.min(4.0, rmsVoc / (rmsSide * 0.72 + 0.0004)));
+        centerRatioFrames[f] = rmsVoc / (rmsVoc + rmsSide * 0.90 + 0.0005);
+        vocEnergyDb[f] = 20 * Math.log10(rmsVoc) + 3.6 * Math.log2(centerFocus);
         sibilantRatio[f] = rmsSib / (rmsVoc + 0.0005);
+        f1f2Tilt[f] = Math.log((rmsF2 + 1e-5) / (rmsF1 + 1e-5));
       }
 
       const subLen = Math.max(1, (nFrames + 3) >> 2);
@@ -7349,47 +7739,56 @@
         const prevDip = Math.min(vocEnergyDb[f - 3], vocEnergyDb[f - 2], vocEnergyDb[f - 1]);
         const curPeak = Math.max(vocEnergyDb[f], vocEnergyDb[f + 1]);
         const rise = Math.max(0, curPeak - prevDip);
-        const consRelease = Math.max(0, sibilantRatio[f - 2] - sibilantRatio[f]) * 3.4;
-        const localMax = (vocEnergyDb[f] >= vocEnergyDb[f - 1] && vocEnergyDb[f] >= vocEnergyDb[f + 1]) ? 1.35 : 0;
-        vowelFlux[f] = rise + consRelease + localMax;
+        const consRelease = Math.max(0, sibilantRatio[f - 2] - sibilantRatio[f]) * 3.6;
+        // Transición formántica F1/F2 a 10 ms: detecta sílabas con consonantes suaves (m, n, l, r) sin caída fuerte de volumen
+        const tiltDelta = Math.abs(f1f2Tilt[f + 1] - f1f2Tilt[f - 2]);
+        const tiltCue = Math.min(2.8, Math.max(0, tiltDelta - 0.14) * 2.1);
+        const localMax = (vocEnergyDb[f] >= vocEnergyDb[f - 1] && vocEnergyDb[f] >= vocEnergyDb[f + 1]) ? 1.15 : 0;
+        // Atenuar transitorios puramente percusivos (caja/clap/hi-hat): pico brusco de banda alta junto con subida
+        const sibSpike = Math.max(0, sibilantRatio[f] - sibilantRatio[f - 2]);
+        const percussiveDamp = (sibilantRatio[f] > 1.05 && sibSpike > 0.38) ? 0.35 : (sibilantRatio[f] > 1.45 ? 0.45 : 1.0);
+        vowelFlux[f] = (rise + consRelease + tiltCue + localMax) * percussiveDamp;
       }
 
-      // Fase 2: STFT 1024-pt @ 11.025 kHz a 16 Hz (interpolado a 100 Hz) -> Máscara estéreo de centro + flujo de 8 bandas formánticas
-      const SAL_HZ = 16;
-      const { N: fftN, hann } = this._getFft1024Tables();
+      // Fase 2: STFT 512-pt @ 11.025 kHz a 25 Hz (ventana 46.4 ms, salto 40 ms -> 1.56x mayor nitidez silábica y menos CPU)
+      const SAL_HZ = 25;
+      const { N: fftN, hann } = this._getFft512Tables();
       const decim = Math.max(1, Math.round(sr / 11025));
       const sr11 = sr / decim;
       const binHz = sr11 / fftN;
-      const maxBin = Math.min((fftN >> 1) - 8, Math.ceil(3800 / binHz));
+      const maxBin = Math.min((fftN >> 1) - 4, Math.ceil(4800 / binHz));
       const nSalFrames = Math.max(10, Math.floor(dur * SAL_HZ));
       const salHopSrc = sr / SAL_HZ;
-      const useStereoCenterMask = Boolean(hasStereo && globalSideSq > globalMidSq * 0.025);
+      const useStereoCenterMask = Boolean(hasStereo && globalSideSq > globalMidSq * 0.022);
       const vadCurvePre = (karaokeEnv && karaokeEnv.vadCurve && karaokeEnv.vadCurve.length > 0) ? karaokeEnv.vadCurve : null;
       const vadHzPre = (karaokeEnv && karaokeEnv.frameHz) ? karaokeEnv.frameHz : 20;
 
-      const formantBandEdgesHz = [220, 380, 580, 850, 1200, 1650, 2200, 2850, 3600];
+      const formantBandEdgesHz = [220, 380, 580, 850, 1200, 1650, 2200, 2850, 3550];
       const formantBandBins = new Int16Array(formantBandEdgesHz.length);
       for (let b = 0; b < formantBandEdgesHz.length; b++) {
         formantBandBins[b] = Math.max(2, Math.min(maxBin, Math.round(formantBandEdgesHz[b] / binHz)));
       }
-      const harmBinLo = Math.max(2, Math.round(160 / binHz));
-      const harmBinHi = Math.min(maxBin, Math.round(2800 / binHz));
+      const harmBinLo = Math.max(2, Math.round(170 / binHz));
+      const harmBinHi = Math.min(maxBin, Math.round(2700 / binHz));
+      const hiSplashLo = Math.min(maxBin, Math.round(3150 / binHz));
+      const hiSplashHi = Math.min(maxBin, Math.round(4800 / binHz));
 
       const salFormantFlux = new Float32Array(nSalFrames);
       const salHarmDb = new Float32Array(nSalFrames).fill(-60);
+      const salTonalGate = new Float32Array(nSalFrames).fill(0.5);
       const curFormant = new Float32Array(8);
       const prevFormant = new Float32Array(8);
       let prevFormantValid = false;
       let prevSalHarmDb = -60;
       const reBuf = new Float32Array(fftN);
       const imBuf = new Float32Array(fftN);
-      const cMag = new Float32Array(maxBin + 10);
-      const prefMag = new Float32Array(maxBin + 12);
+      const cMag = new Float32Array(maxBin + 8);
+      const prefMag = new Float32Array(maxBin + 10);
       const halfSpanSrc = Math.floor((fftN * decim) * 0.5);
       const skipEnergyCut = thVoc - 6.5;
 
       for (let sf = 0; sf < nSalFrames; sf++) {
-        if ((sf & 127) === 127) {
+        if ((sf & 255) === 255) {
           const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
           if (nowMs - lastYieldMs >= 26) {
             await new Promise(r => setTimeout(r, 0));
@@ -7407,6 +7806,7 @@
         if (eNow100 < skipEnergyCut || skipByVad) {
           prevFormantValid = false;
           prevSalHarmDb = -60;
+          salTonalGate[sf] = 0.25;
           continue;
         }
 
@@ -7443,11 +7843,11 @@
           }
         }
 
-        this._fft1024InPlace(reBuf, imBuf);
+        this._fft512InPlace(reBuf, imBuf);
 
         cMag[0] = 0;
         prefMag[0] = 0;
-        const magLim = maxBin + 6;
+        const magLim = maxBin + 4;
         for (let k = 1; k <= magLim; k++) {
           const nk = fftN - k;
           const mRe = 0.5 * (reBuf[k] + reBuf[nk]);
@@ -7465,18 +7865,23 @@
           prefMag[k + 1] = prefMag[k] + val;
         }
 
-        // Prominencia armónica vocal rápida (picos espectrales estrechos sobre el piso local en 160–2800 Hz)
+        // Prominencia armónica vocal rápida (picos espectrales estrechos sobre el piso local en 170–2700 Hz,
+        // saltando los hombros k-1/k+1 del lóbulo Hann para separar armónicos vocales reales del ruido de percusión)
         let peakSum = 0;
         let peakCnt = 0;
+        let totalHarmBand = 1e-6;
         for (let k = harmBinLo; k <= harmBinHi; k++) {
           const cur = cMag[k];
+          totalHarmBand += cur;
           if (cur > cMag[k - 1] && cur >= cMag[k + 1]) {
-            const l0 = k > 7 ? (k - 6) : 1;
-            const l1 = k > 3 ? (k - 2) : 1;
-            const r0 = k + 2 < maxBin + 5 ? (k + 2) : (maxBin + 5);
-            const r1 = k + 6 < maxBin + 6 ? (k + 6) : (maxBin + 6);
-            const bg = ((prefMag[l1 + 1] - prefMag[l0]) + (prefMag[r1 + 1] - prefMag[r0])) / ((l1 - l0 + 1) + (r1 - r0 + 1));
-            const prom = cur - 0.95 * bg;
+            const l0 = k > 5 ? (k - 5) : 1;
+            const l1 = k > 2 ? (k - 2) : 1;
+            const r0 = k + 2 < magLim ? (k + 2) : magLim;
+            const r1 = k + 5 < magLim ? (k + 5) : magLim;
+            const lCnt = Math.max(0, l1 - l0 + 1);
+            const rCnt = Math.max(0, r1 - r0 + 1);
+            const bg = ((lCnt > 0 ? (prefMag[l1 + 1] - prefMag[l0]) : 0) + (rCnt > 0 ? (prefMag[r1 + 1] - prefMag[r0]) : 0)) / Math.max(1, lCnt + rCnt);
+            const prom = cur - 1.65 * bg;
             if (prom > 1e-4) {
               peakSum += prom;
               peakCnt++;
@@ -7484,17 +7889,37 @@
           }
         }
         const harmStrength = peakCnt > 0 ? (peakSum / Math.sqrt(peakCnt + 2)) : 0;
-        const harmDbNow = harmStrength > 1e-5 ? (20.0 * Math.log10(harmStrength + 1e-5)) : -60;
-        salHarmDb[sf] = harmDbNow;
+        const rawHarmDb = harmStrength > 1e-5 ? (20.0 * Math.log10(harmStrength + 1e-5)) : -60;
 
-        // Flujo espectral coseno de 8 bandas formánticas vocales (220–3600 Hz)
+        // Compuerta tonal anti-percusión normalizada por ancho de banda:
+        // la voz cantada concentra energía en pocos armónicos altos (tonalFrac alto, splashRatio bajo),
+        // mientras que cajas, palmas y platos presentan espectro plano con alta energía en 3.15–4.8 kHz.
+        const harmBinCount = Math.max(1, harmBinHi - harmBinLo + 1);
+        const hiSplashCount = Math.max(1, hiSplashHi - hiSplashLo + 1);
+        const harmAvg = totalHarmBand / harmBinCount;
+        const hiSplashAvg = hiSplashHi > hiSplashLo ? ((prefMag[hiSplashHi + 1] - prefMag[hiSplashLo]) / hiSplashCount) : 0;
+        const splashRatio = hiSplashAvg / (harmAvg + 1e-6);
+        const tonalFrac = peakSum / (totalHarmBand + 1e-5);
+        let tonalGate = 1.0;
+        if (splashRatio > 0.45 && tonalFrac < 0.22) {
+          tonalGate = Math.max(0.06, 1.0 - (splashRatio - 0.35) * 1.45);
+        } else if (tonalFrac < 0.10) {
+          tonalGate = Math.max(0.14, tonalFrac / 0.10 * 0.55);
+        } else if (splashRatio > 0.72 && tonalFrac < 0.34) {
+          tonalGate = Math.max(0.18, 1.0 - (splashRatio - 0.60) * 1.15);
+        }
+        const harmDbNow = tonalGate < 0.45 ? Math.max(-60, rawHarmDb - (1.0 - tonalGate) * 16.0) : rawHarmDb;
+        salHarmDb[sf] = harmDbNow;
+        salTonalGate[sf] = tonalGate;
+
+        // Flujo espectral coseno de 8 bandas formánticas vocales (220–3550 Hz) ponderado por compuerta tonal
         let formNormSq = 0;
         for (let b = 0; b < 8; b++) {
           const b0 = formantBandBins[b];
           const b1 = Math.max(b0, formantBandBins[b + 1]);
           let bSum = 0;
           for (let k = b0; k <= b1; k++) bSum += cMag[k];
-          const vLog = Math.log1p(bSum * 0.45);
+          const vLog = Math.log1p(bSum * 0.55);
           curFormant[b] = vLog;
           formNormSq += vLog * vLog;
         }
@@ -7507,7 +7932,7 @@
           }
           const cosDist = prevFormantValid ? Math.max(0, 1.0 - Math.min(1.0, dot)) : 0.14;
           const harmRise = prevFormantValid ? Math.max(0, harmDbNow - prevSalHarmDb) : Math.max(0, Math.min(8, harmDbNow + 32));
-          salFormantFlux[sf] = cosDist * 22.0 + Math.min(4.2, harmRise * 0.42);
+          salFormantFlux[sf] = (cosDist * 24.0 + Math.min(4.6, harmRise * 0.48)) * tonalGate;
           for (let b = 0; b < 8; b++) prevFormant[b] = curFormant[b];
           prevFormantValid = true;
         } else {
@@ -7516,9 +7941,10 @@
         prevSalHarmDb = harmDbNow;
       }
 
-      // Interpolar suavemente a 100 Hz (10 ms)
+      // Interpolar suavemente a 100 Hz (10 ms) y modular vowelFlux con compuerta tonal anti-percusión
       const vocalFormantFlux = new Float32Array(nFrames);
       const vocalHarmonicDb = new Float32Array(nFrames).fill(-60);
+      const vocalTonalGate = new Float32Array(nFrames).fill(0.5);
       const validHarm = [];
       for (let sf = 0; sf < nSalFrames; sf++) {
         if (salHarmDb[sf] > -55) validHarm.push(salHarmDb[sf]);
@@ -7534,6 +7960,9 @@
         const frac = pos - s0;
         vocalFormantFlux[f] = salFormantFlux[s0] * (1 - frac) + salFormantFlux[s1] * frac;
         vocalHarmonicDb[f] = salHarmDb[s0] * (1 - frac) + salHarmDb[s1] * frac;
+        const tg = salTonalGate[s0] * (1 - frac) + salTonalGate[s1] * frac;
+        vocalTonalGate[f] = tg;
+        vowelFlux[f] *= (0.12 + 0.88 * tg);
       }
 
       // Curva unificada vocalProb [0..1] a 100 Hz + detección de islas vocales reales
@@ -7545,6 +7974,7 @@
         const eScore = Math.max(0, Math.min(1, (vocEnergyDb[f] - (thVoc - 5.5)) / 14.0));
         const hScore = Math.max(0, Math.min(1, (vocalHarmonicDb[f] - (thHarmDb - 4.0)) / 14.0));
         const cScore = Math.max(0, Math.min(1, (centerRatioFrames[f] - 0.30) / 0.35));
+        const tBoost = 0.20 + 0.80 * vocalTonalGate[f];
         if (vadCurve) {
           const vPos = (f / FRAME_HZ) * vadHz;
           const v0 = Math.max(0, Math.min(vadCurve.length - 1, Math.floor(vPos)));
@@ -7553,9 +7983,9 @@
           const vadVal = vadCurve[v0] * (1 - vFrac) + vadCurve[v1] * vFrac;
           vocalProb[f] = eScore <= 0.02
             ? (vadVal * 0.20)
-            : Math.min(1.0, vadVal * 0.48 + eScore * 0.22 + hScore * 0.20 + cScore * 0.10);
+            : Math.min(1.0, (vadVal * 0.44 + eScore * 0.20 + hScore * 0.25 + cScore * 0.11) * tBoost);
         } else {
-          vocalProb[f] = Math.min(1.0, eScore * 0.45 + hScore * 0.35 + cScore * 0.20);
+          vocalProb[f] = Math.min(1.0, (eScore * 0.40 + hScore * 0.40 + cScore * 0.20) * tBoost);
         }
       }
 
@@ -7568,7 +7998,7 @@
       let voicedInIsland = 0;
 
       for (let f = 0; f < nFrames; f++) {
-        const isVoiced = vocalProb[f] >= 0.46 && vocEnergyDb[f] >= thVoc - 2.0 && vocalHarmonicDb[f] >= thHarmDb - 2.5;
+        const isVoiced = vocalProb[f] >= 0.45 && vocEnergyDb[f] >= thVoc - 2.0 && vocalHarmonicDb[f] >= thHarmDb - 2.5;
         if (isVoiced) {
           if (!inIsland) {
             inIsland = true;
@@ -7609,6 +8039,7 @@
         vowelFlux,
         vocalFormantFlux,
         vocalHarmonicDb,
+        vocalTonalGate,
         thHarmDb,
         centerRatioFrames,
         vadCurve,
@@ -7726,7 +8157,7 @@
         return this._whisperWorkers[safeSlot];
       }
       try {
-        const worker = new Worker('./whisper_worker.js?v=108.0', { type: 'module' });
+        const worker = new Worker('./whisper_worker.js?v=110.0', { type: 'module' });
         if (!this._whisperWorkerCallbacks) this._whisperWorkerCallbacks = new Map();
         if (!Number.isFinite(this._whisperWorkerSeq)) this._whisperWorkerSeq = 0;
 
@@ -7953,8 +8384,10 @@
      *   para mostrar el primer minuto en ~2s y completar la canción entera en 6–7 ventanas.
      */
     _findActiveVocalWindowsForWhisper(vocalProfile, totalDurSec, prioritySec = 0, options = {}) {
-      const winLenSec = 28.0;
-      const stepSec = 26.0;
+      // Ventanas de 16.0s para alineacion (2.3x-2.8x mas rapidas en Whisper ONNX y timestamps mas precisos)
+      const isAlign = Boolean(options && options.forAlignment);
+      const winLenSec = isAlign ? 16.0 : 24.0;
+      const stepSec = isAlign ? 14.5 : 22.0;
       const maxDur = Math.min(Math.max(12, totalDurSec), 480);
       const rawWindows = [];
 
@@ -8178,6 +8611,8 @@
             startSec: +trimStartSec.toFixed(3),
             endSec: +trimEndSec.toFixed(3),
             isWinStartEdge: isWinEdgeChunk,
+            isSegStart: true,
+            isSegEnd: true,
             fromSegmentMode: true
           });
           prevEndSec = trimEndSec;
@@ -8186,15 +8621,18 @@
 
         const M = Math.max(2, f1 - f0 + 1);
         const cdf = new Float32Array(M + 1);
+        const vHarm = vocalProfile.vocalHarmonicDb;
+        const thH = Number.isFinite(vocalProfile.thHarmDb) ? vocalProfile.thHarmDb : -30;
         for (let m = 0; m < M; m++) {
           const fAbs = f0 + m;
           const e = vDb[fAbs];
           const rawF = vFlux ? (vFlux[fAbs] || 0) : 0;
           const formF = hasForm ? (vForm[fAbs] || 0) : rawF;
-          const effFlux = hasForm ? (formF * 0.65 + Math.min(6.0, rawF) * 0.35) : rawF;
-          const act = e >= trimTh
-            ? (0.85 + Math.min(3.0, (e - trimTh) * 0.22) + Math.min(2.6, effFlux * 0.40))
-            : 0.03;
+          const effFlux = hasForm ? (formF * 0.68 + Math.min(6.0, rawF) * 0.32) : rawF;
+          const harmOk = !vHarm || vHarm[fAbs] >= thH - 3.5;
+          const act = (e >= trimTh && harmOk)
+            ? (0.85 + Math.min(3.0, (e - trimTh) * 0.22) + Math.min(2.8, effFlux * 0.44))
+            : (e >= trimTh ? 0.28 : 0.02);
           cdf[m + 1] = cdf[m] + act;
         }
         const totAct = cdf[M] || 1;
@@ -8210,10 +8648,18 @@
           return (f0 + lo) / fps;
         };
 
+        // Ponderar cada palabra por su número real de sílabas fonéticas (en vez de longitud en caracteres)
+        const segLang = (this.karaokeService && typeof this.karaokeService._detectPhraseLanguage === 'function')
+          ? this.karaokeService._detectPhraseLanguage(toks.join(' '), 'auto')
+          : 'auto';
         const weights = toks.map((tk, idx) => {
+          const syls = (this.karaokeService && typeof this.karaokeService._splitWordIntoNaturalPhoneticSyllables === 'function')
+            ? this.karaokeService._splitWordIntoNaturalPhoneticSyllables(tk, segLang)
+            : [tk];
           const cleanLen = tk.replace(/[^a-zA-Z0-9áéíóúüñÁÉÍÓÚÜÑ]/g, '').length;
-          let w = Math.max(1.6, cleanLen);
-          if (idx === toks.length - 1) w += 0.65;
+          let w = Math.max(1.0, syls.length * 1.35 + Math.min(2.2, cleanLen * 0.14));
+          if (/[,.;:?!…]/.test(tk)) w += 0.55;
+          if (idx === toks.length - 1) w += 0.55;
           return w;
         });
         const totW = weights.reduce((a, b) => a + b, 0) || toks.length;
@@ -8224,14 +8670,15 @@
           let sSec = ti === 0 ? trimStartSec : Math.max(wordPrevEnd, secForFrac(cumW / totW));
           if (ti > 0 && (hasForm || vFlux)) {
             const cF = Math.round(sSec * fps);
-            const loF = Math.max(Math.ceil(wordPrevEnd * fps), cF - 5);
-            const hiF = Math.min(f1 - 4, cF + 5);
+            const loF = Math.max(Math.ceil(wordPrevEnd * fps), cF - 9);
+            const hiF = Math.min(f1 - 4, cF + 9);
             let bestF = cF;
             let bestSc = -1e9;
             for (let f = loF; f <= hiF; f++) {
               if (vDb[f] >= trimTh - 0.8) {
                 const fl = hasForm ? ((vForm[f] || 0) * 0.68 + Math.min(6.0, vFlux ? (vFlux[f] || 0) : 0) * 0.32) : (vFlux[f] || 0);
-                const sc = fl * 1.4 - Math.abs(f - cF) * 0.14;
+                const preDrop = Math.max(0, vDb[f] - vDb[Math.max(0, f - 3)]) * 0.18;
+                const sc = fl * 1.45 + preDrop - Math.abs(f - cF) * 0.11;
                 if (sc > bestSc) { bestSc = sc; bestF = f; }
               }
             }
@@ -8245,6 +8692,8 @@
             startSec: +sSec.toFixed(3),
             endSec: +eSec.toFixed(3),
             isWinStartEdge: Boolean(isWinEdgeChunk && !trimmedEdgeGap && ti === 0),
+            isSegStart: (ti === 0),
+            isSegEnd: (ti === toks.length - 1),
             fromSegmentMode: true
           });
           wordPrevEnd = eSec;
@@ -8527,14 +8976,14 @@
             minValleyF = f;
           }
         }
-        if (minValleyF > 0 && minValleyScore < Math.max(0.46, peakVad * 0.72)) {
+        if (minValleyF > 0 && minValleyScore < Math.min(0.28, peakVad * 0.42)) {
           let postStrongFrames = 0;
-          const postCheckLo = Math.min(fBackStart, minValleyF + valleyWinHalf);
-          const postCheckHi = Math.max(postCheckLo, upperBoundF - Math.round(0.38 * fHz));
-          for (let k = postCheckLo; k <= postCheckHi; k += 3) {
-            if (isActiveVocalFrame(k) && vDb[k] >= peakDb - 6.5) postStrongFrames += 3;
+          const postCheckLo = Math.min(fBackStart, minValleyF + Math.round(0.10 * fHz));
+          const postCheckHi = Math.max(postCheckLo, upperBoundF - Math.round(0.08 * fHz));
+          for (let k = postCheckLo; k <= postCheckHi; k += 2) {
+            if (isActiveVocalFrame(k) && vDb[k] >= peakDb - 7.5) postStrongFrames += 2;
           }
-          if (postStrongFrames < Math.round(0.55 * fHz)) fBackStart = minValleyF;
+          if (postStrongFrames < Math.round(0.22 * fHz)) fBackStart = minValleyF;
         }
       }
 
@@ -8594,13 +9043,13 @@
      * dentro de [wordStartSec, wordEndSec] con resolución de 10 ms (100 Hz) mediante
      * flujo formántico Mid/Side + protección de mesetas vocálicas sostenidas (Viterbi 1D).
      */
-    _splitWordAndAlignSyllables100Hz(wordText, wordStartSec, wordEndSec, vocalProfile) {
+    _splitWordAndAlignSyllables100Hz(wordText, wordStartSec, wordEndSec, vocalProfile, langHint = '') {
       const cleanWord = repairSpanishBrokenAccents(String(wordText || '').trim());
       if (!cleanWord) return [];
 
       const spanSec = Math.max(0.12, wordEndSec - wordStartSec);
       const rawPieces = (this.karaokeService && typeof this.karaokeService._splitWordIntoNaturalPhoneticSyllables === 'function')
-        ? this.karaokeService._splitWordIntoNaturalPhoneticSyllables(cleanWord)
+        ? this.karaokeService._splitWordIntoNaturalPhoneticSyllables(cleanWord, langHint)
         : [cleanWord];
       const pieces = Array.isArray(rawPieces) && rawPieces.length > 0 ? rawPieces : [cleanWord];
       const K = pieces.length;
@@ -8932,7 +9381,7 @@
      * 3) Micro-anclaje 100 Hz (10 ms) con `vocalFormantFlux` Mid/Side en cada palabra coincidente,
      *    distribución CDF de formantes vocales para palabras interiores sin match directo y Viterbi silábico 10 ms.
      */
-    _alignReferenceLyricsToWhisperRealAudio(key, refLines, whisperWords, vocalProfile, actualDurSec = 195) {
+    _alignReferenceLyricsToWhisperRealAudio(key, refLines, whisperWords, vocalProfile, actualDurSec = 195, opts = {}) {
       const emptyResult = {
         lines: null,
         shiftSec: 0,
@@ -9644,7 +10093,9 @@
               endSec: snappedE,
               sim: m.sim,
               isWinStartEdge: Boolean(m.w.isWinStartEdge),
-              fromSegmentMode: Boolean(m.w.fromSegmentMode)
+              fromSegmentMode: Boolean(m.w.fromSegmentMode),
+              isSegStart: Boolean(m.w.isSegStart),
+              isSegEnd: Boolean(m.w.isSegEnd)
             });
           }
         }
@@ -10097,7 +10548,7 @@
               }
             }
             prevEnd = we;
-            const wSyls = this._splitWordAndAlignSyllables100Hz(R[span.startIdx + k].rawText, ws, we, vocalProfile);
+            const wSyls = this._splitWordAndAlignSyllables100Hz(R[span.startIdx + k].rawText, ws, we, vocalProfile, opts?.langHint || '');
             for (const sObj of wSyls) syls.push(sObj);
           }
 
@@ -10128,6 +10579,17 @@
           });
         } else {
           const hardNextSec = (li + 1 < draftLines.length) ? draftLines[li + 1].startSec : undefined;
+          const wordAnchors = (dl.anchor && Array.isArray(dl.anchor.hits) && dl.anchor.hits.length > 0)
+            ? dl.anchor.hits.map((h) => ({
+                wordIdx: h.wi,
+                startSec: +Math.max(dl.startSec - 0.14, Math.min(dl.endSec, h.startSec)).toFixed(3),
+                endSec: +Math.max(dl.startSec + 0.08, Math.min(dl.endSec + 0.14, h.endSec)).toFixed(3),
+                isSegStart: Boolean(h.isSegStart),
+                isSegEnd: Boolean(h.isSegEnd),
+                sim: Number(h.sim) || 0.8,
+                strength: h.isSegStart ? 1.0 : (!h.fromSegmentMode ? 0.95 : (!h.rTok?.isStop ? 0.58 : 0.34))
+              }))
+            : null;
           const placeholderObj = {
             ...rl.origRef,
             _rawLrcTimeSec: rl.rawStart,
@@ -10136,6 +10598,7 @@
             _voiceSynced: true,
             _whisperRefined: true,
             _fromSegmentWhisper: isSegmentOnlyAnchor,
+            _wordAnchors: wordAnchors,
             _hardNextLineStartSec: Number.isFinite(hardNextSec) ? +hardNextSec.toFixed(3) : undefined,
             timeSec: +dl.startSec.toFixed(3),
             endTimeSec: +dl.endSec.toFixed(3),
@@ -10148,7 +10611,7 @@
       }
 
       if (unanchoredDraftObjs.length > 0) {
-        const dspAlignedSubset = this._alignSyllablesWithVocalProfile(key, unanchoredDraftObjs, vocalProfile, actualDurSec);
+        const dspAlignedSubset = this._alignSyllablesWithVocalProfile(key, unanchoredDraftObjs, vocalProfile, actualDurSec, opts);
         for (let u = 0; u < unanchoredIndicesToDsp.length; u++) {
           const targetIdx = unanchoredIndicesToDsp[u];
           const alignedObj = dspAlignedSubset[u];
@@ -10193,7 +10656,7 @@
     /**
      * Alineación forzada de letra plana (sin timestamps) contra la voz transcrita + islas vocales 100 Hz.
      */
-    _alignPlainLyricsWithWhisperAndIslands(key, plainLines, whisperWords, vocalProfile, actualDurSec = 195) {
+    _alignPlainLyricsWithWhisperAndIslands(key, plainLines, whisperWords, vocalProfile, actualDurSec = 195, opts = {}) {
       if (!Array.isArray(plainLines) || plainLines.length === 0) return [];
       const cleanPlain = plainLines
         .map((l) => ({ ...l, text: repairSpanishBrokenAccents(String(l?.text || '').trim()) }))
@@ -10555,7 +11018,7 @@
           cur.endTimeSec = +Math.min(actualDurSec - 0.12, cur.timeSec + 0.42).toFixed(2);
         }
       }
-      return this._alignSyllablesWithVocalProfile(key, validAnchored, vocalProfile, actualDurSec);
+      return this._alignSyllablesWithVocalProfile(key, validAnchored, vocalProfile, actualDurSec, opts);
     }
 
     /**
@@ -10661,8 +11124,12 @@
      * Alineación Viterbi-DTW silábica a 10 ms (100 Hz) sobre el perfil formántico Mid/Side
      * para versos sin ancla directa palabra a palabra (o cuando una ventana cayó a modo segmento).
      */
-    _alignSyllablesWithVocalProfile(key, linesArr, vocalProfile, actualDurSec = 195) {
+    _alignSyllablesWithVocalProfile(key, linesArr, vocalProfile, actualDurSec = 195, opts = {}) {
       if (!Array.isArray(linesArr) || linesArr.length === 0) return [];
+      const langHint = String(opts?.langHint || '');
+      const prioritySec = Number(opts?.prioritySec);
+      const fastFarLinesOnly = Boolean(opts?.fastFarLinesOnly && Number.isFinite(prioritySec));
+
       const workLines = linesArr.map((l) => {
         if (!l) return l;
         const liveT = Number.isFinite(Number(l.timeSec)) ? Number(l.timeSec) : (Number(l._origTimeSec) || 0);
@@ -10706,8 +11173,10 @@
         const maxWindowEndSec = Math.max(rawStartSec + 0.42, Math.min(nextAnchoredSec - 0.04, rawStartSec + 11.0));
 
         const rawWords = cleanText.split(/\s+/).filter(Boolean);
-        const estSylCount = Math.max(2, rawWords.reduce((a, w) => a + Math.max(1, Math.round(w.length / 2.4)), 0));
-        const naturalMaxDur = Math.max(0.85, Math.min(8.5, estSylCount * 0.45 + 0.95));
+        const estSylCount = (this.karaokeService && typeof this.karaokeService._splitWordIntoNaturalPhoneticSyllables === 'function')
+          ? Math.max(2, rawWords.reduce((a, w) => a + this.karaokeService._splitWordIntoNaturalPhoneticSyllables(w, langHint).length, 0))
+          : Math.max(2, rawWords.reduce((a, w) => a + Math.max(1, Math.round(w.length / 2.6)), 0));
+        const naturalMaxDur = Math.max(0.85, Math.min(8.5, estSylCount * 0.44 + 0.92));
         const rawLineHintDur = Number.isFinite(Number(line.endTimeSec)) && Number(line.endTimeSec) > rawStartSec + 0.35
           ? Math.min(11.0, Number(line.endTimeSec) - rawStartSec)
           : naturalMaxDur;
@@ -10715,21 +11184,43 @@
         let vocalStartSec = rawStartSec;
         let vocalEndSec = Math.min(maxWindowEndSec, rawStartSec + Math.max(naturalMaxDur, rawLineHintDur));
 
+        const lineWordAnchors = Array.isArray(line._wordAnchors) ? line._wordAnchors : null;
+        const word0Anchor = lineWordAnchors
+          ? lineWordAnchors.find((a) => a && a.wordIdx === 0 && a.strength >= 0.85 && Number.isFinite(a.startSec))
+          : null;
+        let lastWordAnchor = null;
+        if (lineWordAnchors && lineWordAnchors.length > 0 && rawWords.length >= 2) {
+          for (const a of lineWordAnchors) {
+            if (!a || !Number.isFinite(a.endSec)) continue;
+            if (a.wordIdx >= rawWords.length - 1 && a.strength >= 0.65) {
+              if (!lastWordAnchor || a.strength > lastWordAnchor.strength) lastWordAnchor = a;
+            }
+          }
+        }
+
         if (vocalProfile && vocalProfile.vocEnergyDb) {
           const fHz = vocalProfile.frameHz || 100;
           const vDb = vocalProfile.vocEnergyDb;
           const vFormOnset = vocalProfile.vocalFormantFlux;
+          const vHarmLine = vocalProfile.vocalHarmonicDb;
           const th = vocalProfile.thVoc - 1.5;
-          const fRaw = Math.max(0, Math.min(vDb.length - 1, Math.round(rawStartSec * fHz)));
+          const startCenterSec = word0Anchor ? Math.max(prevLineEndSec, word0Anchor.startSec) : rawStartSec;
+          const fRaw = Math.max(0, Math.min(vDb.length - 1, Math.round(startCenterSec * fHz)));
           const vadAtRaw = this._sampleVadAtFrame(vocalProfile, fRaw, fHz);
-          const alreadyVoicedAtRaw = (vadAtRaw >= 0) ? (vadAtRaw >= 0.42 && vDb[fRaw] >= th - 2.0) : (vDb[fRaw] >= th + 2.5);
+          const harmAtRaw = (vHarmLine && fRaw < vHarmLine.length) ? vHarmLine[fRaw] : vDb[fRaw];
+          const risingSoon = (vDb[Math.min(vDb.length - 1, fRaw + 6)] - vDb[fRaw]) >= 4.2;
+          const alreadyVoicedAtRaw = !risingSoon && (
+            (vadAtRaw >= 0)
+              ? (vadAtRaw >= 0.56 && vDb[fRaw] >= th + 0.4 && harmAtRaw >= th - 2.2)
+              : (vDb[fRaw] >= th + 3.2 && harmAtRaw >= th - 1.5)
+          );
 
-          const gapBeforeLine = Math.max(0, rawStartSec - prevLineEndSec);
-          const isPostPauseUnvoiced = !alreadyVoicedAtRaw && gapBeforeLine >= 0.45;
-          const backMaxSec = alreadyVoicedAtRaw ? 0.08 : (isPostPauseUnvoiced ? 0.28 : 0.14);
-          const fwdMaxSec = alreadyVoicedAtRaw ? 0.07 : (isPostPauseUnvoiced ? 0.46 : 0.26);
-          const searchMinSec = Math.max(0, prevLineEndSec, rawStartSec - backMaxSec);
-          const searchMaxSec = Math.min(actualDurSec, nextAnchoredSec - 0.25, rawStartSec + fwdMaxSec);
+          const gapBeforeLine = Math.max(0, startCenterSec - prevLineEndSec);
+          const isPostPauseUnvoiced = !alreadyVoicedAtRaw && gapBeforeLine >= 0.40;
+          const backMaxSec = word0Anchor ? 0.14 : (alreadyVoicedAtRaw ? 0.16 : (isPostPauseUnvoiced ? 0.38 : 0.22));
+          const fwdMaxSec = word0Anchor ? 0.14 : (alreadyVoicedAtRaw ? 0.15 : (isPostPauseUnvoiced ? 0.62 : 0.34));
+          const searchMinSec = Math.max(0, prevLineEndSec, startCenterSec - backMaxSec);
+          const searchMaxSec = Math.min(actualDurSec, nextAnchoredSec - 0.25, startCenterSec + fwdMaxSec);
           const fSearch0 = Math.max(0, Math.floor(searchMinSec * fHz));
           const fSearch1 = Math.min(vDb.length - 1, Math.ceil(Math.max(searchMinSec + 0.04, searchMaxSec) * fHz));
 
@@ -10739,36 +11230,54 @@
             const eDb = vDb[f];
             if (eDb < th - 1.0) continue;
             const vv = this._sampleVadAtFrame(vocalProfile, f, fHz);
-            if (!alreadyVoicedAtRaw && vv >= 0 && vv < 0.36) continue;
+            if (!alreadyVoicedAtRaw && vv >= 0 && vv < 0.34) continue;
             const rawFl = vocalProfile.vowelFlux ? vocalProfile.vowelFlux[f] : 0;
-            const flux = (vFormOnset && f < vFormOnset.length) ? (vFormOnset[f] * 0.65 + Math.min(6.0, rawFl) * 0.35) : rawFl;
-            const distFromRaw = Math.abs((f / fHz) - rawStartSec);
+            const flux = (vFormOnset && f < vFormOnset.length) ? (vFormOnset[f] * 0.68 + Math.min(6.0, rawFl) * 0.32) : rawFl;
+            const attackRise = Math.max(0, eDb - vDb[Math.max(0, f - 5)]);
+            const distFromCenter = Math.abs((f / fHz) - startCenterSec);
+            const vadBonus = vv >= 0 ? (vv - 0.4) * 1.4 : 0;
             const score = alreadyVoicedAtRaw
-              ? (flux * 1.35 - distFromRaw * 14.0)
-              : (flux * 1.15 + Math.max(0, eDb - vDb[Math.max(0, f - 4)]) * 0.45 + ((fSearch1 - f) / Math.max(1, fSearch1 - fSearch0)) * 1.8 - distFromRaw * 4.2);
+              ? (flux * 1.45 + attackRise * 0.32 + vadBonus - distFromCenter * 10.5)
+              : (flux * 1.25 + attackRise * 0.52 + vadBonus + ((fSearch1 - f) / Math.max(1, fSearch1 - fSearch0)) * 1.35 - distFromCenter * 3.6);
             if (score > bestOnsetScore) { bestOnsetScore = score; bestOnsetF = f; }
           }
           if (bestOnsetF !== -1) {
             const candidateStart = bestOnsetF / fHz;
-            const deltaStart = candidateStart - rawStartSec;
+            const deltaStart = candidateStart - startCenterSec;
             if (deltaStart >= -(backMaxSec + 0.01) && deltaStart <= (fwdMaxSec + 0.01)) {
               vocalStartSec = Math.max(prevLineEndSec, candidateStart - 0.01);
             }
+          } else if (word0Anchor) {
+            vocalStartSec = Math.max(prevLineEndSec, Math.min(maxWindowEndSec - 0.35, startCenterSec));
           }
 
-          const hintEndSec = Math.min(maxWindowEndSec, vocalStartSec + Math.max(naturalMaxDur, rawLineHintDur));
-          vocalEndSec = this._findPhraseVocalEndSec(vocalProfile, vocalStartSec, hintEndSec, maxWindowEndSec, Math.max(naturalMaxDur, rawLineHintDur * 0.94), estSylCount);
+          let hintEndSec = Math.min(maxWindowEndSec, vocalStartSec + Math.max(naturalMaxDur, rawLineHintDur));
+          let effMaxEndSec = maxWindowEndSec;
+          if (lastWordAnchor && lastWordAnchor.endSec > vocalStartSec + 0.35) {
+            const anchorGuideEnd = Math.min(maxWindowEndSec, lastWordAnchor.endSec + 0.22);
+            hintEndSec = Math.max(vocalStartSec + 0.42, anchorGuideEnd);
+            effMaxEndSec = Math.min(maxWindowEndSec, Math.max(anchorGuideEnd + 1.35, vocalStartSec + naturalMaxDur));
+          }
+          vocalEndSec = this._findPhraseVocalEndSec(vocalProfile, vocalStartSec, hintEndSec, effMaxEndSec, Math.max(naturalMaxDur, rawLineHintDur * 0.94), estSylCount);
+          if (lastWordAnchor && lastWordAnchor.endSec > vocalStartSec + 0.35 && vocalEndSec < lastWordAnchor.endSec - 0.14) {
+            vocalEndSec = Math.min(effMaxEndSec, lastWordAnchor.endSec + 0.06);
+          }
         }
 
         const spanMs = Math.max(420, Math.round((vocalEndSec - vocalStartSec) * 1000));
         const tokens = (this.karaokeService && typeof this.karaokeService.tokenizePhraseIntoNaturalSyllables === 'function')
-          ? this.karaokeService.tokenizePhraseIntoNaturalSyllables(cleanText, spanMs)
-          : rawWords.map((w, idx) => ({ text: w, displayText: w + ' ', wordIdx: idx, isWordStart: true, isWordEnd: true, isStressed: true, isPhraseCadenceStress: idx === rawWords.length - 1, hasPunct: /[,.;:?!…]/.test(w), weight: 1.0 }));
+          ? this.karaokeService.tokenizePhraseIntoNaturalSyllables(cleanText, spanMs, langHint)
+          : rawWords.map((w, idx) => ({ text: w, displayText: w + ' ', wordIdx: idx, isWordStart: true, isWordEnd: true, isStressed: true, isPhraseCadenceStress: idx === rawWords.length - 1, hasPunct: /[,.;:?!…]/.test(w), minDurMs: 68, weight: 1.0 }));
         const K = tokens.length;
         if (K === 0) continue;
 
+        const isFarLineDuringPreview = Boolean(
+          fastFarLinesOnly &&
+          (vocalEndSec < (prioritySec - 12) || vocalStartSec > (prioritySec + 55))
+        );
+
         const syls = [];
-        if (vocalProfile && vocalProfile.vowelFlux && K >= 2) {
+        if (!isFarLineDuringPreview && vocalProfile && vocalProfile.vowelFlux && K >= 2) {
           const fHz = vocalProfile.frameHz || 100;
           const vDb = vocalProfile.vocEnergyDb;
           const vFlux = vocalProfile.vowelFlux;
@@ -10782,15 +11291,36 @@
           const minStepFrames = Math.max(Math.round(0.055 * fHz), Math.min(Math.round(0.095 * fHz), Math.floor(M / (K + 1.0))));
           const sinalefaMinFrames = Math.max(3, Math.round(0.045 * fHz));
 
+          // Paso minimo fonetico por silaba adaptado a la velocidad real de la frase (evita apelotonamiento)
+          const avgMsPerSyl = (M * 1000) / (fHz * Math.max(1, K));
+          const speedScale = Math.max(0.62, Math.min(1.0, avgMsPerSyl / 135));
+          const tokMinStepF = new Int32Array(K);
+          for (let k = 0; k < K; k++) {
+            if (tokens[k].isSinalefaJoin) {
+              tokMinStepF[k] = sinalefaMinFrames;
+            } else {
+              const rawMinF = Math.round(((Number(tokens[k].minDurMs) || 68) * speedScale / 1000) * fHz);
+              tokMinStepF[k] = Math.max(sinalefaMinFrames, Math.min(minStepFrames + 2, Math.max(minStepFrames - 1, rawMinF)));
+            }
+          }
+
           if (M >= K * Math.min(minStepFrames, sinalefaMinFrames)) {
             const rawFormArr = new Float32Array(M);
             const rawVowArr = new Float32Array(M);
             const dipCueArr = new Float32Array(M);
+            const fastEnv = new Float32Array(M);
+            const slowEnv = new Float32Array(M);
+            const consonantDipRise = new Float32Array(M);
             const isSustainPlateau = new Uint8Array(M);
             const prefSustain = new Int32Array(M + 1);
+            const isSilentFrame = new Uint8Array(M);
+            const prefSilent = new Int32Array(M + 1);
             const nAllF = vDb.length;
             let linePeakDb = thVoc;
 
+            // 1) Envolvente rapida (30ms) y lenta (170ms) estilo Mermelstein (modulacion silabica 2-9 Hz)
+            const fastHalf = Math.max(1, Math.round(0.015 * fHz));
+            const slowHalf = Math.max(4, Math.round(0.085 * fHz));
             for (let m = 0; m < M; m++) {
               const fAbs = f0 + m;
               const eDb = vDb[fAbs];
@@ -10802,6 +11332,42 @@
               const prevDip = Math.min(vDb[Math.max(0, fAbs - 4)], vDb[Math.max(0, fAbs - 3)], vDb[Math.max(0, fAbs - 2)]);
               const nextHi = Math.max(eDb, vDb[Math.min(nAllF - 1, fAbs + 1)], vDb[Math.min(nAllF - 1, fAbs + 2)]);
               dipCueArr[m] = Math.min(1.8, Math.max(0, nextHi - prevDip) / 4.5);
+
+              let fSum = 0, fCnt = 0;
+              for (let d = -fastHalf; d <= fastHalf; d++) {
+                const idx = Math.max(0, Math.min(nAllF - 1, fAbs + d));
+                fSum += vDb[idx];
+                fCnt++;
+              }
+              fastEnv[m] = fSum / fCnt;
+
+              let sSum = 0, sCnt = 0;
+              for (let d = -slowHalf; d <= slowHalf; d += 2) {
+                const idx = Math.max(0, Math.min(nAllF - 1, fAbs + d));
+                sSum += vDb[idx];
+                sCnt++;
+              }
+              slowEnv[m] = sSum / sCnt;
+            }
+
+            // 2) Detector de valle consonantico -> ataque vocalico (distingue silabas reales de melismas/vibrato)
+            for (let m = 0; m < M; m++) {
+              let preMin = fastEnv[m];
+              const p0 = Math.max(0, m - 6);
+              const p1 = Math.max(0, m - 1);
+              for (let p = p0; p <= p1; p++) {
+                if (fastEnv[p] < preMin) preMin = fastEnv[p];
+              }
+              let postPeak = fastEnv[m];
+              const q1 = Math.min(M - 1, m + 4);
+              for (let q = m; q <= q1; q++) {
+                if (fastEnv[q] > postPeak) postPeak = fastEnv[q];
+              }
+              const dipDepth = Math.max(0, slowEnv[Math.max(0, m - 2)] - preMin);
+              const riseFromDip = Math.max(0, postPeak - preMin);
+              if (riseFromDip >= 1.8 && (dipDepth >= 0.75 || riseFromDip >= 3.2)) {
+                consonantDipRise[m] = Math.min(2.0, (riseFromDip * 0.65 + dipDepth * 0.55) / 3.8);
+              }
             }
 
             const sortedF = Float32Array.from(rawFormArr).sort();
@@ -10815,16 +11381,32 @@
             for (let m = 0; m < M; m++) {
               const fAbs = f0 + m;
               const eDb = vDb[fAbs];
-              const voiced = eDb >= lineVoiceFloorDb;
+              const vv = this._sampleVadAtFrame(vocalProfile, fAbs, fHz);
+              const silent = (eDb < lineVoiceFloorDb - 1.5 || (vv >= 0 && vv < 0.22 && eDb < linePeakDb - 8.0)) ? 1 : 0;
+              isSilentFrame[m] = silent;
+              prefSilent[m + 1] = prefSilent[m] + silent;
+
+              const voiced = !silent && eDb >= lineVoiceFloorDb;
               const normForm = Math.min(2.4, rawFormArr[m] / p90Form);
               const normVow = Math.min(2.4, rawVowArr[m] / p90Vow);
+              const cDip = consonantDipRise[m];
+
+              // Guardia anti-melisma / anti-vibrato: voz sostenida sin valle consonantico previo
+              const isSteadyMelisma = Boolean(
+                voiced &&
+                cDip < 0.22 &&
+                dipCueArr[m] < 0.28 &&
+                Math.abs(fastEnv[m] - slowEnv[m]) < 1.35 &&
+                fastEnv[m] >= lineVoiceFloorDb + 3.0
+              );
+
               let plateau = 0;
               if (hasFormant) {
                 const harmStable = !vHarm || (Math.abs(vHarm[fAbs] - vHarm[Math.max(0, fAbs - 5)]) < 3.4 && Math.abs(vHarm[fAbs] - vHarm[Math.min(nAllF - 1, fAbs + 5)]) < 3.4);
-                plateau = (voiced && normForm < 0.42 && dipCueArr[m] < 0.35 && harmStable) ? 1 : 0;
+                plateau = (voiced && ((normForm < 0.42 && dipCueArr[m] < 0.35 && harmStable) || (isSteadyMelisma && normForm < 0.85))) ? 1 : 0;
               } else {
                 const flatEnergy = Math.abs(eDb - vDb[Math.max(0, fAbs - 5)]) < 2.0 && Math.abs(eDb - vDb[Math.min(nAllF - 1, fAbs + 5)]) < 2.0;
-                plateau = (voiced && normVow < 0.42 && flatEnergy) ? 1 : 0;
+                plateau = (voiced && ((normVow < 0.42 && flatEnergy) || (isSteadyMelisma && normVow < 0.80))) ? 1 : 0;
               }
               isSustainPlateau[m] = plateau;
               prefSustain[m + 1] = prefSustain[m] + plateau;
@@ -10832,16 +11414,19 @@
               const ePreR = vDb[Math.max(0, fAbs - 3)];
               const ePostR = vDb[Math.min(nAllF - 1, fAbs + 4)];
               const isReleaseDecay = (ePostR < ePreR - 2.2) && (ePostR < linePeakDb - 4.5);
-              const rawEffFlux = hasFormant ? (normForm * 1.90 + normVow * 0.95 + dipCueArr[m] * 0.65) : (normVow * 2.15 + dipCueArr[m] * 0.85);
-              const effFlux = isReleaseDecay ? (rawEffFlux * 0.35) : rawEffFlux;
+              let rawEffFlux = hasFormant
+                ? (normForm * 1.75 + normVow * 0.88 + dipCueArr[m] * 0.55 + cDip * 0.85)
+                : (normVow * 1.95 + dipCueArr[m] * 0.72 + cDip * 0.90);
+              if (isSteadyMelisma) rawEffFlux *= 0.52;
+              const effFlux = isReleaseDecay ? (rawEffFlux * 0.35) : (silent ? (rawEffFlux * 0.25) : rawEffFlux);
               effFluxArr[m] = effFlux;
-              onsetCdf[m + 1] = onsetCdf[m] + (plateau ? 0.045 : (voiced ? (0.14 + effFlux * 1.15) : 0.035));
+              onsetCdf[m + 1] = onsetCdf[m] + (silent ? 0.015 : (plateau ? 0.045 : (voiced ? (0.14 + effFlux * 1.15) : 0.035)));
             }
 
             const totalAct = onsetCdf[M] || 1;
             const prefPeakExcess = new Float32Array(M + 1);
             for (let m = 0; m < M; m++) {
-              prefPeakExcess[m + 1] = prefPeakExcess[m] + ((!isSustainPlateau[m] && effFluxArr[m] > 1.80) ? (effFluxArr[m] - 1.80) : 0);
+              prefPeakExcess[m + 1] = prefPeakExcess[m] + ((!isSustainPlateau[m] && !isSilentFrame[m] && effFluxArr[m] > 1.80) ? (effFluxArr[m] - 1.80) : 0);
             }
 
             let effK = K;
@@ -10854,7 +11439,7 @@
               const fAbs = f0 + m;
               const ePre = vDb[Math.max(0, fAbs - 3)];
               const ePost = vDb[Math.min(nAllF - 1, fAbs + 4)];
-              if (ePost >= ePre - 1.5 && ePost >= lineVoiceFloorDb + 1.5 && !isSustainPlateau[m] && effFluxArr[m] >= 1.75 && rawVowArr[m] >= p90Vow * 0.35 && vDb[fAbs] >= lineVoiceFloorDb + 2.5) {
+              if (ePost >= ePre - 1.5 && ePost >= lineVoiceFloorDb + 1.5 && !isSustainPlateau[m] && !isSilentFrame[m] && effFluxArr[m] >= 1.75 && rawVowArr[m] >= p90Vow * 0.35 && vDb[fAbs] >= lineVoiceFloorDb + 2.5) {
                 lastArticM = m;
                 break;
               }
@@ -10866,11 +11451,15 @@
               : Math.min(priorTailSec, audioTailSec + 0.40);
             const bodyDurSec = Math.max(0.32, phraseDurSec - reservedTailSec);
             const bodyM = Math.max(K * Math.min(minStepFrames, sinalefaMinFrames), Math.min(M, Math.round(bodyDurSec * fHz)));
-            const bodyAct = onsetCdf[Math.min(M, bodyM)] || totalAct;
+            const minLastF = Math.max(4, Math.min(minStepFrames, Math.round(0.08 * fHz)));
 
-            const frameForBodyCdfFrac = (frac) => {
-              const target = Math.max(0, Math.min(1, frac)) * bodyAct;
-              let lo = 0, hi = Math.max(0, bodyM - 1);
+            const frameForCdfRangeFrac = (mStart, mEnd, frac) => {
+              const sIdx = Math.max(0, Math.min(M - 1, mStart));
+              const eIdx = Math.max(sIdx, Math.min(M - 1, mEnd));
+              const baseAct = onsetCdf[sIdx];
+              const rangeAct = Math.max(1e-4, onsetCdf[eIdx + 1] - baseAct);
+              const target = baseAct + Math.max(0, Math.min(1, frac)) * rangeAct;
+              let lo = sIdx, hi = eIdx;
               while (lo < hi) {
                 const mid = (lo + hi) >> 1;
                 if (onsetCdf[mid + 1] < target) lo = mid + 1;
@@ -10879,24 +11468,105 @@
               return f0 + lo;
             };
 
+            // Mapear anclas internas de palabras de Whisper a los indices silabicos correspondientes
+            const tokenAnchorFrames = new Float32Array(K).fill(-1);
+            const tokenAnchorStrength = new Float32Array(K).fill(0);
+            const validAnchorList = [];
+            if (lineWordAnchors && lineWordAnchors.length > 0) {
+              const wordStartTokMap = new Map();
+              for (let k = 0; k < K; k++) {
+                const wIdx = Number(tokens[k].wordIdx);
+                if (Number.isFinite(wIdx) && tokens[k].isWordStart && !wordStartTokMap.has(wIdx)) {
+                  wordStartTokMap.set(wIdx, k);
+                }
+              }
+              const sortedRawAnchors = lineWordAnchors
+                .filter((a) => a && Number.isFinite(a.wordIdx) && Number.isFinite(a.startSec))
+                .sort((a, b) => a.wordIdx - b.wordIdx);
+              let lastAncF = f0 - 8;
+              let lastAncK = -1;
+              for (const anc of sortedRawAnchors) {
+                const tk = wordStartTokMap.get(anc.wordIdx);
+                if (tk === undefined || tk <= lastAncK) continue;
+                const af = Math.round(anc.startSec * fHz);
+                const minNeededF = f0 + tk * sinalefaMinFrames;
+                const maxAllowedF = f1 - (K - 1 - tk) * sinalefaMinFrames - minLastF;
+                if (af < Math.max(f0 - 6, minNeededF - 12) || af > Math.min(f1 - minLastF, maxAllowedF + 12)) continue;
+                const clampedAf = Math.max(f0, Math.min(f1 - minLastF, af));
+                if (clampedAf < lastAncF + Math.max(3, (tk - lastAncK) * sinalefaMinFrames)) continue;
+                tokenAnchorFrames[tk] = clampedAf;
+                tokenAnchorStrength[tk] = Math.max(0.25, Math.min(1.0, Number(anc.strength) || 0.55));
+                if (tk > 0) validAnchorList.push({ k: tk, f: clampedAf, strength: tokenAnchorStrength[tk] });
+                lastAncF = clampedAf;
+                lastAncK = tk;
+              }
+            }
+
             const totalW = tokens.reduce((acc, t) => acc + (Number(t.weight) || 1.0), 0) || K;
+            const prefixW = Math.max(0.5, totalW - (Number(tokens[K - 1].weight) || 1.0));
             const cdfBlend = Math.max(0.28, Math.min(0.76, (bodyDurSec / Math.max(1, effK) - 0.16) * 1.40));
             const idealFrames = new Array(K);
-            let cumW = 0;
-            for (let k = 0; k < K; k++) {
-              const ratio = cumW / totalW;
-              const unifF = f0 + Math.round(ratio * Math.max(1, bodyM - minStepFrames));
-              idealFrames[k] = k === 0 ? f0 : Math.round((1 - cdfBlend) * unifF + cdfBlend * frameForBodyCdfFrac(ratio));
-              cumW += (Number(tokens[k].weight) || 1.0);
+            const naturalLastOnsetM = audioTailSec >= 0.35
+              ? Math.max(minBodyM, Math.min(M - 1 - minLastF, bodyM))
+              : Math.max(minBodyM, Math.min(M - 1 - minLastF, Math.round(M - Math.max(minLastF, ((Number(tokens[K - 1].weight) || 1.0) / totalW) * M * 0.85))));
+
+            if (validAnchorList.length > 0) {
+              // Prior por tramos entre anclas de palabra verificadas hasta el ataque real de la ultima silaba (K - 1)
+              const knots = [{ k: 0, m: 0 }];
+              for (const va of validAnchorList) {
+                knots.push({ k: va.k, m: Math.max(0, Math.min(M - 1 - minLastF, va.f - f0)) });
+              }
+              const lastKnot = knots[knots.length - 1];
+              if (lastKnot.k < K - 1) {
+                const minNeededEndM = lastKnot.m + Math.max(minStepFrames, (K - 1 - lastKnot.k) * sinalefaMinFrames);
+                const endOnsetM = Math.max(minNeededEndM, Math.min(M - 1 - minLastF, naturalLastOnsetM));
+                knots.push({ k: K - 1, m: Math.min(M - 1 - minLastF, endOnsetM) });
+              }
+
+              for (let seg = 0; seg < knots.length - 1; seg++) {
+                const kA = knots[seg].k;
+                const kB = knots[seg + 1].k;
+                const mA = knots[seg].m;
+                const mB = Math.max(mA + 1, knots[seg + 1].m);
+                let segW = 0;
+                for (let k = kA; k < kB; k++) segW += (Number(tokens[k].weight) || 1.0);
+                segW = segW || Math.max(1, kB - kA);
+                let accW = 0;
+                for (let k = kA; k < kB; k++) {
+                  if (k === kA) {
+                    idealFrames[k] = f0 + mA;
+                  } else {
+                    const ratio = accW / segW;
+                    const unifF = f0 + Math.round(mA + ratio * Math.max(1, mB - mA));
+                    const cdfF = frameForCdfRangeFrac(mA, mB, ratio);
+                    idealFrames[k] = Math.round((1 - cdfBlend) * unifF + cdfBlend * cdfF);
+                  }
+                  accW += (Number(tokens[k].weight) || 1.0);
+                }
+              }
+              idealFrames[K - 1] = f0 + knots[knots.length - 1].m;
+            } else {
+              let cumW = 0;
+              for (let k = 0; k < K; k++) {
+                if (k === 0) {
+                  idealFrames[k] = f0;
+                } else if (k === K - 1) {
+                  idealFrames[k] = f0 + naturalLastOnsetM;
+                } else {
+                  const ratio = Math.min(1, cumW / prefixW);
+                  const unifF = f0 + Math.round(ratio * Math.max(1, naturalLastOnsetM));
+                  idealFrames[k] = Math.round((1 - cdfBlend) * unifF + cdfBlend * frameForCdfRangeFrac(0, Math.max(0, naturalLastOnsetM), ratio));
+                }
+                cumW += (Number(tokens[k].weight) || 1.0);
+              }
             }
             for (let k = 1; k < K; k++) {
-              const reqStep = tokens[k].isSinalefaJoin ? sinalefaMinFrames : minStepFrames;
+              const reqStep = tokMinStepF[k];
               if (idealFrames[k] < idealFrames[k - 1] + reqStep) idealFrames[k] = idealFrames[k - 1] + reqStep;
             }
 
-            const stride = M > 140 ? 2 : 1;
+            const stride = M > 260 ? 2 : 1;
             const Ms = Math.ceil(M / stride);
-            const minStepS = Math.max(1, Math.floor(minStepFrames / stride));
             const sinalefaStepS = Math.max(1, Math.floor(sinalefaMinFrames / stride));
             const dp = new Float32Array(K * Ms).fill(-1e9);
             const back = new Int32Array(K * Ms).fill(-1);
@@ -10906,20 +11576,24 @@
               const fAbs = f0 + m;
               const dev = Math.abs(fAbs - idealFrames[0]) / Math.max(5, bodyM * 0.12);
               if (dev <= 1.25) {
-                dp[ms] = effFluxArr[m] * 1.25 + (vDb[fAbs] - lineVoiceFloorDb) * 0.08 - dev * dev * 4.5;
+                dp[ms] = effFluxArr[m] * 1.25 + (vDb[fAbs] - lineVoiceFloorDb) * 0.08 - dev * dev * 4.5 - (isSilentFrame[m] ? 2.40 : 0);
               }
             }
 
             const maxSustainSpanS = Math.ceil(Math.round(3.4 * fHz) / stride);
             const maxUnstressedSpanS = Math.ceil(Math.round(1.35 * fHz) / stride);
             for (let k = 1; k < K; k++) {
-              const reqStepF = tokens[k].isSinalefaJoin ? sinalefaMinFrames : minStepFrames;
-              const reqStepS = tokens[k].isSinalefaJoin ? sinalefaStepS : minStepS;
+              const reqStepF = tokMinStepF[k];
+              const reqStepS = Math.max(1, Math.floor(reqStepF / stride));
               const expGapS = Math.max(reqStepS, Math.max(reqStepF, idealFrames[k] - idealFrames[k - 1]) / stride);
               const prevTok = tokens[k - 1];
+              const curTok = tokens[k];
               const isPrevSustainCand = Boolean(prevTok.isStressed || prevTok.isPhraseCadenceStress || prevTok.hasPunct);
               const maxGapS = Math.min(Ms - 1, Math.max(Math.round(expGapS * 3.0), (isPrevSustainCand || prevTok.isWordEnd) ? maxSustainSpanS : maxUnstressedSpanS));
               const devScale = Math.max(12, bodyM * 0.44);
+              const hasWordAnc = tokenAnchorFrames[k] >= 0;
+              const ancFrame = tokenAnchorFrames[k];
+              const ancStr = tokenAnchorStrength[k];
 
               const msLo = Math.max(1, k * sinalefaStepS);
               const msHi = Ms - (K - 1 - k) * sinalefaStepS;
@@ -10927,8 +11601,28 @@
                 const m = Math.min(M - 1, ms * stride);
                 const fAbs = f0 + m;
                 const globalDev = Math.abs(fAbs - idealFrames[k]) / devScale;
-                if (globalDev > 2.60) continue;
-                const emission = effFluxArr[m] * 1.48 + (vDb[fAbs] - lineVoiceFloorDb) * 0.06 - globalDev * globalDev * 1.05 - (isSustainPlateau[m] ? 2.15 : 0);
+                if (globalDev > 2.85 && !hasWordAnc) continue;
+
+                let anchorTerm = 0;
+                if (hasWordAnc) {
+                  const aScale = ancStr >= 0.85 ? 14 : 26;
+                  const aDev = Math.abs(fAbs - ancFrame) / aScale;
+                  anchorTerm = -Math.min(5.5, aDev * aDev * (ancStr >= 0.85 ? 1.85 : 0.72));
+                }
+
+                let postPauseBonus = 0;
+                if (curTok.isWordStart && !isSilentFrame[m] && m >= 14) {
+                  const prevSilCount = prefSilent[m] - prefSilent[Math.max(0, m - 28)];
+                  if (prevSilCount >= 12) postPauseBonus = prevTok.hasPunct ? 2.05 : 1.55;
+                }
+
+                const emission = effFluxArr[m] * 1.48
+                  + (vDb[fAbs] - lineVoiceFloorDb) * 0.06
+                  - globalDev * globalDev * (hasWordAnc ? 0.65 : 1.05)
+                  + anchorTerm
+                  + postPauseBonus
+                  - (isSustainPlateau[m] ? 2.15 : 0)
+                  - (isSilentFrame[m] ? 2.60 : 0);
 
                 const prevMin = Math.max((k - 1) * sinalefaStepS, ms - maxGapS);
                 const prevMax = ms - reqStepS;
@@ -10942,12 +11636,19 @@
                   const gapDiff = (gapS - expGapS) / Math.max(3, expGapS * 0.65);
                   let transPen = gapDiff * gapDiff * 1.25;
                   let sustainFrac = 0;
+                  let silentFrac = 0;
                   if (gapS > expGapS * 1.12) {
                     const pm = Math.min(M - 1, pms * stride);
                     const innerLen = Math.max(1, (m - 2) - (pm + 2));
-                    sustainFrac = (m - 2 > pm + 2) ? ((prefSustain[m - 2] - prefSustain[pm + 2]) / innerLen) : 0;
+                    if (m - 2 > pm + 2) {
+                      sustainFrac = (prefSustain[m - 2] - prefSustain[pm + 2]) / innerLen;
+                      silentFrac = (prefSilent[m - 2] - prefSilent[pm + 2]) / innerLen;
+                    }
                     if (sustainFrac >= 0.38) {
                       transPen *= Math.max(isPrevSustainCand ? 0.12 : 0.25, 1.0 - sustainFrac * 0.88);
+                    }
+                    if ((prevTok.isWordEnd || prevTok.hasPunct) && silentFrac >= 0.26) {
+                      transPen *= Math.max(prevTok.hasPunct ? 0.14 : 0.24, 1.0 - silentFrac * 0.85);
                     }
                   }
                   if (prevTok.isSinalefaJoin && !isPrevSustainCand && gapSec > 0.24) {
@@ -10967,7 +11668,6 @@
               }
             }
 
-            const minLastF = Math.max(4, Math.min(minStepFrames, Math.round(0.08 * fHz)));
             const expLastMinSec = Math.max(0.14, (tokens[K - 1].weight / totalW) * bodyDurSec * 0.75);
             let bestEndMs = -1;
             let bestEndVal = -1e9;
@@ -11004,39 +11704,71 @@
               }
               if (stride > 1) {
                 for (let k = 1; k < K; k++) {
-                  const reqStepF = tokens[k].isSinalefaJoin ? sinalefaMinFrames : minStepFrames;
-                  const nextReqStepF = (k + 1 < K && tokens[k + 1].isSinalefaJoin) ? sinalefaMinFrames : minStepFrames;
+                  const reqStepF = tokMinStepF[k];
+                  const nextReqStepF = (k + 1 < K) ? tokMinStepF[k + 1] : minLastF;
                   const loF = Math.max(chosenFrames[k - 1] + reqStepF, chosenFrames[k] - 3);
                   const hiF = Math.min((k + 1 < K ? chosenFrames[k + 1] - nextReqStepF : f1 - minLastF), chosenFrames[k] + 3);
                   let bF = chosenFrames[k];
                   let bSc = -1e9;
                   for (let f = loF; f <= hiF; f++) {
                     const mIdx = Math.max(0, Math.min(M - 1, f - f0));
-                    const sc = effFluxArr[mIdx] * 1.5 - (isSustainPlateau[mIdx] ? 2.0 : 0);
+                    const sc = effFluxArr[mIdx] * 1.5 - (isSustainPlateau[mIdx] ? 2.0 : 0) - (isSilentFrame[mIdx] ? 2.4 : 0);
                     if (sc > bSc) { bSc = sc; bF = f; }
                   }
                   chosenFrames[k] = bF;
                 }
               }
 
+              // Retroceso perceptual al flanco de subida (10-35 ms): corrige el retardo del pico vocalico
+              // para que el iluminado arranque exactamente en el ataque consonante-vocal percibido.
+              for (let k = 0; k < K; k++) {
+                const mCur = Math.max(0, Math.min(M - 1, chosenFrames[k] - f0));
+                const minBackF = (k === 0) ? f0 : (chosenFrames[k - 1] + tokMinStepF[k]);
+                const maxBackSteps = Math.min(3, chosenFrames[k] - minBackF);
+                if (maxBackSteps >= 1) {
+                  let localPeak = fastEnv[mCur];
+                  for (let q = mCur; q <= Math.min(M - 1, mCur + 3); q++) {
+                    if (fastEnv[q] > localPeak) localPeak = fastEnv[q];
+                  }
+                  let localValley = fastEnv[mCur];
+                  for (let p = Math.max(0, mCur - 5); p < mCur; p++) {
+                    if (fastEnv[p] < localValley) localValley = fastEnv[p];
+                  }
+                  const attackSpan = localPeak - localValley;
+                  if (attackSpan >= 2.2) {
+                    const targetDb = localValley + attackSpan * 0.35;
+                    let edgeM = mCur;
+                    for (let step = 1; step <= maxBackSteps; step++) {
+                      const candM = mCur - step;
+                      if (candM >= 0 && fastEnv[candM] >= targetDb && !isSilentFrame[candM]) {
+                        edgeM = candM;
+                      } else {
+                        break;
+                      }
+                    }
+                    chosenFrames[k] = f0 + edgeM;
+                  }
+                }
+              }
+
               const breathFloorDb = Math.max(thVoc - 2.0, linePeakDb - 11.5);
-              const minBreathF = Math.round(0.16 * fHz);
+              const minBreathF = Math.round(0.14 * fHz);
               for (let k = 0; k < K; k++) {
                 const sSec = chosenFrames[k] / fHz;
                 const nextSec = (k + 1 < K) ? (chosenFrames[k + 1] / fHz) : vocalEndSec;
                 let eSec = (k + 1 < K) ? Math.max(sSec + 0.06, Math.min(vocalEndSec, nextSec - 0.010)) : Math.max(sSec + 0.08, vocalEndSec);
-                if (k + 1 < K && tokens[k].isWordEnd && (eSec - sSec) >= 0.42) {
-                  const fStopScan = chosenFrames[k] + Math.max(minStepFrames, Math.round(0.14 * fHz));
+                if (k + 1 < K && tokens[k].isWordEnd && (eSec - sSec) >= 0.36) {
+                  const fStopScan = chosenFrames[k] + Math.max(minStepFrames, Math.round(0.13 * fHz));
                   let unvoicedTail = 0;
                   for (let f = chosenFrames[k + 1] - 2; f >= fStopScan; f--) {
                     const vv = this._sampleVadAtFrame(vocalProfile, f, fHz);
-                    const vadSilent = vv >= 0 && vv < 0.26;
+                    const vadSilent = vv >= 0 && vv < 0.25;
                     if (vDb[f] < breathFloorDb || (vadSilent && vDb[f] < linePeakDb - 8.5)) unvoicedTail++;
                     else break;
                   }
                   if (unvoicedTail >= minBreathF) {
                     const trimmedEnd = (chosenFrames[k + 1] - unvoicedTail + 2) / fHz;
-                    if (trimmedEnd >= sSec + 0.14 && trimmedEnd < eSec - 0.10) eSec = trimmedEnd;
+                    if (trimmedEnd >= sSec + 0.13 && trimmedEnd < eSec - 0.09) eSec = trimmedEnd;
                   }
                 }
                 syls.push({
@@ -11254,6 +11986,31 @@
             const refStartSec = (isRefSyncMode && rawRefLines.length >= 2) ? Number(rawRefLines[0]._rawLrcTimeSec) : undefined;
             const refEndSec = (isRefSyncMode && rawRefLines.length >= 2) ? Number(rawRefLines[rawRefLines.length - 1]._rawLrcEndTimeSec) : undefined;
 
+            // Pre-alineacion instantanea local (~20ms) sobre las lineas visibles del playhead
+            // para entregar silabas acusticas 10ms desde el primer segundo mientras termina Oleada 1 de Whisper.
+            if (isRefSyncMode && effVocalProfile && effVocalProfile.vocEnergyDb && rawRefLines.length >= 2 && this.karaokeService) {
+              try {
+                const fastPreviewLines = this._alignSyllablesWithVocalProfile(key, rawRefLines, effVocalProfile, actualDurSec, {
+                  langHint: languageHint,
+                  prioritySec,
+                  fastFarLinesOnly: true
+                });
+                if (Array.isArray(fastPreviewLines) && fastPreviewLines.length >= 2 && isStillRelevant()) {
+                  this.karaokeService.applyVoiceAlignedLines(key, fastPreviewLines, {
+                    shiftSec: 0,
+                    slope: 1.0,
+                    isPiecewise: false,
+                    matchedWords: 0,
+                    anchoredLines: 0,
+                    track,
+                    audioDurSec: actualDurSec,
+                    isComplete: false,
+                    provider: 'dsp_preview_10ms'
+                  });
+                }
+              } catch (_) {}
+            }
+
             const windows = this._findActiveVocalWindowsForWhisper(effVocalProfile, actualDurSec, prioritySec, {
               forAlignment: hasReferenceLyrics,
               refStartSec,
@@ -11369,6 +12126,8 @@
                     endSec: Number.isFinite(eSec) ? Math.max(sSec + 0.08, eSec) : +(sSec + 0.30).toFixed(3),
                     isWinStartEdge: Boolean(w.isWinStartEdge),
                     fromSegmentMode: !isWordDtwResult,
+                    isSegStart: Boolean(w.isSegStart),
+                    isSegEnd: Boolean(w.isSegEnd),
                     winMarginSec: inMargin
                   });
                   addedCount++;
@@ -11378,6 +12137,8 @@
                     dup.startSec = sSec;
                     dup.endSec = Number.isFinite(eSec) ? Math.max(sSec + 0.08, eSec) : +(sSec + 0.30).toFixed(3);
                     dup.fromSegmentMode = !isWordDtwResult;
+                    dup.isSegStart = Boolean(w.isSegStart);
+                    dup.isSegEnd = Boolean(w.isSegEnd);
                     dup.winMarginSec = inMargin;
                   }
                 }
@@ -11389,15 +12150,21 @@
 
             const evaluateAlignment = (isFinalPass) => {
               if (!isStillRelevant() || collectedWords.length === 0) return null;
+              const liveSecNow = this.audioEngine ? (this.audioEngine.getCurrentSongTimeSec() || prioritySec) : prioritySec;
+              const alignOpts = {
+                langHint: languageHint,
+                prioritySec: liveSecNow,
+                fastFarLinesOnly: !isFinalPass
+              };
               if (hasReferenceLyrics && isPlainUnaligned) {
-                const alignedPlain = this._alignPlainLyricsWithWhisperAndIslands(key, rawRefLines, collectedWords, effVocalProfile, actualDurSec);
+                const alignedPlain = this._alignPlainLyricsWithWhisperAndIslands(key, rawRefLines, collectedWords, effVocalProfile, actualDurSec, alignOpts);
                 if (alignedPlain.length >= 2) {
                   commitLiveLines(alignedPlain, isFinalPass, { matchedWords: collectedWords.length, anchoredLines: alignedPlain.length });
                   return { hasGlobalLock: true, lines: alignedPlain, matchedWords: collectedWords.length, anchoredLines: alignedPlain.length };
                 }
                 return null;
               } else if (hasReferenceLyrics) {
-                const alignRes = this._alignReferenceLyricsToWhisperRealAudio(key, rawRefLines, collectedWords, effVocalProfile, actualDurSec);
+                const alignRes = this._alignReferenceLyricsToWhisperRealAudio(key, rawRefLines, collectedWords, effVocalProfile, actualDurSec, alignOpts);
                 if (alignRes && alignRes.hasGlobalLock && Array.isArray(alignRes.lines) && alignRes.lines.length >= 2) {
                   commitLiveLines(alignRes.lines, isFinalPass, alignRes);
                 }
@@ -11448,7 +12215,7 @@
             };
 
             // Ejecutar ventanas vocales de 28s en oleadas paralelas (hasta 3 Workers en escritorio / 2 en móvil)
-            // con convergencia adaptativa rápida (~3–4s) cuando una canción con letra sincronizada es 100% uniforme.
+            // con convergencia adaptativa rápida en 2 niveles (~2–3.5s) cuando la letra LRC tiene offset uniforme.
             for (let wi = 0; wi < windows.length; wi += poolWidth) {
               if (!isStillRelevant()) break;
               const batch = windows.slice(wi, Math.min(windows.length, wi + poolWidth));
@@ -11473,11 +12240,27 @@
                 waveAlignRes = evaluateAlignment(isFinalWave);
               }
 
-              // Convergencia adaptativa rápida para pistas con letra LRC sincronizada y offset uniforme:
-              // si >= 3 cubetas repartidas a lo largo de la canción confirman exactamente el mismo offset/tempo
-              // (dispersión <= 0.72s y residuo lineal <= 0.72s), cerramos ya con precisión silábica 10 ms.
-              // Si hay cortes, intros distintas o derivas no lineales, barremos automáticamente todas las ventanas.
-              if (
+              // Convergencia adaptativa en 2 niveles:
+              // Nivel 1 (ultra rápido en oleada 1, ~2s): >= 2 cubetas separadas confirman exactamente el mismo offset (<= 0.42s).
+              // Nivel 2 (estándar 3 ventanas): >= 3 cubetas repartidas confirman offset uniforme (<= 0.72s).
+              // Al converger antes del final, ejecutamos la pasada completa Viterbi 10 ms sobre TODOS los versos antes de guardar.
+              const canFastLockWave1 = Boolean(
+                isRefSyncMode &&
+                !isFinalWave &&
+                waveAlignRes &&
+                waveAlignRes.hasGlobalLock &&
+                Array.isArray(waveAlignRes.lines) &&
+                waveAlignRes.lines.length >= 2 &&
+                completedWins >= Math.min(windows.length, 2) &&
+                (waveAlignRes.bucketCount || 0) >= 2 &&
+                (waveAlignRes.bucketSpanSec || 0) >= Math.min(44, actualDurSec * 0.28) &&
+                !waveAlignRes.isPiecewise &&
+                (waveAlignRes.bucketSpreadSec ?? 99) <= 0.42 &&
+                (waveAlignRes.maxLinearResidSec ?? 99) <= 0.42 &&
+                (waveAlignRes.matchedContentWords || 0) >= 7 &&
+                (waveAlignRes.anchoredLines || 0) >= 3
+              );
+              const canStandardLock = Boolean(
                 isRefSyncMode &&
                 !isFinalWave &&
                 waveAlignRes &&
@@ -11486,14 +12269,15 @@
                 waveAlignRes.lines.length >= 2 &&
                 completedWins >= Math.min(windows.length, 3) &&
                 (waveAlignRes.bucketCount || 0) >= 3 &&
-                (waveAlignRes.bucketSpanSec || 0) >= Math.min(55, actualDurSec * 0.35) &&
+                (waveAlignRes.bucketSpanSec || 0) >= Math.min(52, actualDurSec * 0.32) &&
                 !waveAlignRes.isPiecewise &&
                 (waveAlignRes.bucketSpreadSec ?? 99) <= 0.72 &&
                 (waveAlignRes.maxLinearResidSec ?? 99) <= 0.72 &&
-                (waveAlignRes.matchedContentWords || 0) >= 10 &&
+                (waveAlignRes.matchedContentWords || 0) >= 8 &&
                 (waveAlignRes.anchoredLines || 0) >= 4
-              ) {
-                commitLiveLines(waveAlignRes.lines, true, waveAlignRes);
+              );
+              if (canFastLockWave1 || canStandardLock) {
+                evaluateAlignment(true);
                 break;
               }
             }
@@ -11516,12 +12300,12 @@
           if (!isStillRelevant()) return null;
           if (srvData && Array.isArray(srvData.words) && srvData.words.length >= 3) {
             if (hasReferenceLyrics && isPlainUnaligned) {
-              const alignedPlain = this._alignPlainLyricsWithWhisperAndIslands(key, rawRefLines, srvData.words, effVocalProfile, actualDurSec);
+              const alignedPlain = this._alignPlainLyricsWithWhisperAndIslands(key, rawRefLines, srvData.words, effVocalProfile, actualDurSec, { langHint: languageHint });
               if (alignedPlain.length >= 2) {
                 commitLiveLines(alignedPlain, true, { matchedWords: srvData.words.length, anchoredLines: alignedPlain.length });
               }
             } else if (hasReferenceLyrics) {
-              const alignRes = this._alignReferenceLyricsToWhisperRealAudio(key, rawRefLines, srvData.words, effVocalProfile, actualDurSec);
+              const alignRes = this._alignReferenceLyricsToWhisperRealAudio(key, rawRefLines, srvData.words, effVocalProfile, actualDurSec, { langHint: languageHint });
               if (alignRes && alignRes.hasGlobalLock && Array.isArray(alignRes.lines) && alignRes.lines.length >= 2) {
                 commitLiveLines(alignRes.lines, true, alignRes);
               }
@@ -11933,29 +12717,53 @@
     _initPersistentYtBridgePlayer() {
       this._ytBridgePlayerState = -1;
       this._ytBridgeListenTimer = null;
+      this._ytBridgeIframeRef = null;
+      this._ytGameplayIframeReady = false;
+      this._ytGameplayHasStartedPlaying = false;
+      this._ytGameplayPendingVol = 90;
       if (this._ytMessageBound) return;
       this._ytMessageBound = true;
       window.addEventListener('message', (ev) => {
         if (!ev || typeof ev.data !== 'string') return;
-        const ifr = document.getElementById('ytInstantAudioBridgeIframe');
+        let ifr = this._ytBridgeIframeRef;
+        if (!ifr || !ifr.isConnected) {
+          ifr = document.getElementById('ytInstantAudioBridgeIframe');
+          this._ytBridgeIframeRef = ifr;
+        }
         if (!ifr || ev.source !== ifr.contentWindow) return;
         let msg = null;
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
         if (!msg) return;
 
         if (msg.event === 'onReady') {
-          this._sendYtBridgeCommand('unMute', []);
-          this._sendYtBridgeCommand('setVolume', [Math.round(this._getMasterVolume() * 100)]);
+          this._ytGameplayIframeReady = true;
+          this._sendYtBridgeCommand('setPlaybackQuality', ['small']);
           if (this.activeSourceType === 'yt_bridge' && !this._ytBridgePaused) {
+            this._sendYtBridgeCommand('unMute', []);
+            this._sendYtBridgeCommand('setVolume', [Math.round(this._getMasterVolume() * 100)]);
             this._sendYtBridgeCommand('playVideo', []);
-          } else if (this._ytGameplayActive && !this._ytGameplayPaused) {
-            this._sendYtBridgeCommand('playVideo', []);
+          } else if (this._ytGameplayActive) {
+            if (!this._ytGameplayPaused) {
+              this._sendYtBridgeCommand('unMute', []);
+              this._sendYtBridgeCommand('setVolume', [this._ytGameplayPendingVol || 90]);
+              if (this._ytGameplayRate && Math.abs(this._ytGameplayRate - 1.0) > 0.01) {
+                this._sendYtBridgeCommand('setPlaybackRate', [this._ytGameplayRate]);
+              }
+              this._sendYtBridgeCommand('playVideo', []);
+            } else {
+              this._sendYtBridgeCommand('pauseVideo', []);
+            }
           }
         } else if (msg.event === 'onStateChange' && typeof msg.info === 'number') {
           this._ytBridgePlayerState = msg.info;
           if (msg.info === 1) {
-            this._ytBridgeStartWallMs = performance.now();
-            this._ytGameplayStartWallMs = performance.now();
+            const nowP = performance.now();
+            this._ytBridgeStartWallMs = nowP;
+            if (this._ytGameplayActive && !this._ytGameplayPaused) {
+              this._ytGameplayHasStartedPlaying = true;
+              this._ytGameplayStartWallMs = nowP;
+              this._sendYtBridgeCommand('setPlaybackQuality', ['small']);
+            }
           } else if (msg.info === 0 && this.activeSourceType === 'yt_bridge') {
             if (!this._lastSeekWallMs || (performance.now() - this._lastSeekWallMs) > 2000) {
               this.nextTrack();
@@ -11965,6 +12773,10 @@
           const info = msg.info;
           if (typeof info.playerState === 'number') {
             this._ytBridgePlayerState = info.playerState;
+            if (info.playerState === 1 && this._ytGameplayActive && !this._ytGameplayPaused && !this._ytGameplayHasStartedPlaying) {
+              this._ytGameplayHasStartedPlaying = true;
+              this._ytGameplayStartWallMs = performance.now();
+            }
             if (info.playerState === 0 && this.activeSourceType === 'yt_bridge') {
               if (!this._lastSeekWallMs || (performance.now() - this._lastSeekWallMs) > 2000) {
                 this.nextTrack();
@@ -11973,20 +12785,22 @@
             }
           }
           if (typeof info.currentTime === 'number' && Number.isFinite(info.currentTime) && info.currentTime >= 0) {
+            const nowP = performance.now();
             if (this.activeSourceType === 'yt_bridge') {
-              const recentlySeeked = this._lastSeekWallMs && (performance.now() - this._lastSeekWallMs) < 1800;
+              const recentlySeeked = this._lastSeekWallMs && (nowP - this._lastSeekWallMs) < 1800;
               const isStaleTick = recentlySeeked && Math.abs(info.currentTime - (this._ytBridgeBaseSec || 0)) > 2.5;
               if (!isStaleTick) {
                 this._ytBridgeBaseSec = info.currentTime;
-                this._ytBridgeStartWallMs = performance.now();
+                this._ytBridgeStartWallMs = nowP;
               }
             }
-            if (this._ytGameplayActive) {
-              const recentlyGameplaySeeked = this._lastGameplaySeekWallMs && (performance.now() - this._lastGameplaySeekWallMs) < 1800;
+            if (this._ytGameplayActive && !this._ytGameplayPaused) {
+              const recentlyGameplaySeeked = this._lastGameplaySeekWallMs && (nowP - this._lastGameplaySeekWallMs) < 1800;
               const isStaleGameplayTick = recentlyGameplaySeeked && Math.abs(info.currentTime - (this._ytGameplayBaseSec || 0)) > 2.5;
-              if (!isStaleGameplayTick) {
+              if (!isStaleGameplayTick && (this._ytBridgePlayerState === 1 || info.currentTime > 0.04)) {
+                this._ytGameplayHasStartedPlaying = true;
                 this._ytGameplayBaseSec = info.currentTime;
-                this._ytGameplayStartWallMs = performance.now();
+                this._ytGameplayStartWallMs = nowP;
               }
             }
           }
@@ -12006,18 +12820,26 @@
 
     _sendYtBridgeCommand(func, args = []) {
       try {
-        const fallbackIfr = document.getElementById('ytInstantAudioBridgeIframe');
-        if (fallbackIfr && fallbackIfr.contentWindow) {
-          fallbackIfr.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args, id: 'ytInstantAudioBridgeIframe', channel: 'widget' }), '*');
+        let ifr = this._ytBridgeIframeRef;
+        if (!ifr || !ifr.isConnected) {
+          ifr = document.getElementById('ytInstantAudioBridgeIframe');
+          this._ytBridgeIframeRef = ifr;
+        }
+        if (ifr && ifr.contentWindow) {
+          ifr.contentWindow.postMessage(JSON.stringify({ event: 'command', func, args, id: 'ytInstantAudioBridgeIframe', channel: 'widget' }), '*');
         }
       } catch (_) {}
     }
 
     _sendYtBridgeListeningHandshake() {
       try {
-        const fallbackIfr = document.getElementById('ytInstantAudioBridgeIframe');
-        if (fallbackIfr && fallbackIfr.contentWindow) {
-          fallbackIfr.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 'ytInstantAudioBridgeIframe', channel: 'widget' }), '*');
+        let ifr = this._ytBridgeIframeRef;
+        if (!ifr || !ifr.isConnected) {
+          ifr = document.getElementById('ytInstantAudioBridgeIframe');
+          this._ytBridgeIframeRef = ifr;
+        }
+        if (ifr && ifr.contentWindow) {
+          ifr.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 'ytInstantAudioBridgeIframe', channel: 'widget' }), '*');
         }
       } catch (_) {}
     }
@@ -12031,13 +12853,14 @@
         clearInterval(this._ytBridgeListenTimer);
         this._ytBridgeListenTimer = null;
       }
-      try {
-        const ifr = document.getElementById('ytInstantAudioBridgeIframe');
-        if (ifr) {
-          this._sendYtBridgeCommand('pauseVideo', []);
-          ifr.src = 'about:blank';
-        }
-      } catch (_) {}
+      if (!this._ytGameplayActive) {
+        this._sendYtBridgeCommand('pauseVideo', []);
+        this._ytBridgeIframeRef = null;
+        try {
+          const host = document.getElementById('ytInstantAudioBridgeHost');
+          if (host) host.innerHTML = '';
+        } catch (_) {}
+      }
     }
 
     _startYtAudioBridge(videoId, startSec, reqId) {
@@ -12077,19 +12900,20 @@
           document.body.appendChild(host);
         }
         const origin = encodeURIComponent((window.location && window.location.origin) || 'https://renacer.onrender.com');
-        host.innerHTML = `<iframe id="ytInstantAudioBridgeIframe" width="200" height="112" src="https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&mute=0&controls=0&playsinline=1&enablejsapi=1&start=${safeStart}&origin=${origin}" allow="autoplay; encrypted-media"></iframe>`;
+        host.innerHTML = `<iframe id="ytInstantAudioBridgeIframe" width="200" height="112" src="https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&mute=0&controls=0&vq=small&cc_load_policy=0&disablekb=1&fs=0&playsinline=1&enablejsapi=1&start=${safeStart}&origin=${origin}" allow="autoplay; encrypted-media"></iframe>`;
         const ifr = document.getElementById('ytInstantAudioBridgeIframe');
+        this._ytBridgeIframeRef = ifr;
         if (this._ytBridgeListenTimer) clearInterval(this._ytBridgeListenTimer);
         let handshakeTicks = 0;
         this._ytBridgeListenTimer = setInterval(() => {
           handshakeTicks++;
-          if (reqId !== this._playRequestId || (this.activeSourceType !== 'yt_bridge' && !this._ytGameplayActive) || handshakeTicks > 40) {
+          if (reqId !== this._playRequestId || (this.activeSourceType !== 'yt_bridge' && !this._ytGameplayActive) || handshakeTicks > 32) {
             clearInterval(this._ytBridgeListenTimer);
             this._ytBridgeListenTimer = null;
             return;
           }
           this._sendYtBridgeListeningHandshake();
-          if (this._ytBridgePlayerState === 1 && handshakeTicks > 8) {
+          if (this._ytBridgePlayerState === 1 && handshakeTicks > 3) {
             clearInterval(this._ytBridgeListenTimer);
             this._ytBridgeListenTimer = null;
           }
@@ -12100,6 +12924,7 @@
             this._sendYtBridgeListeningHandshake();
             this._sendYtBridgeCommand('addEventListener', ['onReady']);
             this._sendYtBridgeCommand('addEventListener', ['onStateChange']);
+            this._sendYtBridgeCommand('setPlaybackQuality', ['small']);
             this._sendYtBridgeCommand('unMute', []);
             this._sendYtBridgeCommand('setVolume', [Math.round(this._getMasterVolume() * 100)]);
             if (this.playbackRate && Math.abs(this.playbackRate - 1.0) > 0.01) {
@@ -12114,15 +12939,86 @@
       }
     }
 
+    _mountYtGameplayIframe(videoId, startSec = 0, autoPlay = false, volPct = 90) {
+      let host = document.getElementById('ytInstantAudioBridgeHost');
+      if (!host) {
+        host = document.createElement('div');
+        host.id = 'ytInstantAudioBridgeHost';
+        document.body.appendChild(host);
+      }
+      // Contenedor minimo fuera de pantalla sin capas gigantes para evitar sobrecarga de compositor en Web y Movil
+      host.style.cssText = 'position:fixed;width:120px;height:68px;left:-260px;top:-260px;opacity:0.001;pointer-events:none;z-index:-1;overflow:hidden;contain:strict;';
+      const origin = encodeURIComponent((window.location && window.location.origin) || 'https://renacer.onrender.com');
+      const safeStart = Math.max(0, Math.floor(Number(startSec) || 0));
+      const ap = autoPlay ? 1 : 0;
+      this._ytGameplayIframeReady = false;
+      this._ytBridgePlayerState = -1;
+      host.innerHTML = `<iframe id="ytInstantAudioBridgeIframe" width="120" height="68" src="https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=${ap}&mute=0&controls=0&modestbranding=1&rel=0&iv_load_policy=3&cc_load_policy=0&disablekb=1&fs=0&vq=small&playsinline=1&enablejsapi=1&start=${safeStart}&origin=${origin}" allow="autoplay; encrypted-media"></iframe>`;
+      const ifr = document.getElementById('ytInstantAudioBridgeIframe');
+      this._ytBridgeIframeRef = ifr;
+
+      if (this._ytBridgeListenTimer) clearInterval(this._ytBridgeListenTimer);
+      let handshakeTicks = 0;
+      this._ytBridgeListenTimer = setInterval(() => {
+        handshakeTicks++;
+        if (!this._ytGameplayActive || handshakeTicks > 32) {
+          clearInterval(this._ytBridgeListenTimer);
+          this._ytBridgeListenTimer = null;
+          return;
+        }
+        this._sendYtBridgeListeningHandshake();
+        if (this._ytBridgePlayerState === 1 && handshakeTicks >= 2) {
+          clearInterval(this._ytBridgeListenTimer);
+          this._ytBridgeListenTimer = null;
+        }
+      }, 260);
+
+      if (ifr) {
+        ifr.addEventListener('load', () => {
+          if (!this._ytGameplayActive || this._ytGameplayVideoId !== videoId) return;
+          this._ytGameplayIframeReady = true;
+          this._sendYtBridgeListeningHandshake();
+          this._sendYtBridgeCommand('addEventListener', ['onReady']);
+          this._sendYtBridgeCommand('addEventListener', ['onStateChange']);
+          this._sendYtBridgeCommand('setPlaybackQuality', ['small']);
+          if (!this._ytGameplayPaused) {
+            this._sendYtBridgeCommand('unMute', []);
+            this._sendYtBridgeCommand('setVolume', [this._ytGameplayPendingVol || volPct]);
+            if (this._ytGameplayRate && Math.abs(this._ytGameplayRate - 1.0) > 0.01) {
+              this._sendYtBridgeCommand('setPlaybackRate', [this._ytGameplayRate]);
+            }
+            this._sendYtBridgeCommand('playVideo', []);
+          } else {
+            this._sendYtBridgeCommand('pauseVideo', []);
+          }
+        }, { once: true });
+      }
+      return ifr;
+    }
+
     prepareYtBridgeForGameplay(videoId) {
       if (!videoId) return false;
       try {
+        const alreadyMountedSame = Boolean(
+          this._ytGameplayVideoId === videoId &&
+          this._ytBridgeIframeRef &&
+          this._ytBridgeIframeRef.isConnected
+        );
         this._ytGameplayActive = true;
         this._ytGameplayVideoId = videoId;
         this._ytGameplayBaseSec = 0;
         this._ytGameplayStartWallMs = performance.now();
         this._ytGameplayPaused = true;
+        this._ytGameplayHasStartedPlaying = false;
         this._ytGameplayRate = 1.0;
+        this._ytGameplayPendingVol = 90;
+        // Precargar el iframe durante la cuenta atras para evitar tirones en el frame 0 al empezar a caer notas
+        if (!alreadyMountedSame) {
+          this._mountYtGameplayIframe(videoId, 0, false, 90);
+        } else {
+          this._sendYtBridgeCommand('pauseVideo', []);
+          this._sendYtBridgeCommand('seekTo', [0, true]);
+        }
         return true;
       } catch (_) {
         return false;
@@ -12137,59 +13033,44 @@
         }
         const safeStart = Math.max(0, Number(startSec) || 0);
         const volPct = Math.max(5, Math.min(100, Math.round((Number(vol) || 0.9) * 100)));
+        const sameMounted = Boolean(
+          this._ytGameplayVideoId === videoId &&
+          this._ytBridgeIframeRef &&
+          this._ytBridgeIframeRef.isConnected
+        );
         this._ytGameplayActive = true;
         this._ytGameplayVideoId = videoId;
         this._ytGameplayBaseSec = safeStart;
         this._ytGameplayStartWallMs = performance.now();
         this._ytGameplayPaused = false;
         this._ytGameplayRate = Number(rate) || 1.0;
+        this._ytGameplayPendingVol = volPct;
 
-        let host = document.getElementById('ytInstantAudioBridgeHost');
-        if (!host) {
-          host = document.createElement('div');
-          host.id = 'ytInstantAudioBridgeHost';
-          document.body.appendChild(host);
-        }
-        // Sacar el iframe fuera del viewport para evitar composición alfa GPU sobre el canvas 120 FPS de Piano
-        host.style.cssText = 'position:fixed;width:160px;height:90px;top:0;left:0;transform:translate3d(-200vw,0,0);opacity:0;pointer-events:none;z-index:-1;overflow:hidden;contain:strict;';
-        const origin = encodeURIComponent((window.location && window.location.origin) || 'https://renacer.onrender.com');
-        host.innerHTML = `<iframe id="ytInstantAudioBridgeIframe" width="160" height="90" src="https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=1&mute=0&controls=0&modestbranding=1&rel=0&iv_load_policy=3&playsinline=1&enablejsapi=1&start=${Math.floor(safeStart)}&origin=${origin}" allow="autoplay; encrypted-media"></iframe>`;
-        const ifr = document.getElementById('ytInstantAudioBridgeIframe');
-
-        if (this._ytBridgeListenTimer) clearInterval(this._ytBridgeListenTimer);
-        let handshakeTicks = 0;
-        this._ytBridgeListenTimer = setInterval(() => {
-          handshakeTicks++;
-          if (!this._ytGameplayActive || handshakeTicks > 40) {
-            clearInterval(this._ytBridgeListenTimer);
-            this._ytBridgeListenTimer = null;
-            return;
+        if (sameMounted) {
+          this._sendYtBridgeCommand('setPlaybackQuality', ['small']);
+          this._sendYtBridgeCommand('unMute', []);
+          this._sendYtBridgeCommand('setVolume', [volPct]);
+          if (Math.abs(this._ytGameplayRate - 1.0) > 0.01) {
+            this._sendYtBridgeCommand('setPlaybackRate', [this._ytGameplayRate]);
           }
-          this._sendYtBridgeListeningHandshake();
-          if (this._ytBridgePlayerState === 1 && handshakeTicks > 8) {
-            clearInterval(this._ytBridgeListenTimer);
-            this._ytBridgeListenTimer = null;
+          if (safeStart > 0.15) {
+            this._lastGameplaySeekWallMs = performance.now();
+            this._sendYtBridgeCommand('seekTo', [+safeStart.toFixed(2), true]);
           }
-        }, 250);
-
-        if (ifr) {
-          ifr.addEventListener('load', () => {
-            if (!this._ytGameplayActive) return;
-            this._sendYtBridgeListeningHandshake();
-            this._sendYtBridgeCommand('addEventListener', ['onReady']);
-            this._sendYtBridgeCommand('addEventListener', ['onStateChange']);
-            this._sendYtBridgeCommand('unMute', []);
-            this._sendYtBridgeCommand('setVolume', [volPct]);
-            if (this._ytGameplayRate && Math.abs(this._ytGameplayRate - 1.0) > 0.01) {
-              this._sendYtBridgeCommand('setPlaybackRate', [this._ytGameplayRate]);
-            }
-            this._sendYtBridgeCommand('playVideo', []);
-          }, { once: true });
+          this._sendYtBridgeCommand('playVideo', []);
+          return true;
         }
+
+        this._ytGameplayHasStartedPlaying = false;
+        this._mountYtGameplayIframe(videoId, safeStart, true, volPct);
         return true;
       } catch (_) {
         return false;
       }
+    }
+
+    isYtBridgeGameplayClockLive() {
+      return Boolean(this._ytGameplayActive && !this._ytGameplayPaused && (this._ytGameplayHasStartedPlaying || this._ytBridgePlayerState === 1));
     }
 
     pauseYtBridgeForGameplay() {
@@ -12203,11 +13084,14 @@
       this._lastGameplaySeekWallMs = performance.now();
       this._ytGameplayBaseSec = safe;
       this._ytGameplayStartWallMs = performance.now();
-      this._sendYtBridgeCommand('seekTo', [+safe.toFixed(2), true]);
+      if (this._ytGameplayIframeReady || this._ytBridgePlayerState >= 0) {
+        this._sendYtBridgeCommand('seekTo', [+safe.toFixed(2), true]);
+      }
     }
 
     setYtBridgeGameplayVolume(vol = 0.9) {
       const volPct = Math.max(0, Math.min(100, Math.round((Number(vol) || 0) * 100)));
+      this._ytGameplayPendingVol = volPct;
       this._sendYtBridgeCommand('setVolume', [volPct]);
     }
 
@@ -12221,6 +13105,9 @@
     getYtBridgeGameplayTimeSec() {
       if (!this._ytGameplayActive) return 0;
       if (this._ytGameplayPaused) return this._ytGameplayBaseSec || 0;
+      if (!this._ytGameplayHasStartedPlaying && this._ytBridgePlayerState !== 1) {
+        return this._ytGameplayBaseSec || 0;
+      }
       const elapsed = Math.max(0, (performance.now() - (this._ytGameplayStartWallMs || performance.now())) / 1000) * (this._ytGameplayRate || 1.0);
       return (this._ytGameplayBaseSec || 0) + elapsed;
     }
@@ -12229,14 +13116,18 @@
       this._ytGameplayActive = false;
       this._ytGameplayPaused = true;
       this._ytGameplayVideoId = '';
+      this._ytGameplayIframeReady = false;
+      this._ytGameplayHasStartedPlaying = false;
+      this._ytBridgePlayerState = -1;
       if (this._ytBridgeListenTimer) {
         clearInterval(this._ytBridgeListenTimer);
         this._ytBridgeListenTimer = null;
       }
       this._sendYtBridgeCommand('pauseVideo', []);
+      this._ytBridgeIframeRef = null;
       try {
-        const ifr = document.getElementById('ytInstantAudioBridgeIframe');
-        if (ifr) ifr.src = 'about:blank';
+        const host = document.getElementById('ytInstantAudioBridgeHost');
+        if (host) host.innerHTML = '';
       } catch (_) {}
     }
 
@@ -13019,8 +13910,6 @@
               const enc = encodeURIComponent(cleanActiveUrl);
               exactCandidates.push(`https://drive-proxi.jocomomolobruno.workers.dev/?url=${enc}`);
               exactCandidates.push(`https://tight-breeze-969f.p1822994.workers.dev/?url=${enc}`);
-              const apiBase = typeof window.getApiBaseUrl === 'function' ? String(window.getApiBaseUrl() || '').replace(/\/$/, '') : '';
-              exactCandidates.push(`${apiBase}/api/proxy?url=${enc}`);
             }
             for (const candUrl of exactCandidates) {
               if (reqId !== this._playRequestId) return null;
@@ -13300,7 +14189,7 @@
             this._setLoadingHintVisible(false);
             this._updatePlayerMetadataUI(track);
             this._startListenTracker();
-            attachBackgroundDspBlobOnly(winner.url, { excludeServer: false });
+            attachBackgroundDspBlobOnly(winner.url, { excludeServer: true });
             if (window.DiscoverHomeApp && typeof window.DiscoverHomeApp.syncActiveVideoclipPlayback === 'function') {
               window.DiscoverHomeApp.syncActiveVideoclipPlayback('play');
             }
@@ -13344,8 +14233,8 @@
             if (window.DiscoverHomeApp && typeof window.DiscoverHomeApp.syncActiveVideoclipPlayback === 'function') {
               window.DiscoverHomeApp.syncActiveVideoclipPlayback('play');
             }
-            // Descargar solo el audio del MISMO videoId para calibración DSP de Karaoke sin interrumpir ni cortar yt_bridge
-            attachBackgroundDspBlobOnly('', { excludeServer: false, videoIdOnly: winner.videoId });
+            // Descargar solo el audio cliente del MISMO videoId para calibracion DSP sin gastar cuota Render
+            attachBackgroundDspBlobOnly('', { excludeServer: true, videoIdOnly: winner.videoId });
             return true;
           }
         }
@@ -13375,13 +14264,16 @@
         if (this._startYtAudioBridge(ytFallbackVid, bridgeStart, reqId)) {
           this._updatePlayerMetadataUI(track);
           this._startListenTracker();
-          attachBackgroundDspBlobOnly('', { excludeServer: false, videoIdOnly: ytFallbackVid });
+          attachBackgroundDspBlobOnly('', { excludeServer: true, videoIdOnly: ytFallbackVid });
           return true;
         }
       }
 
-      // 6. Último respaldo solo si tampoco se halló vídeo de YouTube
-      const fullBlob = await this.preloadFullTrackInBackground(track);
+      // 6. Ultimo respaldo solo si tampoco se hallo video de YouTube (primero cliente, luego servidor)
+      let fullBlob = await this.preloadFullTrackInBackground(track, { excludeServer: true });
+      if ((!fullBlob || fullBlob.size < 80000) && reqId === this._playRequestId) {
+        fullBlob = await this.preloadFullTrackInBackground(track, { excludeServer: false });
+      }
       if (reqId !== this._playRequestId) return false;
       if (fullBlob && fullBlob.size >= 80000) {
         this.fullTrackBlob = fullBlob;
@@ -14655,6 +15547,21 @@
 
     pauseForGameplayWithFade() {
       this.wasPlayingBeforeGame = this.isPlaying();
+      // Cancelar cualquier carrera DSP / descarga de blob / worker Whisper ONNX del reproductor para liberar 100% CPU en partida
+      this._playRequestId = (this._playRequestId || 0) + 1;
+      if (this.karaokeService) {
+        this.karaokeService._whisperJobToken = (this.karaokeService._whisperJobToken || 0) + 1;
+        if (typeof this.karaokeService._cancelWhisperWorkerTasks === 'function') {
+          try { this.karaokeService._cancelWhisperWorkerTasks(); } catch (_) {}
+        }
+        if (typeof this.karaokeService._stopRafLoop === 'function') {
+          try { this.karaokeService._stopRafLoop(); } catch (_) {}
+        }
+      }
+      if (this.listenTimerInterval) {
+        clearInterval(this.listenTimerInterval);
+        this.listenTimerInterval = null;
+      }
       const miniEl = document.getElementById('spotifyMiniPlayer');
       if (miniEl) miniEl.classList.add('hidden-player');
       const modalEl = document.getElementById('nowPlayingTurntableModal');
@@ -16412,10 +17319,6 @@
       }
 
       const vid = dualStreamEngine._extractTrackYoutubeId(track);
-      if (vid) {
-        dualStreamEngine.prepareYtBridgeForGameplay(vid);
-      }
-
       const id = String(track.id || (vid ? `magic_yt_${vid}` : `track_${Date.now()}`));
       track.id = id;
       if (!window._selectedMagicAudioCandidate) window._selectedMagicAudioCandidate = {};
@@ -16454,7 +17357,13 @@
 
         if (!window._modeAlreadyChosenForThisLaunch && typeof window.openGameModeSelectModal === 'function') {
           const chosenMode = await window.openGameModeSelectModal(track.title || 'PISTA', track.artist || '', false);
-          if (!chosenMode) return;
+          if (!chosenMode) {
+            if (window._activeExtractRaceCtrl) {
+              try { window._activeExtractRaceCtrl.abort(); } catch (_) {}
+              window._activeExtractRaceCtrl = null;
+            }
+            return;
+          }
           if (typeof window.applySelectedGameMode === 'function') {
             window.applySelectedGameMode(chosenMode);
           }

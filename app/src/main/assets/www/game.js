@@ -568,7 +568,8 @@ class DirectAudioSync {
     this.duration = 0;
     this._audioToken = (this._audioToken || 0) + 1;
 
-    if (this._ytBridgeVideoId && window.dualStreamEngine && typeof window.dualStreamEngine.stopYtBridgeForGameplay === 'function') {
+    const isNextYtBridge = (typeof url === 'string' && url.startsWith('yt_bridge://'));
+    if (!isNextYtBridge && window.dualStreamEngine && (this._ytBridgeVideoId || window.dualStreamEngine._ytGameplayActive) && typeof window.dualStreamEngine.stopYtBridgeForGameplay === 'function') {
       try { window.dualStreamEngine.stopYtBridgeForGameplay(); } catch (_) {}
     }
     this._ytBridgeVideoId = '';
@@ -582,7 +583,7 @@ class DirectAudioSync {
       this.audioElement.pause();
     } catch (_) {}
 
-    if (typeof url === 'string' && url.startsWith('yt_bridge://')) {
+    if (isNextYtBridge) {
       const vid = url.replace('yt_bridge://', '').trim();
       this._ytBridgeVideoId = vid;
       this.isLoaded = true;
@@ -820,31 +821,42 @@ class DirectAudioSync {
 
     if (frameNow - this._lastSyncCheck >= 250) {
       this._lastSyncCheck = frameNow;
-      const rawSec = this._ytBridgeVideoId
-        ? ((window.dualStreamEngine && typeof window.dualStreamEngine.getYtBridgeGameplayTimeSec === 'function') ? window.dualStreamEngine.getYtBridgeGameplayTimeSec() : 0)
-        : (this.audioElement ? this.audioElement.currentTime : 0);
-      if (rawSec !== this._lastRawAudioTime && rawSec > 0) {
-        this._lastRawAudioTime = rawSec;
-        const hwAudioMs = rawSec * 1000;
-        const drift = hwAudioMs - this._interpolatedMs;
-        const sinceStartMs = this._playStartPerf ? (frameNow - this._playStartPerf) : 9999;
+      const isYtBridge = Boolean(this._ytBridgeVideoId);
+      const isYtLive = !isYtBridge || (window.dualStreamEngine && typeof window.dualStreamEngine.isYtBridgeGameplayClockLive === 'function'
+        ? window.dualStreamEngine.isYtBridgeGameplayClockLive()
+        : true);
+      if (isYtLive) {
+        const rawSec = isYtBridge
+          ? ((window.dualStreamEngine && typeof window.dualStreamEngine.getYtBridgeGameplayTimeSec === 'function') ? window.dualStreamEngine.getYtBridgeGameplayTimeSec() : 0)
+          : (this.audioElement ? this.audioElement.currentTime : 0);
+        if (rawSec !== this._lastRawAudioTime && rawSec > 0) {
+          this._lastRawAudioTime = rawSec;
+          const hwAudioMs = rawSec * 1000;
+          const drift = hwAudioMs - this._interpolatedMs;
+          const sinceStartMs = this._playStartPerf ? (frameNow - this._playStartPerf) : 9999;
 
-        if (drift > 1100 || (drift < -1400 && sinceStartMs > 2000)) {
-          this._interpolatedMs = Math.max(this._lastReturnedMs || 0, hwAudioMs);
-          this._lastReturnedMs = this._interpolatedMs;
-          this._clockSkewRate = 1.0;
-          this._smoothedDrift = 0;
-        } else if (sinceStartMs < 1400 && drift < 0) {
-          // Durante el primer segundo tras arrancar el hardware de audio, absorber la latencia del búfer
-          // mediante micro-skew progresivo sin frenar ni retroceder las notas en pantalla.
-          this._smoothedDrift = (this._smoothedDrift || 0) * 0.88 + Math.max(-140, drift) * 0.12;
-          this._clockSkewRate = 1.0 + Math.max(-0.0035, Math.min(0.0035, this._smoothedDrift / 3500));
-        } else {
-          this._smoothedDrift = (this._smoothedDrift || 0) * 0.84 + drift * 0.16;
-          if (Math.abs(this._smoothedDrift) > 18.0) {
-            this._clockSkewRate = 1.0 + Math.max(-0.0065, Math.min(0.0065, this._smoothedDrift / 2800));
-          } else {
+          if (drift > (isYtBridge ? 1800 : 1100)) {
+            this._interpolatedMs = Math.max(this._lastReturnedMs || 0, hwAudioMs);
+            this._lastReturnedMs = this._interpolatedMs;
             this._clockSkewRate = 1.0;
+            this._smoothedDrift = 0;
+          } else if (drift < -1400 && sinceStartMs > 2200 && !isYtBridge) {
+            // En streams HTML5 con gran desfase negativo tardio, frenar suavemente en lugar de congelar o retroceder
+            this._smoothedDrift = (this._smoothedDrift || 0) * 0.80 + Math.max(-400, drift) * 0.20;
+            this._clockSkewRate = 1.0 + Math.max(-0.014, Math.min(0.014, this._smoothedDrift / 2600));
+          } else if (sinceStartMs < 1800 && drift < 0) {
+            // Durante el arranque inicial del hardware de audio o YouTube Bridge, absorber latencia sin tirones
+            this._smoothedDrift = (this._smoothedDrift || 0) * 0.88 + Math.max(-180, drift) * 0.12;
+            this._clockSkewRate = 1.0 + Math.max(-0.0045, Math.min(0.0045, this._smoothedDrift / 3200));
+          } else {
+            this._smoothedDrift = (this._smoothedDrift || 0) * 0.84 + drift * 0.16;
+            const deadband = isYtBridge ? 28.0 : 18.0;
+            if (Math.abs(this._smoothedDrift) > deadband) {
+              const maxSkew = isYtBridge ? 0.009 : 0.0065;
+              this._clockSkewRate = 1.0 + Math.max(-maxSkew, Math.min(maxSkew, this._smoothedDrift / 2800));
+            } else {
+              this._clockSkewRate = 1.0;
+            }
           }
         }
       }
@@ -1788,8 +1800,9 @@ const GLOBAL_DISCO_SPOTLIGHTS = [
 class BeatstarEngine {
   constructor(canvas, uiCallbacks) {
     this.canvas = canvas;
+    // Contexto opaco GPU puro sin desynchronized: evita tearing y readback de software en Chrome Web y WebView con HUD/iframe
     this.ctx = (canvas && canvas.getContext)
-      ? (canvas.getContext('2d', { alpha: false, desynchronized: true }) || canvas.getContext('2d'))
+      ? (canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d'))
       : null;
     this.ui = uiCallbacks;
 
@@ -1799,9 +1812,15 @@ class BeatstarEngine {
     this._coordScratch2 = { x: 0, y: 0, scale: 1, laneW: 50, pCurved: 0 };
     this._frameDt = 1 / 120;
     this._lastPortalPulse = -1;
+    this._lastPortalDomMs = 0;
     this._canvasRect = null;
+    // Gobernador dinamico de presupuesto de frame para 120 FPS estables en cualquier hardware (Web y APK)
+    this._perfTier = 0;
+    this._perfEmaMs = 3.5;
+    this._perfSlowFrames = 0;
+    this._perfFastFrames = 0;
 
-    // Cap resolution scaling for 120 FPS mobile GPU efficiency
+    // Cap resolution scaling for 120 FPS GPU efficiency
     this.dpr = Math.min(typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1, 1.5);
     this.width = 0;
     this.height = 0;
@@ -2465,10 +2484,14 @@ class BeatstarEngine {
     this._perspMinScale = (this.numLanes === 4) ? 0.64 : 0.50;
     this._perspCurveExp = (this.numLanes === 4) ? 1.48 : 1.70;
 
-    // ⚡ OPTIMIZADO PARA 120 FPS ESTABLES: DPR 1.5 en móviles (ahorra 44% de fill-rate de GPU manteniendo nitidez Retina)
+    // Presupuesto inteligente de pixeles para 120 FPS reales en Web 4K/Retina y Android
     const isMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    const dprCap = isMobile ? 1.5 : 2.0;
-    this.dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+    const dprCap = 1.5;
+    const rawDpr = Math.min(window.devicePixelRatio || 1, dprCap);
+    const maxBackingPixels = isMobile ? 1650000 : 2100000;
+    const rawBackingPixels = Math.max(1, this.width * this.height) * rawDpr * rawDpr;
+    const budgetScale = rawBackingPixels > maxBackingPixels ? Math.sqrt(maxBackingPixels / rawBackingPixels) : 1.0;
+    this.dpr = Math.max(1.0, Math.min(rawDpr, Math.round(rawDpr * budgetScale * 100) / 100));
 
     this.canvas.width = Math.round(this.width * this.dpr);
     this.canvas.height = Math.round(this.height * this.dpr);
@@ -7040,7 +7063,10 @@ class BeatstarEngine {
         ctx.fillStyle = theme.cCore;
         ctx.fillRect(peakX - blockW * 0.5, y - blockH / 2, blockW, blockH);
 
-        // 4. FENÓMENO COMPLEMENTARIO EN LA PARTE SUPERIOR SEGÚN EL EFECTO ACTIVO (0 Gradient Allocs)
+        // 4. FENÓMENO COMPLEMENTARIO EN LA PARTE SUPERIOR SEGÚN EL EFECTO ACTIVO (0 Gradient Allocs; omitido en _perfTier >= 1)
+        if ((this._perfTier || 0) >= 1) {
+          continue;
+        }
         if (fx === 'solar_inferno' || fx === 'dragon_fire') {
           const flameLen = (11 + effectiveDrive * 24) * (1 + 0.25 * Math.sin(timeSec * 12 + i * 1.7));
           const flameLift = -6 - 5 * Math.cos(timeSec * 9.5 + i);
@@ -7409,66 +7435,73 @@ class BeatstarEngine {
       this.renderEqualizerBorders(ctx, w, h, currentTime, bpmSpeedVal, beatPulse, mult);
     }
 
-    // 3. FOCOS ZENITALES MÓVILES VOLUMÉTRICOS (Fase continua monotónica sin saltos)
-    // Foco Izquierdo
-    const spot1BaseX = w * 0.15;
-    const spot1Swing = Math.sin(safePerfNow * swingFreq) * (w * 0.45);
-    const spot1TargetX = (w * 0.50) + spot1Swing;
-    const spot1TargetY = h * 0.90;
+    const perfTier = this._perfTier || 0;
 
-    ctx.fillStyle = hexToRgba(beamColor1, 0.10 * stageIntensity);
-    ctx.beginPath();
-    ctx.moveTo(spot1BaseX - 30, -10);
-    ctx.lineTo(spot1BaseX + 30, -10);
-    ctx.lineTo(spot1TargetX + (w * 0.22 * (1 + beatPulse * 0.16)), spot1TargetY);
-    ctx.lineTo(spot1TargetX - (w * 0.22 * (1 + beatPulse * 0.16)), spot1TargetY);
-    ctx.closePath();
-    ctx.fill();
+    // 3. FOCOS ZENITALES MÓVILES VOLUMÉTRICOS (Fase continua monotónica sin saltos; omitidos en _perfTier >= 2)
+    if (perfTier < 2) {
+      // Foco Izquierdo
+      const spot1BaseX = w * 0.15;
+      const spot1Swing = Math.sin(safePerfNow * swingFreq) * (w * 0.45);
+      const spot1TargetX = (w * 0.50) + spot1Swing;
+      const spot1TargetY = h * 0.90;
 
-    // Foco Derecho
-    const spot2BaseX = w * 0.85;
-    const spot2Swing = Math.sin(safePerfNow * swingFreq + 1.4) * (w * 0.45);
-    const spot2TargetX = (w * 0.50) - spot2Swing;
-    const spot2TargetY = h * 0.90;
-
-    ctx.fillStyle = hexToRgba(beamColor2, 0.10 * stageIntensity);
-    ctx.beginPath();
-    ctx.moveTo(spot2BaseX - 30, -10);
-    ctx.lineTo(spot2BaseX + 30, -10);
-    ctx.lineTo(spot2TargetX + (w * 0.22 * (1 + beatPulse * 0.16)), spot2TargetY);
-    ctx.lineTo(spot2TargetX - (w * 0.22 * (1 + beatPulse * 0.16)), spot2TargetY);
-    ctx.closePath();
-    ctx.fill();
-
-    // Focos adicionales en combo alto (3x, 4x, 5x)
-    if (mult >= 3) {
-      const spot3BaseX = w * 0.50;
-      const spot3Swing = Math.cos(safePerfNow * swingFreq * 1.3) * (w * 0.40);
-      const spot3TargetX = (w * 0.50) + spot3Swing;
-      const spot3TargetY = h * 0.92;
-
-      ctx.fillStyle = hexToRgba(beamColor1, 0.08 * stageIntensity);
+      ctx.globalAlpha = 0.10 * stageIntensity;
+      ctx.fillStyle = beamColor1;
       ctx.beginPath();
-      ctx.moveTo(spot3BaseX - 20, -10);
-      ctx.lineTo(spot3BaseX + 20, -10);
-      ctx.lineTo(spot3TargetX + (w * 0.16), spot3TargetY);
-      ctx.lineTo(spot3TargetX - (w * 0.16), spot3TargetY);
+      ctx.moveTo(spot1BaseX - 30, -10);
+      ctx.lineTo(spot1BaseX + 30, -10);
+      ctx.lineTo(spot1TargetX + (w * 0.22 * (1 + beatPulse * 0.16)), spot1TargetY);
+      ctx.lineTo(spot1TargetX - (w * 0.22 * (1 + beatPulse * 0.16)), spot1TargetY);
       ctx.closePath();
       ctx.fill();
+
+      // Foco Derecho
+      const spot2BaseX = w * 0.85;
+      const spot2Swing = Math.sin(safePerfNow * swingFreq + 1.4) * (w * 0.45);
+      const spot2TargetX = (w * 0.50) - spot2Swing;
+      const spot2TargetY = h * 0.90;
+
+      ctx.fillStyle = beamColor2;
+      ctx.beginPath();
+      ctx.moveTo(spot2BaseX - 30, -10);
+      ctx.lineTo(spot2BaseX + 30, -10);
+      ctx.lineTo(spot2TargetX + (w * 0.22 * (1 + beatPulse * 0.16)), spot2TargetY);
+      ctx.lineTo(spot2TargetX - (w * 0.22 * (1 + beatPulse * 0.16)), spot2TargetY);
+      ctx.closePath();
+      ctx.fill();
+
+      // Focos adicionales en combo alto (3x, 4x, 5x)
+      if (mult >= 3 && perfTier === 0) {
+        const spot3BaseX = w * 0.50;
+        const spot3Swing = Math.cos(safePerfNow * swingFreq * 1.3) * (w * 0.40);
+        const spot3TargetX = (w * 0.50) + spot3Swing;
+        const spot3TargetY = h * 0.92;
+
+        ctx.globalAlpha = 0.08 * stageIntensity;
+        ctx.fillStyle = beamColor1;
+        ctx.beginPath();
+        ctx.moveTo(spot3BaseX - 20, -10);
+        ctx.lineTo(spot3BaseX + 20, -10);
+        ctx.lineTo(spot3TargetX + (w * 0.16), spot3TargetY);
+        ctx.lineTo(spot3TargetX - (w * 0.16), spot3TargetY);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1.0;
     }
 
-    // 5. ESTELAS DE VELOCIDAD HIPERSÓNICAS (Cap a 18 estelas para máximo rendimiento)
-    if (mult >= 2) {
-      const targetCount = Math.min(18, 10 + mult * 2);
+    // 5. ESTELAS DE VELOCIDAD HIPERSÓNICAS (Agrupadas en 2 draw calls por color = 0 allocs/frame)
+    if (mult >= 2 && perfTier < 2) {
+      const targetCount = perfTier >= 1 ? 10 : Math.min(18, 10 + mult * 2);
       if (!this.speedStreaks) this.speedStreaks = [];
       while (this.speedStreaks.length < targetCount) {
         this.speedStreaks.push({
           angle: -0.85 + Math.random() * 1.70,
           speed: 1.8 + Math.random() * 2.6,
           progress: Math.random(),
-          len: 0.018 + Math.random() * 0.035, // Líneas cortas y electrizantes
+          len: 0.018 + Math.random() * 0.035,
           side: Math.random() > 0.5 ? 1 : -1,
-          col: Math.random() > 0.45 ? beamColor1 : beamColor2,
+          colIdx: Math.random() > 0.45 ? 0 : 1,
           thick: 1.1 + Math.random() * 2.0,
           lateralShift: (Math.random() - 0.5) * 0.25
         });
@@ -7481,8 +7514,10 @@ class BeatstarEngine {
       const yCenter = horizY;
       const radSpan = w * 0.88;
       const hSpan = h * 0.98;
-      const baseStreakAlpha = (0.32 + 0.12 * mult) * stageIntensity;
-      for (let i = 0; i < this.speedStreaks.length; i++) {
+      const baseStreakAlpha = Math.min(0.82, (0.30 + 0.10 * mult) * stageIntensity);
+      const streakLen = Math.min(targetCount, this.speedStreaks.length);
+
+      for (let i = 0; i < streakLen; i++) {
         const s = this.speedStreaks[i];
         s.progress += s.speed * stepFactor;
         if (s.progress > 1.0) {
@@ -7490,84 +7525,97 @@ class BeatstarEngine {
           s.speed = 1.8 + Math.random() * 2.6;
           s.len = 0.018 + Math.random() * 0.035;
           s.side = Math.random() > 0.5 ? 1 : -1;
-          s.col = Math.random() > 0.45 ? beamColor1 : beamColor2;
+          s.colIdx = Math.random() > 0.45 ? 0 : 1;
           s.lateralShift = (Math.random() - 0.5) * 0.25;
         }
-
         const p1 = s.progress;
         const p2 = Math.min(1.0, p1 + s.len);
-
         const startRad = 35 + p1 * radSpan;
         const endRad = 35 + p2 * radSpan;
         const latBase = w * (0.38 + s.lateralShift);
-
         const spread1 = 0.44 + 0.56 * p1;
-        const x1 = xCenter + s.side * (latBase + startRad * 0.45) * spread1;
-        const y1 = yCenter + Math.pow(p1, 1.35) * hSpan;
-
         const spread2 = 0.44 + 0.56 * p2;
-        const x2 = xCenter + s.side * (latBase + endRad * 0.45) * spread2;
-        const y2 = yCenter + Math.pow(p2, 1.35) * hSpan;
+        s._x1 = xCenter + s.side * (latBase + startRad * 0.45) * spread1;
+        s._y1 = yCenter + Math.pow(p1, 1.35) * hSpan;
+        s._x2 = xCenter + s.side * (latBase + endRad * 0.45) * spread2;
+        s._y2 = yCenter + Math.pow(p2, 1.35) * hSpan;
+      }
 
-        const streakAlpha = Math.sin(p1 * Math.PI) * baseStreakAlpha;
-        ctx.strokeStyle = hexToRgba(s.col || beamColor1, streakAlpha);
-        ctx.lineWidth = s.thick * (0.7 + 0.4 * p1);
+      ctx.lineWidth = 2.0;
+      ctx.globalAlpha = baseStreakAlpha * 0.78;
+      for (let cPass = 0; cPass < 2; cPass++) {
+        ctx.strokeStyle = cPass === 0 ? beamColor1 : beamColor2;
         ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
+        for (let i = 0; i < streakLen; i++) {
+          const s = this.speedStreaks[i];
+          if ((s.colIdx || 0) !== cPass) continue;
+          ctx.moveTo(s._x1, s._y1);
+          ctx.lineTo(s._x2, s._y2);
+        }
         ctx.stroke();
+      }
 
-        // Punta incandescente de la estela
-        ctx.fillStyle = hexToRgba('#ffffff', streakAlpha * 0.9);
+      if (perfTier === 0) {
+        ctx.fillStyle = '#ffffff';
+        ctx.globalAlpha = baseStreakAlpha * 0.72;
         ctx.beginPath();
-        ctx.arc(x2, y2, s.thick * 0.7, 0, Math.PI * 2);
+        for (let i = 0; i < streakLen; i++) {
+          const s = this.speedStreaks[i];
+          const rTip = s.thick * 0.65;
+          ctx.moveTo(s._x2 + rTip, s._y2);
+          ctx.arc(s._x2, s._y2, rTip, 0, Math.PI * 2);
+        }
         ctx.fill();
       }
+      ctx.globalAlpha = 1.0;
     }
 
-    // 5. MOTAS DE POLVO ESCÉNICO Y DESTELLOS FLOTANTES (Agrupadas en 3 bandas de opacidad = 3 draw calls)
-    if (!this.stageDustMotes || this.stageDustMotes.length === 0) {
-      this.stageDustMotes = [];
-      for (let i = 0; i < 28; i++) {
-        const aVal = 0.15 + Math.random() * 0.35;
-        this.stageDustMotes.push({
-          x: Math.random() * w,
-          y: Math.random() * h,
-          r: 1.0 + Math.random() * 2.4,
-          speed: 0.35 + Math.random() * 0.65,
-          phase: Math.random() * Math.PI * 2,
-          alpha: aVal,
-          band: aVal < 0.27 ? 0 : (aVal < 0.39 ? 1 : 2)
-        });
+    // 5. MOTAS DE POLVO ESCÉNICO Y DESTELLOS FLOTANTES (3 bandas de opacidad = 3 draw calls; omitidas en _perfTier >= 1)
+    if (perfTier === 0) {
+      if (!this.stageDustMotes || this.stageDustMotes.length === 0) {
+        this.stageDustMotes = [];
+        for (let i = 0; i < 24; i++) {
+          const aVal = 0.15 + Math.random() * 0.35;
+          this.stageDustMotes.push({
+            x: Math.random() * w,
+            y: Math.random() * h,
+            r: 1.0 + Math.random() * 2.2,
+            speed: 0.35 + Math.random() * 0.65,
+            phase: Math.random() * Math.PI * 2,
+            alpha: aVal,
+            band: aVal < 0.27 ? 0 : (aVal < 0.39 ? 1 : 2)
+          });
+        }
       }
-    }
 
-    const dustScale = Math.min(2.5, (this._frameDt || 0.00833) * 60);
-    const dustMultSpd = (mult >= 3 ? 1.5 : 1.0) * dustScale;
-    const dustTime = safePerfNow * 0.0016;
-    const dustArr = this.stageDustMotes;
-    for (let i = 0; i < dustArr.length; i++) {
-      const m = dustArr[i];
-      m.y -= m.speed * dustMultSpd;
-      m.x += Math.sin(m.phase + dustTime) * 0.5 * dustScale;
-      if (m.y < -10) {
-        m.y = h + 10;
-        m.x = Math.random() * w;
-      }
-    }
-    const pulseMul = 0.5 + 0.5 * beatPulse;
-    const bandAlphas = [0.21 * pulseMul, 0.33 * pulseMul, 0.44 * pulseMul];
-    for (let band = 0; band < 3; band++) {
-      ctx.fillStyle = hexToRgba(beamColor1, bandAlphas[band]);
-      ctx.beginPath();
+      const dustScale = Math.min(2.5, (this._frameDt || 0.00833) * 60);
+      const dustMultSpd = (mult >= 3 ? 1.5 : 1.0) * dustScale;
+      const dustTime = safePerfNow * 0.0016;
+      const dustArr = this.stageDustMotes;
       for (let i = 0; i < dustArr.length; i++) {
         const m = dustArr[i];
-        const mb = m.band !== undefined ? m.band : (m.alpha < 0.27 ? 0 : (m.alpha < 0.39 ? 1 : 2));
-        if (mb !== band) continue;
-        ctx.moveTo(m.x + m.r, m.y);
-        ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+        m.y -= m.speed * dustMultSpd;
+        m.x += Math.sin(m.phase + dustTime) * 0.5 * dustScale;
+        if (m.y < -10) {
+          m.y = h + 10;
+          m.x = Math.random() * w;
+        }
       }
-      ctx.fill();
+      const pulseMul = 0.5 + 0.5 * beatPulse;
+      ctx.fillStyle = beamColor1;
+      for (let band = 0; band < 3; band++) {
+        ctx.globalAlpha = (band === 0 ? 0.21 : (band === 1 ? 0.33 : 0.44)) * pulseMul;
+        ctx.beginPath();
+        for (let i = 0; i < dustArr.length; i++) {
+          const m = dustArr[i];
+          const mb = m.band !== undefined ? m.band : (m.alpha < 0.27 ? 0 : (m.alpha < 0.39 ? 1 : 2));
+          if (mb !== band) continue;
+          ctx.moveTo(m.x + m.r, m.y);
+          ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1.0;
     }
 
     // 6. REFLEJOS ESPECULARES EN EL SUELO BAJO LAS NOTAS (Optimizado: empieza en firstActiveNoteIndex y sin RadialGradient por frame)
@@ -9414,59 +9462,65 @@ class BeatstarEngine {
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = visAlpha;
 
-    const numBeams = 8;
+    const perfTier = this._perfTier || 0;
+    const numBeams = perfTier >= 2 ? 4 : (perfTier >= 1 ? 6 : 8);
     const beamLength = Math.max(w, h) * 1.30;
     const beamPalette = GLOBAL_BEAM_PALETTE;
+    if (!this._beamRgbStrings) {
+      this._beamRgbStrings = beamPalette.map(rgb => `rgb(${rgb.r},${rgb.g},${rgb.b})`);
+    }
+    const beamRgbStrings = this._beamRgbStrings;
+    const beamIntensity = (0.18 + 0.10 * beatPulse) * visAlpha;
+    const halfSpreadY = 0.07514 * beamLength * 0.72;
+    const beamReach = beamLength * 0.72;
 
-    // 1. HACES DE LUZ VOLUMÉTRICOS GIRATORIOS (Optimizado GPU: 0 Gradient Allocs por frame)
+    // 1. HACES DE LUZ VOLUMÉTRICOS GIRATORIOS (Zero-GC: sin template strings por frame)
+    ctx.globalAlpha = beamIntensity;
     for (let b = 0; b < numBeams; b++) {
       const angle = rot * 0.90 + (b * (Math.PI * 2 / numBeams));
-      const rgb = beamPalette[b % beamPalette.length];
-      const beamSpread = 0.075;
-      const beamIntensity = (0.18 + 0.10 * beatPulse);
-
       ctx.save();
       ctx.translate(ballX, ballY);
       ctx.rotate(angle);
-
-      ctx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${beamIntensity.toFixed(3)})`;
+      ctx.fillStyle = beamRgbStrings[b % beamRgbStrings.length];
       ctx.beginPath();
       ctx.moveTo(0, 0);
-      ctx.lineTo(beamLength * 0.72, -Math.tan(beamSpread) * beamLength * 0.72);
-      ctx.lineTo(beamLength * 0.72, Math.tan(beamSpread) * beamLength * 0.72);
+      ctx.lineTo(beamReach, -halfSpreadY);
+      ctx.lineTo(beamReach, halfSpreadY);
       ctx.closePath();
       ctx.fill();
       ctx.restore();
     }
 
-    // 2. RESPLANDOR DIFUMINADO DE LUCES DE COLORES (Optimizado GPU: 0 Gradient Allocs por frame)
-    const numGlowSpots = 6;
-    for (let s = 0; s < numGlowSpots; s++) {
-      const spotAngle = rot * 1.1 + (s * (Math.PI * 2 / numGlowSpots));
-      const sinA = Math.sin(spotAngle);
-      const cosA = Math.cos(spotAngle);
-      if (cosA <= -0.2) continue;
+    // 2. RESPLANDOR DIFUMINADO DE LUCES DE COLORES (Zero-GC)
+    if (perfTier < 2) {
+      const numGlowSpots = perfTier >= 1 ? 4 : 6;
+      for (let s = 0; s < numGlowSpots; s++) {
+        const spotAngle = rot * 1.1 + (s * (Math.PI * 2 / numGlowSpots));
+        const sinA = Math.sin(spotAngle);
+        const cosA = Math.cos(spotAngle);
+        if (cosA <= -0.2) continue;
 
-      const progress = 0.25 + 0.65 * ((sinA + 1) * 0.5);
-      const spotY = (h * 0.20) + (h * 0.65) * progress;
-      const spotX = (w * 0.5) + (w * 0.44) * sinA;
-      const spotRad = (20 + 28 * progress) * (1.0 + beatPulse * 0.20);
-      const rgb = beamPalette[(s + 1) % beamPalette.length];
-      const spotAlpha = (0.18 + 0.08 * Math.sin(nowSec * 3.5 + s * 1.7)) * (1.0 + beatPulse * 0.25);
+        const progress = 0.25 + 0.65 * ((sinA + 1) * 0.5);
+        const spotY = (h * 0.20) + (h * 0.65) * progress;
+        const spotX = (w * 0.5) + (w * 0.44) * sinA;
+        const spotRad = (20 + 28 * progress) * (1.0 + beatPulse * 0.20);
+        const spotAlpha = (0.18 + 0.08 * Math.sin(nowSec * 3.5 + s * 1.7)) * (1.0 + beatPulse * 0.25) * visAlpha;
 
-      ctx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${(spotAlpha * 0.45).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(spotX, spotY, spotRad, 0, Math.PI * 2);
-      ctx.fill();
+        ctx.fillStyle = beamRgbStrings[(s + 1) % beamRgbStrings.length];
+        ctx.globalAlpha = spotAlpha * 0.45;
+        ctx.beginPath();
+        ctx.arc(spotX, spotY, spotRad, 0, Math.PI * 2);
+        ctx.fill();
 
-      ctx.fillStyle = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${(spotAlpha * 0.85).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(spotX, spotY, spotRad * 0.45, 0, Math.PI * 2);
-      ctx.fill();
+        ctx.globalAlpha = spotAlpha * 0.85;
+        ctx.beginPath();
+        ctx.arc(spotX, spotY, spotRad * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
-    // 3. MOTAS BRILLANTES DE ESPEJO
-    if (this.discoBall.specks && this.discoBall.specks.length > 0) {
+    // 3. MOTAS BRILLANTES DE ESPEJO (Omitidas en _perfTier >= 1)
+    if (perfTier === 0 && this.discoBall.specks && this.discoBall.specks.length > 0) {
       const speckCount = Math.min(12, this.discoBall.specks.length);
       for (let i = 0; i < speckCount; i++) {
         const sp = this.discoBall.specks[i];
@@ -9479,12 +9533,12 @@ class BeatstarEngine {
 
         if (sx < 0 || sx > w || sy < 0 || sy > h) continue;
 
-        const rgb = beamPalette[sp.colorIdx % beamPalette.length];
         const shimmer = 0.6 + 0.4 * Math.sin(nowSec * sp.shimmerSpeed + sp.shimmerPhase);
         const rad = (sp.size * 0.65) * (1.0 + beatPulse * 0.2);
-        const alpha = Math.min(0.40, sp.brightness * shimmer * (0.22 + beatPulse * 0.18));
+        const alpha = Math.min(0.40, sp.brightness * shimmer * (0.22 + beatPulse * 0.18)) * visAlpha;
 
-        ctx.fillStyle = 'rgba(' + rgb.r + ', ' + rgb.g + ', ' + rgb.b + ', ' + alpha.toFixed(3) + ')';
+        ctx.fillStyle = beamRgbStrings[sp.colorIdx % beamRgbStrings.length];
+        ctx.globalAlpha = alpha;
         ctx.beginPath();
         ctx.arc(sx, sy, rad, 0, Math.PI * 2);
         ctx.fill();
@@ -16713,11 +16767,14 @@ class BeatstarEngine {
       railGlowCol = '#ffd700';
     }
 
-    // Actualizar portal del artista al compás del BPM con filtro de umbral para no tocar el DOM 120 veces/seg
-    if (!this.hudArtistPortalEl) this.hudArtistPortalEl = document.getElementById('hudArtistPortal');
-    if (this.hudArtistPortalEl && Math.abs(beatPulse - (this._lastPortalPulse || 0)) > 0.018) {
-      this._lastPortalPulse = beatPulse;
-      this.hudArtistPortalEl.style.transform = `scale(${(1 + beatPulse * 0.12).toFixed(3)})`;
+    // Actualizar portal del artista cadenciado a ~15 Hz (y omitido en _perfTier >= 1) para evitar style recalc 120 veces/seg
+    if ((this._perfTier || 0) === 0) {
+      if (!this.hudArtistPortalEl) this.hudArtistPortalEl = document.getElementById('hudArtistPortal');
+      if (this.hudArtistPortalEl && (safePerfNow - (this._lastPortalDomMs || 0)) >= 66 && Math.abs(beatPulse - (this._lastPortalPulse || 0)) > 0.035) {
+        this._lastPortalPulse = beatPulse;
+        this._lastPortalDomMs = safePerfNow;
+        this.hudArtistPortalEl.style.transform = `scale3d(${(1 + beatPulse * 0.12).toFixed(3)},${(1 + beatPulse * 0.12).toFixed(3)},1)`;
+      }
     }
 
     ctx.save();
@@ -17108,17 +17165,25 @@ class BeatstarEngine {
         ctx.closePath();
         ctx.fill();
 
-        // B. Líneas de compás en perspectiva 3D (se desvanecen suavemente hacia el horizonte)
+        // B. Líneas de compás en perspectiva 3D agrupadas en 3 pases estáticos (de 18 strokes + 18 string allocs a 3 strokes Zero-GC)
         const numRungs = 20;
-        for (let r = 2; r < numRungs; r++) {
-          const p = Math.pow(r / numRungs, 2.25);
-          const ry = horizonY + (bottomY - horizonY) * p;
-          const rungAlpha = Math.min(0.16, p * 0.18);
-          ctx.strokeStyle = `rgba(71, 85, 105, ${rungAlpha.toFixed(3)})`;
-          ctx.lineWidth = 0.8 + p * 0.7;
+        const rungSpan = bottomY - horizonY;
+        const rungBands = [
+          { from: 2, to: 8, style: 'rgba(71, 85, 105, 0.04)', width: 0.9 },
+          { from: 8, to: 14, style: 'rgba(71, 85, 105, 0.09)', width: 1.15 },
+          { from: 14, to: numRungs, style: 'rgba(71, 85, 105, 0.15)', width: 1.4 }
+        ];
+        for (let bIdx = 0; bIdx < 3; bIdx++) {
+          const band = rungBands[bIdx];
+          ctx.strokeStyle = band.style;
+          ctx.lineWidth = band.width;
           ctx.beginPath();
-          ctx.moveTo(getBoundaryX(0, ry) + 2, ry);
-          ctx.lineTo(getBoundaryX(nLanes, ry) - 2, ry);
+          for (let r = band.from; r < band.to; r++) {
+            const p = Math.pow(r / numRungs, 2.25);
+            const ry = horizonY + rungSpan * p;
+            ctx.moveTo(getBoundaryX(0, ry) + 2, ry);
+            ctx.lineTo(getBoundaryX(nLanes, ry) - 2, ry);
+          }
           ctx.stroke();
         }
 
@@ -31255,6 +31320,10 @@ class BeatstarEngine {
         this.animFrameId = null;
       }
       this.isRunning = true;
+      this._perfTier = 0;
+      this._perfEmaMs = 3.5;
+      this._perfSlowFrames = 0;
+      this._perfFastFrames = 0;
       let lastTime = performance.now();
 
       const loop = (now) => {
@@ -31265,6 +31334,7 @@ class BeatstarEngine {
         const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
         lastTime = now;
         this._frameNow = now;
+        const workStart = performance.now();
 
         try {
           this.update(dt, now);
@@ -31282,6 +31352,27 @@ class BeatstarEngine {
             if (typeof this.ctx.setTransform === 'function') {
               const dpr = this.dpr || (typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1;
               this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            }
+          }
+        }
+
+        // Gobernador adaptativo de presupuesto de frame (120 FPS = 8.33ms): recorta efectos secundarios si la GPU/CPU se satura
+        const workMs = performance.now() - workStart;
+        if (workMs > 0 && workMs < 80) {
+          this._perfEmaMs = this._perfEmaMs * 0.90 + workMs * 0.10;
+          if (this._perfEmaMs > 7.4 || dt > 0.022) {
+            this._perfSlowFrames++;
+            this._perfFastFrames = 0;
+            if (this._perfSlowFrames >= 20 && this._perfTier < 2) {
+              this._perfTier++;
+              this._perfSlowFrames = 0;
+            }
+          } else if (this._perfEmaMs < 3.8 && dt < 0.014) {
+            this._perfFastFrames++;
+            this._perfSlowFrames = 0;
+            if (this._perfFastFrames >= 160 && this._perfTier > 0) {
+              this._perfTier--;
+              this._perfFastFrames = 0;
             }
           }
         }

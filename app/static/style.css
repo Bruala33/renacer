@@ -4860,6 +4860,44 @@ body {
   pointer-events: auto !important;
 }
 
+/* =========================================================
+   BLOQUEO COMPOSITOR 120 FPS DURANTE PARTIDA (WEB + ANDROID)
+   Elimina backdrop-filter y animaciones CSS de menús ocultos
+   mientras el canvas de Piano corre a 120 FPS.
+   ========================================================= */
+body.gameplay-active #gameCanvas.active-game {
+  contain: layout style;
+  will-change: transform;
+}
+
+body.gameplay-active #searchScreen,
+body.gameplay-active #searchScreen *,
+body.gameplay-active #spotifyMiniPlayer,
+body.gameplay-active #spotifyMiniPlayer *,
+body.gameplay-active #nowPlayingTurntableModal,
+body.gameplay-active #nowPlayingTurntableModal *,
+body.gameplay-active #granFortunaModal,
+body.gameplay-active #granFortunaModal *,
+body.gameplay-active #earArcadeModal,
+body.gameplay-active #earArcadeModal *,
+body.gameplay-active #dailyVideoPokerModal,
+body.gameplay-active #dailyVideoPokerModal * {
+  animation: none !important;
+  transition: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: none !important;
+}
+
+body.gameplay-active [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body.gameplay-active #fixedTopHud {
+  contain: layout style;
+}
+
 /* ==========================================================================
    VINTAGE LAS VEGAS GRAND PIANO & SPOTIFY-STYLE DISCOVERY / LIBRARY / SETTINGS
    ========================================================================== */

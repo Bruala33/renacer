@@ -1420,10 +1420,10 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
 
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 95,
-    version_name: '9.5.0',
-    release_notes: 'Piano Community: Oído Arcade diario, Karaoke neuronal local, máquina gachapon mejorada y caché sincronizada.',
-    download_url: '/download/apk?v=95.0',
+    version_code: 98,
+    version_name: '9.8.0',
+    release_notes: 'Piano Community: Motor de 120 FPS optimizado para teclas magicas de YouTube y todas las fuentes de audio en Web y App, sin tirones y con consumo minimo en servidor.',
+    download_url: '/download/apk?v=98.0',
   });
 });
 
@@ -1866,6 +1866,14 @@ app.all(['/api/proxy', '/api/v1/download/proxy'], async (req, res) => {
   try {
     const decodedUrl = decodeURIComponent(targetUrl);
     const method = req.method === 'POST' ? 'POST' : 'GET';
+
+    // Escudo Cero-Cuota Render: nunca reenviar streams pesados de audio o archivos binarios a traves de Render
+    if (process.env.RENDER && method === 'GET' && /(?:\.(?:mp3|m4a|ogg|wav|flac|aac|osz|sng|zip|apk|onnx|wasm)(?:$|\?)|sndcdn\.com|googlevideo\.com|files\.enchor\.us|cdn\.beatsaver\.com|catboy\.best|nerinyan\.moe|osu\.direct|github\.com\/[^/]+\/[^/]+\/releases)/i.test(decodedUrl)) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.redirect(302, `https://drive-proxi.jocomomolobruno.workers.dev/?url=${encodeURIComponent(decodedUrl)}`);
+    }
+
     const forwardHeaders = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
       'Accept': '*/*',
@@ -2761,6 +2769,12 @@ app.get('/api/v1/community/charts/:id/audio', (req, res) => {
 
   for (const p of candidates) {
     if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+      if (process.env.RENDER && p.startsWith(SONGS_DIR)) {
+        const relSongPath = path.relative(SONGS_DIR, p).replace(/\\/g, '/');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.redirect(302, `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/app/static/songs/${relSongPath}`);
+      }
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Cache-Control', 'public, max-age=86400');
@@ -2781,6 +2795,13 @@ app.get(['/api/v1/download/osu/:setId', '/api/v1/osu/download/:setId'], async (r
   const rawId = (req.params.setId || '').toString().replace(/^osu_/, '').trim();
   if (!rawId || !/^\d+$/.test(rawId)) {
     return res.status(400).json({ error: 'ID de beatmap de osu! inválido' });
+  }
+
+  // En Render: redirigir al mirror externo via Cloudflare Worker CORS (0 bytes de cuota Render)
+  if (process.env.RENDER) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.redirect(302, `https://drive-proxi.jocomomolobruno.workers.dev/?url=${encodeURIComponent(`https://catboy.best/d/${rawId}n`)}`);
   }
 
   // 0. Servir al instante si está en la caché LRU en memoria del servidor
@@ -2871,6 +2892,11 @@ app.get(['/api/v1/download/clonehero/:md5', '/api/v1/clonehero/download/:md5'], 
   }
 
   const enchorUrl = `https://files.enchor.us/${md5}.sng`;
+  if (process.env.RENDER) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.redirect(302, `https://drive-proxi.jocomomolobruno.workers.dev/?url=${encodeURIComponent(enchorUrl)}`);
+  }
   try {
     const resp = await fetch(enchorUrl, {
       headers: {
@@ -2907,6 +2933,11 @@ app.get(['/api/v1/download/beatsaver/:hash', '/api/v1/beatsaver/download/:hash']
   }
 
   const bsUrl = `https://cdn.beatsaver.com/${hash}.zip`;
+  if (process.env.RENDER) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.redirect(302, `https://drive-proxi.jocomomolobruno.workers.dev/?url=${encodeURIComponent(bsUrl)}`);
+  }
   try {
     const resp = await fetch(bsUrl, {
       headers: {
@@ -9369,6 +9400,55 @@ app.get(['/', '/game.html', '/index.html'], (req, res) => {
   }
   res.status(404).send('index.html no encontrado.');
 });
+
+// Escudo Cero-Cuota Render: redirigir modelos ONNX (42MB), ORT-WASM (22MB), vendor JS,
+// audios estaticos (20MB) e imagenes pesadas a CDN externos gratuitos (0 bytes de trafico Render).
+if (process.env.RENDER) {
+  const HEAVY_PNG_SET = new Set([
+    '/preview.png',
+    '/piano_community_banner.png',
+    '/logo.png',
+    '/icon.png',
+    '/icon-512.png',
+    '/app_logo.png'
+  ]);
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const cleanPath = req.path.replace(/^\/static\//, '/');
+
+    if (cleanPath.startsWith('/assets/models/')) {
+      const m = cleanPath.match(/^\/assets\/models\/([^/]+)\/([^/]+)\/(.+)$/);
+      if (m) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.redirect(302, `https://huggingface.co/${m[1]}/${m[2]}/resolve/main/${m[3]}`);
+      }
+    }
+
+    if (cleanPath.startsWith('/assets/vendor/transformers/')) {
+      const filePart = cleanPath.slice('/assets/vendor/transformers/'.length);
+      if (filePart) {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.redirect(302, `https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/${filePart}`);
+      }
+    }
+
+    if (cleanPath.startsWith('/assets/vendor/') || HEAVY_PNG_SET.has(cleanPath)) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.redirect(302, `https://cdn.jsdelivr.net/gh/${GITHUB_REPO}@${GITHUB_BRANCH}/app/static${cleanPath}`);
+    }
+
+    if ((cleanPath.startsWith('/assets/') || cleanPath.startsWith('/songs/')) && /\.(?:mp3|ogg|wav|m4a)$/i.test(cleanPath)) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      return res.redirect(302, `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/app/static${cleanPath}`);
+    }
+
+    next();
+  });
+}
 
 // Intercept compressible text assets (.js, .css, .html, .json, .svg) before express.static
 app.use((req, res, next) => {
