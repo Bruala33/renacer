@@ -1420,10 +1420,10 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
 
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 98,
-    version_name: '9.8.0',
-    release_notes: 'Piano Community: Motor de 120 FPS optimizado para teclas magicas de YouTube y todas las fuentes de audio en Web y App, sin tirones y con consumo minimo en servidor.',
-    download_url: '/download/apk?v=98.0',
+    version_code: 99,
+    version_name: '9.9.0',
+    release_notes: 'Piano Community: Correccion completa de carga de estilos, logo y recursos en la version web con cache permanente de trafico minimo en servidor.',
+    download_url: '/download/apk?v=99.0',
   });
 });
 
@@ -1797,17 +1797,12 @@ app.all(['/download/apk', '/api/v1/app/download_apk', '/PianoCommunity.apk', '/s
     });
     const { apkPath, stat } = validApks[0];
 
-    // En Render, redirigir SIEMPRE a GitHub CDN para ahorrar 30-94 MB de cuota Render por cada descarga de APK
-    if (process.env.RENDER && !req.query.force_render_apk) {
+    // En Render, redirigir a GitHub CDN cuando este verificado y accesible para ahorrar cuota Render
+    if (process.env.RENDER && !req.query.force_render_apk && !req.query.local) {
       const verifiedCdnUrl = await getVerifiedGithubCdnApkUrl(stat.size);
       if (verifiedCdnUrl) {
         res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
         return res.redirect(302, verifiedCdnUrl);
-      }
-      // Si el probe no confirmó tamaño exacto por latencia, redirigir igualmente al raw oficial de GitHub para proteger la cuota de 5 GB
-      if (!req.query.local) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-        return res.redirect(302, `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/app/static/PianoCommunity.apk`);
       }
     }
 
@@ -2769,15 +2764,9 @@ app.get('/api/v1/community/charts/:id/audio', (req, res) => {
 
   for (const p of candidates) {
     if (fs.existsSync(p) && fs.statSync(p).isFile()) {
-      if (process.env.RENDER && p.startsWith(SONGS_DIR)) {
-        const relSongPath = path.relative(SONGS_DIR, p).replace(/\\/g, '/');
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        return res.redirect(302, `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/app/static/songs/${relSongPath}`);
-      }
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       return res.sendFile(p);
     }
   }
@@ -9401,17 +9390,10 @@ app.get(['/', '/game.html', '/index.html'], (req, res) => {
   res.status(404).send('index.html no encontrado.');
 });
 
-// Escudo Cero-Cuota Render: redirigir modelos ONNX (42MB), ORT-WASM (22MB), vendor JS,
-// audios estaticos (20MB) e imagenes pesadas a CDN externos gratuitos (0 bytes de trafico Render).
+// Escudo Cero-Cuota Render: redirigir modelos ONNX (42MB) y ORT-WASM (22MB) a CDN publicos verificados.
+// Los assets locales de UI (tailwind, jszip, three, PNGs y audio) se sirven directamente con Brotli + immutable + Service Worker MEDIA_CACHE
+// para garantizar carga 100% fiable en todos los navegadores moviles y 0 bytes en visitas repetidas.
 if (process.env.RENDER) {
-  const HEAVY_PNG_SET = new Set([
-    '/preview.png',
-    '/piano_community_banner.png',
-    '/logo.png',
-    '/icon.png',
-    '/icon-512.png',
-    '/app_logo.png'
-  ]);
   app.use((req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     const cleanPath = req.path.replace(/^\/static\//, '/');
@@ -9434,18 +9416,6 @@ if (process.env.RENDER) {
       }
     }
 
-    if (cleanPath.startsWith('/assets/vendor/') || HEAVY_PNG_SET.has(cleanPath)) {
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      return res.redirect(302, `https://cdn.jsdelivr.net/gh/${GITHUB_REPO}@${GITHUB_BRANCH}/app/static${cleanPath}`);
-    }
-
-    if ((cleanPath.startsWith('/assets/') || cleanPath.startsWith('/songs/')) && /\.(?:mp3|ogg|wav|m4a)$/i.test(cleanPath)) {
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      return res.redirect(302, `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/app/static${cleanPath}`);
-    }
-
     next();
   });
 }
@@ -9457,11 +9427,14 @@ app.use((req, res, next) => {
   const ext = path.extname(cleanPath).toLowerCase();
   if (ext === '.js' || ext === '.css' || ext === '.html' || ext === '.json' || ext === '.svg') {
     const candidate = path.join(STATIC_DIR, cleanPath);
+    const isServiceWorker = cleanPath === '/sw.js';
     const hasVersionQuery = Boolean(req.query && req.query.v);
     const isVendorAsset = cleanPath.startsWith('/assets/vendor/');
-    const cachePolicy = (ext !== '.html' && (hasVersionQuery || isVendorAsset))
-      ? 'public, max-age=31536000, immutable'
-      : 'public, max-age=0, must-revalidate';
+    const cachePolicy = isServiceWorker
+      ? 'no-cache, must-revalidate'
+      : (ext !== '.html' && (hasVersionQuery || isVendorAsset))
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=0, must-revalidate';
     if (candidate.startsWith(STATIC_DIR) && serveCompressedTextFile(req, res, candidate, cachePolicy)) {
       return;
     }
