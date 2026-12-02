@@ -1133,6 +1133,39 @@
     return { targetMhz, startMhz, decoys, driftPhase };
   }
 
+  // Randomize where true 100% pitch hides along the blind fader (from far left 5% to far right 95%)
+  // so players must rely on their ear rather than dragging to dead center.
+  function generateBlindPitchLayout(rngFn) {
+    const rnd = typeof rngFn === 'function' ? rngFn : Math.random;
+    const spanPct = 46.0;
+    const targetNorm = 0.05 + rnd() * 0.90;
+    const minPct = Math.round((100.0 - targetNorm * spanPct) * 10) / 10;
+    const maxPct = Math.round((minPct + spanPct) * 10) / 10;
+
+    const leftLo = minPct + 2.0;
+    const leftHi = Math.min(maxPct - 2.0, 89.0);
+    const rightLo = Math.max(minPct + 2.0, 111.0);
+    const rightHi = maxPct - 2.0;
+    const leftLen = Math.max(0, leftHi - leftLo);
+    const rightLen = Math.max(0, rightHi - rightLo);
+    const totalLen = leftLen + rightLen;
+
+    let startPct = 100.0;
+    if (totalLen > 0.5) {
+      const pick = rnd() * totalLen;
+      const raw = pick < leftLen ? (leftLo + pick) : (rightLo + (pick - leftLen));
+      startPct = Math.round(raw * 10) / 10;
+    } else {
+      startPct = Math.abs(100.0 - minPct) >= Math.abs(maxPct - 100.0) ? leftLo : rightHi;
+    }
+    startPct = clamp(startPct, minPct + 1.0, maxPct - 1.0);
+    return {
+      minPct,
+      maxPct,
+      detuneRate: startPct / 100
+    };
+  }
+
   function createReversedSliceBuffer(ctx, srcBuffer, startSec, spanSec = 18) {
     const sr = srcBuffer.sampleRate || 44100;
     const maxStart = Math.max(0, srcBuffer.duration - Math.min(6, srcBuffer.duration * 0.5));
@@ -1516,6 +1549,8 @@
     // Trial-specific states
     _pitchStartRate: 1.0,
     _pitchCurrentRate: 1.0,
+    _pitchMinRate: 0.65,
+    _pitchMaxRate: 1.35,
     _reverseFlipUsed: false,
     _reverseFlipActive: false,
     _chipmunkStartRate: 1.82,
@@ -3255,9 +3290,10 @@
         // Deterministic initial parameters for skill/random trials so every player gets identical setup
         const seedParams = {};
         if (trialId === 'pitch') {
-          seedParams.detuneRate = rng() < 0.5
-            ? (0.72 + rng() * 0.12)
-            : (1.16 + rng() * 0.14);
+          const pitchLayout = generateBlindPitchLayout(rng);
+          seedParams.minPct = pitchLayout.minPct;
+          seedParams.maxPct = pitchLayout.maxPct;
+          seedParams.detuneRate = pitchLayout.detuneRate;
         } else if (trialId === 'chipmunk') {
           seedParams.isGiant = rng() < 0.5;
         } else if (trialId === 'tuner') {
@@ -6077,11 +6113,21 @@
       // 1. CLAVA EL TONO
       if (trialId === 'pitch') {
         const sp = this._isDailyMatch ? (this._dailyPlan?.rounds?.[this._roundIndex]?.seedParams || null) : null;
-        const detuneRate = (sp && Number.isFinite(sp.detuneRate))
-          ? sp.detuneRate
-          : (Math.random() < 0.5
-            ? (0.72 + Math.random() * 0.12)
-            : (1.16 + Math.random() * 0.14));
+        const hasSeedLayout = Boolean(
+          sp &&
+          Number.isFinite(sp.detuneRate) &&
+          Number.isFinite(sp.minPct) &&
+          Number.isFinite(sp.maxPct) &&
+          sp.maxPct > sp.minPct + 10
+        );
+        const pitchLayout = hasSeedLayout
+          ? { minPct: sp.minPct, maxPct: sp.maxPct, detuneRate: sp.detuneRate }
+          : generateBlindPitchLayout(Math.random);
+        const minPct = pitchLayout.minPct;
+        const maxPct = pitchLayout.maxPct;
+        const detuneRate = clamp(pitchLayout.detuneRate, minPct / 100, maxPct / 100);
+        this._pitchMinRate = minPct / 100;
+        this._pitchMaxRate = maxPct / 100;
         this._pitchStartRate = detuneRate;
         this._pitchCurrentRate = detuneRate;
 
@@ -6097,21 +6143,21 @@
         this._roundSource = src;
         this._roundNodes.push(src);
 
-        this._setPrompt('Clava el tono original', `${track.title} · Ajusta el fader a ciegas sin ver el %`);
+        this._setPrompt('Clava el tono original', `${track.title} · El tono real puede estar en cualquier punto del dial`);
         document.getElementById('eaTelemetryLabel').textContent = 'AFINACION CIEGA';
 
         const zone = document.getElementById('eaInteractionZone');
         zone.innerHTML = `
           <div class="ea-pitch-panel">
             <div class="ea-pitch-scale-labels">
-              <span>GRAVE</span>
-              <span>OBJETIVO OCULTO</span>
-              <span>AGUDO</span>
+              <span>MAS GRAVE</span>
+              <span>POSICION ALEATORIA</span>
+              <span>MAS AGUDO</span>
             </div>
             <div class="ea-pitch-fader-row">
               <button type="button" id="eaPitchMinus" class="ea-step-btn" title="Bajar 1%">-</button>
               <div class="ea-pitch-slider-wrap">
-                <input type="range" id="eaPitchSlider" class="ea-pitch-slider" min="65" max="135" step="0.4" value="${(detuneRate * 100).toFixed(1)}">
+                <input type="range" id="eaPitchSlider" class="ea-pitch-slider" min="${minPct.toFixed(1)}" max="${maxPct.toFixed(1)}" step="0.4" value="${(detuneRate * 100).toFixed(1)}">
               </div>
               <button type="button" id="eaPitchPlus" class="ea-step-btn" title="Subir 1%">+</button>
             </div>
@@ -6121,7 +6167,7 @@
 
         const slider = document.getElementById('eaPitchSlider');
         const applySlider = val => {
-          const clamped = clamp(Number(val) || 100, 65, 135);
+          const clamped = clamp(Number(val) || 100, minPct, maxPct);
           slider.value = clamped.toFixed(1);
           this._pitchCurrentRate = clamped / 100;
           if (this._roundSource) {
@@ -8273,16 +8319,17 @@
       const ok = errRatio <= diff.pitchPass;
       const perfect = errRatio <= diff.pitchPerfect;
       let pts = 0, verdict = '', sfx = 'wrong';
+      const signedLabel = `${signedPct >= 0 ? '+' : '-'}${errPct}%`;
       if (perfect) {
         pts = Math.round(1080 * diff.scoreMult);
-        verdict = `CLAVADO (${signedPct >= 0 ? '+' : ''}${errPct}%) · +${pts}`;
+        verdict = `CLAVADO (${signedLabel}) · +${pts}`;
         sfx = 'perfect';
       } else if (ok) {
         pts = Math.max(260, Math.round((780 - errRatio * 6500) * diff.scoreMult));
-        verdict = `AFINADO (${signedPct >= 0 ? '+' : ''}${errPct}%) · +${pts}`;
+        verdict = `AFINADO (${signedLabel}) · +${pts}`;
         sfx = 'correct';
       } else {
-        verdict = `DESVIADO ${signedPct >= 0 ? '+' : ''}${errPct}%`;
+        verdict = `DESVIADO ${signedLabel}`;
       }
 
       if (this._roundSource && this._audioCtx) {
@@ -9202,10 +9249,14 @@
       ctx.lineCap = 'round';
       ctx.beginPath(); ctx.arc(cx, cy, r, Math.PI * 1.12, Math.PI * 1.88); ctx.stroke();
 
+      const minR = Number.isFinite(this._pitchMinRate) ? this._pitchMinRate : 0.65;
+      const maxR = Number.isFinite(this._pitchMaxRate) && this._pitchMaxRate > minR + 0.05 ? this._pitchMaxRate : 1.35;
+      const spanR = Math.max(0.1, maxR - minR);
+
       for (let i = 0; i <= 16; i++) {
         const a = Math.PI * (1.12 + (i / 16) * 0.76);
         const major = i % 4 === 0;
-        ctx.strokeStyle = (i === 8 && this._roundPhase === 'resolved') ? '#4ade80' : 'rgba(229, 193, 108, 0.35)';
+        ctx.strokeStyle = 'rgba(229, 193, 108, 0.35)';
         ctx.lineWidth = major ? 1.8 : 1;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(a) * (r - (major ? 12 : 7)), cy + Math.sin(a) * (r - (major ? 12 : 7)));
@@ -9213,7 +9264,33 @@
         ctx.stroke();
       }
 
-      const norm = clamp((this._pitchCurrentRate - 0.65) / 0.70, 0, 1);
+      // Reveal the randomized true 100% pitch position on the arc only after locking/resolving
+      if (this._roundPhase === 'resolved') {
+        const targetNorm = clamp((1.0 - minR) / spanR, 0, 1);
+        const targetAngle = Math.PI * (1.12 + targetNorm * 0.76);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(74, 222, 128, 0.45)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(targetAngle) * (r + 6), cy + Math.sin(targetAngle) * (r + 6));
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#4ade80';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(targetAngle) * (r - 15), cy + Math.sin(targetAngle) * (r - 15));
+        ctx.lineTo(cx + Math.cos(targetAngle) * (r + 8), cy + Math.sin(targetAngle) * (r + 8));
+        ctx.stroke();
+        ctx.fillStyle = '#4ade80';
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(targetAngle) * (r + 11), cy + Math.sin(targetAngle) * (r + 11), 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      const norm = clamp((this._pitchCurrentRate - minR) / spanR, 0, 1);
       const angle = Math.PI * (1.12 + norm * 0.76);
       ctx.strokeStyle = '#e5c16c';
       ctx.lineWidth = 2.6;

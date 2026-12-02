@@ -9,7 +9,7 @@ STATIC_DIR = os.path.join(ROOT_DIR, "app", "static")
 ANDROID_WWW_DIR = os.path.join(ROOT_DIR, "app", "src", "main", "assets", "www")
 LEGACY_DUP_WWW_DIR = os.path.join(ROOT_DIR, "android", "app", "src", "main", "assets", "www")
 
-EXCLUDE_NAMES = {"PianoCommunity.apk", "downloads", "__pycache__", "game.html"}
+EXCLUDE_NAMES = {"PianoCommunity.apk", "downloads", "__pycache__", "game.html", "trailer.html"}
 
 
 def sync_web_to_android_assets():

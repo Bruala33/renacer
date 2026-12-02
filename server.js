@@ -1420,10 +1420,10 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
 
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 105,
-    version_name: '10.5.0',
-    release_notes: 'Piano Community v10.5.0: Carga real de portadas y fondos difuminados para todas las canciones del Buscador, Biblioteca, Favoritos y Playlists con cache local persistente y cero trafico extra a Render.',
-    download_url: '/download/apk?v=105.0',
+    version_code: 106,
+    version_name: '10.6.0',
+    release_notes: 'Piano Community v10.6.0: Rango ciego aleatorio en Clava el tono original de Oido Arcade (el tono real ahora puede esconderse en cualquier punto del dial, incluidos los extremos) y estudio generador de trailer viral 9:16 en /trailer.html.',
+    download_url: '/download/apk?v=106.0',
   });
 });
 

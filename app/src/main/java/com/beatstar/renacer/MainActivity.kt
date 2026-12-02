@@ -331,7 +331,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         cleanupWebViewVariationsSeed(this)
         super.onCreate(savedInstanceState)
-        val currentAssetEpoch = "v127.0"
+        val currentAssetEpoch = "v128.0"
         val epochChanged = purgeStaleWebViewAssetsIfNeeded(currentAssetEpoch)
         ensureWebViewCacheDirectories()
 
@@ -582,7 +582,7 @@ class MainActivity : AppCompatActivity() {
                 .putString("asset_epoch", currentAssetEpoch)
                 .apply()
         }
-        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=127.0")
+        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=128.0")
         hideSystemUI()
     }
 
@@ -887,7 +887,7 @@ class MainActivity : AppCompatActivity() {
                     pInfo.versionCode
                 }
             } catch (e: Exception) {
-                105
+                106
             }
         }
 
