@@ -5577,10 +5577,11 @@
           }
         }
         if (!second) {
+          const playlistOnly = !this._isDailyMatch && this._popularityMode === 'playlist' && this._matchTracksQueue.length > 0;
           for (const [k, packed] of this._decodedCache.entries()) {
             if (packed && packed.buffer && packed.buffer !== audioData.buffer) {
               const foundTrack = this._matchTracksQueue.find(t => String(t.id || trackSig(t)) === k)
-                || this._allCatalogCache.find(t => String(t.id || trackSig(t)) === k);
+                || (playlistOnly ? null : this._allCatalogCache.find(t => String(t.id || trackSig(t)) === k));
               if (foundTrack && trackSig(foundTrack) !== curSig && (!this._hasActiveMusicalFilters() || this._trackMatchesActiveFilters(foundTrack))) {
                 second = { track: foundTrack, audioData: packed };
                 break;
@@ -5783,11 +5784,12 @@
       const cArtist = artistSig(correctTrack);
       const targetGenre = String(correctTrack.genre || '').toLowerCase();
       const artistLock = Boolean(this._artistFilter && !this._isDailyMatch && this._popularityMode !== 'playlist');
+      const playlistLock = Boolean(!this._isDailyMatch && this._popularityMode === 'playlist' && this._matchTracksQueue.length > 0);
       const filtersActive = this._hasActiveMusicalFilters();
       const blocked = new Set([cSig, ...(Array.isArray(excludeSigs) ? excludeSigs.filter(Boolean) : [])]);
       const seenInMatch = this._matchUsedOptionSigs || new Set();
 
-      // STRICT FILTER LOCK: When Artist, Era, or Style filters are active, distractors MUST ALSO pass those filters!
+      // STRICT FILTER LOCK: When Playlist, Artist, Era, or Style filters are active, distractors MUST ALSO pass those filters!
       const filterGate = (t) => {
         if (!t || blocked.has(trackSig(t))) return false;
         if (artistLock) return this._trackMatchesArtist(t, this._artistFilter);
@@ -5806,8 +5808,8 @@
       const artistCachedPool = artistLock
         ? (this._artistPoolCache.get(normalizeArtistQuery(this._artistFilter)) || []).filter(filterGate)
         : [];
-      const filteredCatalogPool = this._allCatalogCache.filter(filterGate);
-      const eraFallbackPool = (!artistLock && filtersActive && this._eraFilter !== 'all')
+      const filteredCatalogPool = playlistLock ? [] : this._allCatalogCache.filter(filterGate);
+      const eraFallbackPool = (!playlistLock && !artistLock && filtersActive && this._eraFilter !== 'all')
         ? this._allCatalogCache.filter(eraOnlyGate)
         : [];
       const emergencyPool = this._allCatalogCache.filter(t => t && !blocked.has(trackSig(t)));
@@ -5831,27 +5833,29 @@
         }
       };
 
-      const combinedStrict = [...primaryPool, ...artistCachedPool, ...filteredCatalogPool];
+      const combinedStrict = playlistLock
+        ? [...primaryPool]
+        : [...primaryPool, ...artistCachedPool, ...filteredCatalogPool];
 
-      // Tier 1: Same genre (hard mode) + unseen option + distinct artist (relaxed when artist-locked)
+      // Tier 1: Same genre (hard mode) + unseen option + distinct artist (strictly inside playlist when playlistLock is active)
       if (!artistLock && diff.tightDistractors && targetGenre) {
         pickFrom(combinedStrict.filter(t => String(t.genre || '').toLowerCase() === targetGenre), { avoidSeen: true, uniqueArtist: true });
       }
       // Tier 2: Strict filtered pool, unseen in this match
       if (distractors.length < 3) pickFrom(primaryPool, { avoidSeen: true, uniqueArtist: wantUniqueArtist });
       if (distractors.length < 3 && artistCachedPool.length > 0) pickFrom(artistCachedPool, { avoidSeen: true, uniqueArtist: false });
-      if (distractors.length < 3) pickFrom(filteredCatalogPool, { avoidSeen: true, uniqueArtist: wantUniqueArtist });
+      if (distractors.length < 3 && filteredCatalogPool.length > 0) pickFrom(filteredCatalogPool, { avoidSeen: true, uniqueArtist: wantUniqueArtist });
       // Tier 3: Strict filtered pool, unseen in this match (allow same artist if needed)
       if (distractors.length < 3) pickFrom(combinedStrict, { avoidSeen: true, uniqueArtist: false });
-      // Tier 4: Same Decade (if rare era+genre combo ran out of unseen options — skipped when artist-locked)
+      // Tier 4: Same Decade (if rare era+genre combo ran out of unseen options — skipped when artist-locked or playlist-locked)
       if (distractors.length < 3 && eraFallbackPool.length > 0) {
         pickFrom(eraFallbackPool, { avoidSeen: true, uniqueArtist: true });
         if (distractors.length < 3) pickFrom(eraFallbackPool, { avoidSeen: false, uniqueArtist: true });
       }
-      // Tier 5: Recycle within strict filtered pool (only if tiny playlist / exhausted pool)
+      // Tier 5: Recycle within strict filtered/playlist pool BEFORE ever leaving the playlist
       if (distractors.length < 3) pickFrom(combinedStrict, { avoidSeen: false, uniqueArtist: wantUniqueArtist });
       if (distractors.length < 3) pickFrom(combinedStrict, { avoidSeen: false, uniqueArtist: false });
-      // Tier 6: Last-resort safety net only if playlist itself has < 4 total tracks
+      // Tier 6: Last-resort safety net ONLY if the playlist itself literally has < 4 total tracks
       if (distractors.length < 3 && !filtersActive && !artistLock) pickFrom(emergencyPool, { avoidSeen: false, uniqueArtist: true });
 
       // Mark all 4 options as shown in this match so future rounds stay fresh and non-repetitive!
@@ -6677,12 +6681,14 @@
             break;
           }
         }
-        // 2. Otherwise check _decodedCache for any other previously decoded track
+        // 2. Otherwise check _decodedCache for any other previously decoded track (strictly inside playlist in Playlist mode)
         if (!decoyEntry) {
+          const playlistOnly = !this._isDailyMatch && this._popularityMode === 'playlist' && this._matchTracksQueue.length > 0;
           for (const [k, packed] of this._decodedCache.entries()) {
             if (packed && packed.buffer && packed.buffer !== buffer) {
               const foundTrack = this._matchTracksQueue.find(t => String(t.id || trackSig(t)) === k)
-                || this._allCatalogCache.find(t => String(t.id || trackSig(t)) === k);
+                || (playlistOnly ? null : this._allCatalogCache.find(t => String(t.id || trackSig(t)) === k));
+              if (playlistOnly && !foundTrack) continue;
               if (!foundTrack || trackSig(foundTrack) !== curSig) {
                 decoyEntry = { track: foundTrack || null, audioData: packed };
                 break;
@@ -6944,8 +6950,10 @@
           }
         }
         if (!cachedRival) {
+          const playlistOnly = !this._isDailyMatch && this._popularityMode === 'playlist' && this._matchTracksQueue.length > 0;
           for (const [k, packed] of this._decodedCache.entries()) {
             if (packed && packed.buffer && packed.buffer !== buffer) {
+              if (playlistOnly && !this._matchTracksQueue.some(t => String(t.id || trackSig(t)) === k)) continue;
               cachedRival = { track: null, audioData: packed };
               break;
             }
