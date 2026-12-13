@@ -3338,7 +3338,7 @@
       const baseUrl = (typeof window.getApiBaseUrl === 'function') ? window.getApiBaseUrl() : '';
       const pid = getOrCreateDailyPlayerId();
       const pname = getCurrentPlayerNickname();
-      const url = `${baseUrl}/api/v1/ear-arcade/daily?day=${encodeURIComponent(targetDay)}&player_id=${encodeURIComponent(pid)}&player_name=${encodeURIComponent(pname)}`;
+      const url = `${baseUrl}/api/v1/ear-arcade/daily?day=${encodeURIComponent(targetDay)}&player_id=${encodeURIComponent(pid)}&player_name=${encodeURIComponent(pname)}&_t=${Date.now()}`;
       const ctrl = new AbortController();
       const tid = setTimeout(() => ctrl.abort(), 5500);
       try {
@@ -3940,31 +3940,35 @@
         saveDailyLocalState(st);
       }
 
-      // Submit to backend Daily Ranking
+      // Submit to backend Daily Ranking (con 1 reintento automático si el servidor despierta en frío)
       const baseUrl = (typeof window.getApiBaseUrl === 'function') ? window.getApiBaseUrl() : '';
       let serverRes = null;
-      try {
-        const ctrl = new AbortController();
-        const tid = setTimeout(() => ctrl.abort(), 6500);
-        const resp = await fetch(`${baseUrl}/api/v1/ear-arcade/daily/submit`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            dayKey,
-            player_id: getOrCreateDailyPlayerId(),
-            player_name: getCurrentPlayerNickname(),
-            score: this._score,
-            hits,
-            totalRounds: total,
-            avgTimeMs,
-            grade: rankObj.grade,
-            themeTitle: plan.theme.title
-          }),
-          signal: ctrl.signal
-        });
-        clearTimeout(tid);
-        if (resp.ok) serverRes = await resp.json();
-      } catch (_) {}
+      const dailyBody = JSON.stringify({
+        dayKey,
+        player_id: getOrCreateDailyPlayerId(),
+        player_name: getCurrentPlayerNickname(),
+        score: this._score,
+        hits,
+        totalRounds: total,
+        avgTimeMs,
+        grade: rankObj.grade,
+        themeTitle: plan.theme.title
+      });
+      for (let attempt = 0; attempt < 2 && !serverRes; attempt++) {
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 6500);
+          const resp = await fetch(`${baseUrl}/api/v1/ear-arcade/daily/submit`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            cache: 'no-store',
+            body: dailyBody,
+            signal: ctrl.signal
+          });
+          clearTimeout(tid);
+          if (resp.ok) serverRes = await resp.json();
+        } catch (_) {}
+      }
 
       if (serverRes && serverRes.success) {
         this._dailyLeaderboardData = serverRes;

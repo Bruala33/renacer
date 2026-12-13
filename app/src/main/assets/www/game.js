@@ -885,7 +885,8 @@ class DirectAudioSync {
 
     this._interpolatedMs += dtMs * rate * (this._clockSkewRate || 1.0);
 
-    if (frameNow - this._lastSyncCheck >= 250) {
+    const syncIntervalMs = this._ytBridgeVideoId ? 400 : 250;
+    if (frameNow - this._lastSyncCheck >= syncIntervalMs) {
       this._lastSyncCheck = frameNow;
       const isYtBridge = Boolean(this._ytBridgeVideoId);
       const isYtLive = !isYtBridge || (window.dualStreamEngine && typeof window.dualStreamEngine.isYtBridgeGameplayClockLive === 'function'
@@ -901,7 +902,7 @@ class DirectAudioSync {
           const drift = hwAudioMs - this._interpolatedMs;
           const sinceStartMs = this._playStartPerf ? (frameNow - this._playStartPerf) : 9999;
 
-          if (drift > (isYtBridge ? 1800 : 1100)) {
+          if (drift > (isYtBridge ? 2200 : 1100)) {
             this._interpolatedMs = Math.max(this._lastReturnedMs || 0, hwAudioMs);
             this._lastReturnedMs = this._interpolatedMs;
             this._clockSkewRate = 1.0;
@@ -910,16 +911,17 @@ class DirectAudioSync {
             // En streams HTML5 con gran desfase negativo tardio, frenar suavemente en lugar de congelar o retroceder
             this._smoothedDrift = (this._smoothedDrift || 0) * 0.80 + Math.max(-400, drift) * 0.20;
             this._clockSkewRate = 1.0 + Math.max(-0.014, Math.min(0.014, this._smoothedDrift / 2600));
-          } else if (sinceStartMs < 1800 && drift < 0) {
+          } else if (sinceStartMs < 2000 && drift < 0) {
             // Durante el arranque inicial del hardware de audio o YouTube Bridge, absorber latencia sin tirones
             this._smoothedDrift = (this._smoothedDrift || 0) * 0.88 + Math.max(-180, drift) * 0.12;
             this._clockSkewRate = 1.0 + Math.max(-0.0045, Math.min(0.0045, this._smoothedDrift / 3200));
           } else {
-            this._smoothedDrift = (this._smoothedDrift || 0) * 0.84 + drift * 0.16;
-            const deadband = isYtBridge ? 28.0 : 18.0;
+            const clampedDrift = isYtBridge ? Math.max(-220, Math.min(220, drift)) : drift;
+            this._smoothedDrift = (this._smoothedDrift || 0) * (isYtBridge ? 0.88 : 0.84) + clampedDrift * (isYtBridge ? 0.12 : 0.16);
+            const deadband = isYtBridge ? 36.0 : 18.0;
             if (Math.abs(this._smoothedDrift) > deadband) {
-              const maxSkew = isYtBridge ? 0.009 : 0.0065;
-              this._clockSkewRate = 1.0 + Math.max(-maxSkew, Math.min(maxSkew, this._smoothedDrift / 2800));
+              const maxSkew = isYtBridge ? 0.0075 : 0.0065;
+              this._clockSkewRate = 1.0 + Math.max(-maxSkew, Math.min(maxSkew, this._smoothedDrift / 3000));
             } else {
               this._clockSkewRate = 1.0;
             }
@@ -2560,9 +2562,9 @@ class BeatstarEngine {
     this._isMobileDevice = isMobile;
     this._webLightFx = Boolean(isMobile && !isNativeApp);
 
-    const dprCap = isNativeApp ? 1.4 : (isMobile ? 1.25 : 1.5);
+    const dprCap = isNativeApp ? 1.25 : (isMobile ? 1.15 : 1.5);
     const rawDpr = Math.min(window.devicePixelRatio || 1, dprCap);
-    const maxBackingPixels = isNativeApp ? 1450000 : (isMobile ? 980000 : 1650000);
+    const maxBackingPixels = isNativeApp ? 1150000 : (isMobile ? 880000 : 1550000);
     const rawBackingPixels = Math.max(1, this.width * this.height) * rawDpr * rawDpr;
     const budgetScale = rawBackingPixels > maxBackingPixels ? Math.sqrt(maxBackingPixels / rawBackingPixels) : 1.0;
     this.dpr = Math.max(1.0, Math.min(rawDpr, Math.round(rawDpr * budgetScale * 100) / 100));
@@ -9228,8 +9230,10 @@ class BeatstarEngine {
     }
     this.renderJudgements();
     this.renderFlyingLyrics(this.ctx, currentTime);
-    this.renderDiscoLighting(this.ctx, currentTime);
-    this.renderDiscoBall(this.ctx, currentTime);
+    if ((this._perfTier || 0) < 2) {
+      this.renderDiscoLighting(this.ctx, currentTime);
+      this.renderDiscoBall(this.ctx, currentTime);
+    }
     this.render3DComboExplosion(this.ctx);
     this.renderMissFailureFeedback(this.ctx, currentTime);
     if (typeof window !== 'undefined' && window.isKaraokeModeActive) {
@@ -16857,8 +16861,8 @@ class BeatstarEngine {
       railGlowCol = '#ffd700';
     }
 
-    // Actualizar portal del artista solo en App nativa perfTier 0 y cadenciado a ~7 Hz (evita style recalc constante sobre el canvas)
-    if ((this._perfTier || 0) === 0 && !this._webLightFx) {
+    // Actualizar portal del artista solo en escritorio perfTier 0 (en móvil/WebView evita invalidar el compositor sobre el Canvas)
+    if ((this._perfTier || 0) === 0 && !this._webLightFx && !this._isMobileDevice) {
       if (!this.hudArtistPortalEl) this.hudArtistPortalEl = document.getElementById('hudArtistPortal');
       if (this.hudArtistPortalEl && (safePerfNow - (this._lastPortalDomMs || 0)) >= 140 && Math.abs(beatPulse - (this._lastPortalPulse || 0)) > 0.05) {
         this._lastPortalPulse = beatPulse;
@@ -31566,8 +31570,10 @@ class BeatstarEngine {
         cancelAnimationFrame(this.animFrameId);
         this.animFrameId = null;
       }
+      const isYtGameplayNow = Boolean(this.sync && this.sync._ytBridgeVideoId);
+      const baseMinTier = (this._webLightFx || isYtGameplayNow) ? 1 : 0;
       this.isRunning = true;
-      this._perfTier = this._webLightFx ? 1 : 0;
+      this._perfTier = baseMinTier;
       this._perfEmaMs = 3.5;
       this._dtEmaMs = 10.0;
       this._displayFrameMs = 16.67;
@@ -31607,34 +31613,34 @@ class BeatstarEngine {
           }
         }
 
-        // Gobernador adaptativo CPU+GPU: detecta tasa de refresco real (60/90/120Hz) y caidas GPU-bound en Web
+        // Gobernador adaptativo ultra-rápido CPU+GPU: detecta caídas en 6 frames (~100ms) para mantener fluidez absoluta
         const workMs = performance.now() - workStart;
-        if (rawDtMs > 4.0 && rawDtMs < 80.0) {
+        if (rawDtMs > 4.0 && rawDtMs < 120.0) {
           if (this._displaySamples < 45) {
             this._displaySamples++;
             if (rawDtMs < this._displayFrameMs) {
               this._displayFrameMs = Math.max(6.8, rawDtMs);
             }
           }
-          this._dtEmaMs = this._dtEmaMs * 0.90 + rawDtMs * 0.10;
+          this._dtEmaMs = this._dtEmaMs * 0.85 + rawDtMs * 0.15;
         }
-        if (workMs > 0 && workMs < 80) {
-          this._perfEmaMs = this._perfEmaMs * 0.90 + workMs * 0.10;
-          const targetFrameBudget = Math.max(8.33, this._displayFrameMs * 1.28);
-          const isGpuStressed = this._dtEmaMs > (targetFrameBudget + 3.0) || rawDtMs > (targetFrameBudget + 9.0);
-          const isCpuStressed = this._perfEmaMs > (this._displayFrameMs < 11 ? 6.6 : 8.5);
+        if (workMs >= 0 && workMs < 120) {
+          this._perfEmaMs = this._perfEmaMs * 0.85 + workMs * 0.15;
+          const targetFrameBudget = Math.min(18.5, Math.max(8.33, this._displayFrameMs * 1.24));
+          const isGpuStressed = this._dtEmaMs > (targetFrameBudget + 2.5) || rawDtMs > (targetFrameBudget + 7.0);
+          const isCpuStressed = this._perfEmaMs > (this._displayFrameMs < 11 ? 5.8 : 7.5);
           if (isCpuStressed || isGpuStressed) {
             this._perfSlowFrames++;
             this._perfFastFrames = 0;
-            if (this._perfSlowFrames >= 14 && this._perfTier < 2) {
+            if (this._perfSlowFrames >= 6 && this._perfTier < 2) {
               this._perfTier++;
               this._perfSlowFrames = 0;
             }
-          } else if (this._perfEmaMs < 3.6 && this._dtEmaMs <= (this._displayFrameMs * 1.12)) {
+          } else if (this._perfEmaMs < 3.4 && this._dtEmaMs <= (this._displayFrameMs * 1.10)) {
             this._perfFastFrames++;
             this._perfSlowFrames = 0;
-            const minTier = this._webLightFx ? 1 : 0;
-            if (this._perfFastFrames >= 180 && this._perfTier > minTier) {
+            const minTier = (this._webLightFx || (this.sync && this.sync._ytBridgeVideoId)) ? 1 : 0;
+            if (this._perfFastFrames >= 210 && this._perfTier > minTier) {
               this._perfTier--;
               this._perfFastFrames = 0;
             }

@@ -12993,14 +12993,14 @@
         host.id = 'ytInstantAudioBridgeHost';
         document.body.appendChild(host);
       }
-      // Contenedor minimo fuera de pantalla sin capas gigantes para evitar sobrecarga de compositor en Web y Movil
-      host.style.cssText = 'position:fixed;width:120px;height:68px;left:-260px;top:-260px;opacity:0.001;pointer-events:none;z-index:-1;overflow:hidden;contain:strict;';
+      // Contenedor ultra-minimo 16x9 fuera de pantalla + calidad tiny (144p) para minimizar coste de decodificacion GPU durante 120 FPS
+      host.style.cssText = 'position:fixed;width:16px;height:9px;left:-420px;top:-420px;opacity:0.001;pointer-events:none;z-index:-1;overflow:hidden;contain:strict;transform:translateZ(0);';
       const origin = encodeURIComponent((window.location && window.location.origin) || 'https://renacer.onrender.com');
       const safeStart = Math.max(0, Math.floor(Number(startSec) || 0));
       const ap = autoPlay ? 1 : 0;
       this._ytGameplayIframeReady = false;
       this._ytBridgePlayerState = -1;
-      host.innerHTML = `<iframe id="ytInstantAudioBridgeIframe" width="120" height="68" src="https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=${ap}&mute=0&controls=0&modestbranding=1&rel=0&iv_load_policy=3&cc_load_policy=0&disablekb=1&fs=0&vq=small&playsinline=1&enablejsapi=1&start=${safeStart}&origin=${origin}" allow="autoplay; encrypted-media"></iframe>`;
+      host.innerHTML = `<iframe id="ytInstantAudioBridgeIframe" width="16" height="9" src="https://www.youtube.com/embed/${encodeURIComponent(videoId)}?autoplay=${ap}&mute=0&controls=0&modestbranding=1&rel=0&iv_load_policy=3&cc_load_policy=0&disablekb=1&fs=0&vq=tiny&playsinline=1&enablejsapi=1&start=${safeStart}&origin=${origin}" allow="autoplay; encrypted-media"></iframe>`;
       const ifr = document.getElementById('ytInstantAudioBridgeIframe');
       this._ytBridgeIframeRef = ifr;
 
@@ -13027,7 +13027,7 @@
           this._sendYtBridgeListeningHandshake();
           this._sendYtBridgeCommand('addEventListener', ['onReady']);
           this._sendYtBridgeCommand('addEventListener', ['onStateChange']);
-          this._sendYtBridgeCommand('setPlaybackQuality', ['small']);
+          this._sendYtBridgeCommand('setPlaybackQuality', ['tiny']);
           if (!this._ytGameplayPaused) {
             this._sendYtBridgeCommand('unMute', []);
             this._sendYtBridgeCommand('setVolume', [this._ytGameplayPendingVol || volPct]);
@@ -14141,28 +14141,37 @@
         }
       };
 
+      const hasExplicitYtVid = Boolean(this._extractTrackYoutubeId(track));
+      let scRejectedEarly = false;
       const soundCloudProgRace = (typeof window.resolveSoundCloudProgressiveUrlClient === 'function' && cleanTitle4)
         ? (async () => {
-            const scProg = await window.resolveSoundCloudProgressiveUrlClient(
-              cleanTitle4,
-              cleanArtist4,
-              10,
-              track._scRawTrack || null
-            ).catch(() => null);
-            if (!scProg || !scProg.url) throw new Error('no_sc_prog_url');
-            const expectedTrackDur = Number(track.durationSec || track.duration || 0);
-            const scDur = Number(scProg.durationSec || 0);
-            if (expectedTrackDur > 50 && scDur > 40 && Math.abs(scDur - expectedTrackDur) > 12) {
-              throw new Error('sc_duration_mismatch');
+            try {
+              const scProg = await window.resolveSoundCloudProgressiveUrlClient(
+                cleanTitle4,
+                cleanArtist4,
+                10,
+                track._scRawTrack || null,
+                hasExplicitYtVid ? 92 : 68
+              ).catch(() => null);
+              if (!scProg || !scProg.url) throw new Error('no_sc_prog_url');
+              const expectedTrackDur = Number(track.durationSec || track.duration || 0);
+              const scDur = Number(scProg.durationSec || 0);
+              const maxDurDiff = hasExplicitYtVid ? 8 : 12;
+              if (expectedTrackDur > 45 && scDur > 40 && Math.abs(scDur - expectedTrackDur) > maxDurDiff) {
+                throw new Error('sc_duration_mismatch');
+              }
+              return {
+                mode: 'sc_url',
+                url: scProg.url,
+                durationSec: scDur,
+                thumbnail: scProg.thumbnail || ''
+              };
+            } catch (e) {
+              scRejectedEarly = true;
+              throw e;
             }
-            return {
-              mode: 'sc_url',
-              url: scProg.url,
-              durationSec: scDur,
-              thumbnail: scProg.thumbnail || ''
-            };
           })()
-        : Promise.reject(new Error('no_sc_resolver'));
+        : (() => { scRejectedEarly = true; return Promise.reject(new Error('no_sc_resolver')); })();
 
       const clientBlobRace = (async () => {
         const blob = await this.preloadFullTrackInBackground(track, { excludeServer: true });
@@ -14174,9 +14183,13 @@
       const ytBridgeFastStarter = (async () => {
         const vid = await fastVidPromise;
         if (!vid || reqId !== this._playRequestId) throw new Error('no_yt_vid');
-        await new Promise((resolve) => {
-          fastBridgeTid = setTimeout(resolve, 2600);
-        });
+        // Si SoundCloud ya rechazó el match exacto y tenemos videoId de YouTube, arrancar mucho más rápido (950ms en vez de 2600ms)
+        await Promise.race([
+          new Promise((resolve) => {
+            fastBridgeTid = setTimeout(resolve, hasExplicitYtVid ? 1850 : 2500);
+          }),
+          soundCloudProgRace.catch(() => new Promise((r) => setTimeout(r, hasExplicitYtVid ? 650 : 1200)))
+        ]);
         if (reqId !== this._playRequestId) throw new Error('stale_req');
         return { mode: 'yt_bridge', videoId: vid };
       })();
@@ -14913,20 +14926,24 @@
             raceCompetitors.push(directRaceTask);
           }
 
-          // 3. Rama SoundCloud Cliente directo (~200ms desde CDN progresivo) con guardia de duración (<=12s)
+          const explicitYtIdForTrack = videoIdOnly || this._extractTrackYoutubeId(track) || '';
+          const expectedTrackDur = Number(track.durationSec || track.duration || 0);
+
+          // 3. Rama SoundCloud Cliente directo (~200ms desde CDN progresivo) con guardia estricta de artista + duración
           if (!videoIdOnly && !directUrl && typeof window.searchSoundCloudFullClient === 'function' && typeof window.downloadSoundCloudFullTrackClient === 'function') {
             const clientScTask = (async () => {
               const scList = await window.searchSoundCloudFullClient(cleanTitle, cleanArtist, 12);
               if (!Array.isArray(scList) || scList.length === 0) throw new Error('No SC candidates');
-              const expectedTrackDur = Number(track.durationSec || track.duration || 0);
+              const minReqScore = explicitYtIdForTrack ? 92 : 68;
+              const maxDurDiff = explicitYtIdForTrack ? 8 : 12;
               for (const cand of scList.slice(0, 3)) {
-                if ((cand.authenticityScore || 0) < 62) break;
+                if ((cand.authenticityScore || 0) < minReqScore) break;
                 const candDur = Number(cand.durationSec || 0);
-                if (expectedTrackDur > 50 && candDur > 40 && Math.abs(candDur - expectedTrackDur) > 12) continue;
+                if (expectedTrackDur > 45 && candDur > 40 && Math.abs(candDur - expectedTrackDur) > maxDurDiff) continue;
                 const scDl = await window.downloadSoundCloudFullTrackClient(cand._scRawTrack || cand.scTrackId);
                 if (scDl && scDl.blob && scDl.blob.size >= 100000) {
                   const dlDur = Number(scDl.durationSec || candDur || 0);
-                  if (expectedTrackDur > 50 && dlDur > 40 && Math.abs(dlDur - expectedTrackDur) > 12) continue;
+                  if (expectedTrackDur > 45 && dlDur > 40 && Math.abs(dlDur - expectedTrackDur) > maxDurDiff) continue;
                   if (dlDur > 45 && (!track.durationSec || track.durationSec < 45)) {
                     track.durationSec = dlDur;
                   }
@@ -14977,10 +14994,10 @@
             raceCompetitors.push(clientYtTask);
           }
 
-          // 5. Rama Audius Cliente directo (pista completa >= 50s)
-          if (!videoIdOnly && !directUrl && typeof window.searchAndDownloadAudiusFullClient === 'function') {
+          // 5. Rama Audius Cliente directo (solo si NO hay videoId explícito de YouTube, evitando sustituciones erróneas)
+          if (!videoIdOnly && !explicitYtIdForTrack && !directUrl && typeof window.searchAndDownloadAudiusFullClient === 'function') {
             const clientAudiusTask = (async () => {
-              const auRes = await window.searchAndDownloadAudiusFullClient(cleanTitle, cleanArtist);
+              const auRes = await window.searchAndDownloadAudiusFullClient(cleanTitle, cleanArtist, null, null, expectedTrackDur);
               if (auRes && auRes.blob && auRes.blob.size >= 140000) {
                 if (auRes.durationSec && auRes.durationSec > 45 && (!track.durationSec || track.durationSec < 45)) {
                   track.durationSec = auRes.durationSec;
@@ -17370,6 +17387,10 @@
       // CRÍTICO: Desbloquear el motor de audio del juego dentro del gesto táctil directo del usuario
       if (window.engine && window.engine.sync && typeof window.engine.sync.unlockAudio === 'function') {
         window.engine.sync.unlockAudio();
+      }
+      // Cerrar de inmediato el modal del tocadiscos y desmontar su videoclip para liberar 100% de GPU/compositor
+      if (typeof this.closeNowPlayingModal === 'function') {
+        try { this.closeNowPlayingModal(); } catch (_) {}
       }
       dualStreamEngine.pauseForGameplayWithFade(160);
 

@@ -802,14 +802,36 @@ function buildConsolidatedLeaderboardJson() {
   };
 }
 
-// Límite anti-rate-limit para evitar superar los 100 deployments/día de Vercel:
+// Límite anti-rate-limit para evitar superar despliegues de Vercel ([skip ci] [vercel skip]):
 // La memoria RAM y el archivo local leaderboard.json se actualizan al instante (0ms),
-// pero el commit remoto a GitHub se agrupa como máximo 1 vez cada 3 horas (máx 8 commits/día)
-// o al apagarse el servidor (SIGTERM/SIGINT).
-const GITHUB_SYNC_MIN_INTERVAL_MS = parseInt(process.env.GITHUB_SYNC_INTERVAL_MS || String(3 * 60 * 60 * 1000), 10);
+// y el commit remoto a GitHub se agrupa cada 15 min o al apagarse el servidor (SIGTERM/SIGINT).
+const GITHUB_SYNC_MIN_INTERVAL_MS = parseInt(process.env.GITHUB_SYNC_INTERVAL_MS || String(15 * 60 * 1000), 10);
 let lastGithubLeaderboardSyncTime = 0;
 let lastSyncedGithubLeaderboardJson = '';
 let scheduledGithubSyncTimer = null;
+
+async function fetchLatestGithubLeaderboardSha() {
+  if (!GITHUB_TOKEN) return '';
+  try {
+    const apiUrl = `https://api.github.com/repos/${GITHUB_REPO}/contents/leaderboard.json?ref=${GITHUB_BRANCH}`;
+    const r = await fetch(apiUrl, {
+      headers: {
+        'Authorization': `token ${GITHUB_TOKEN}`,
+        'Accept': 'application/vnd.github.v3+json',
+        'User-Agent': 'Renacer-Leaderboard-Service'
+      },
+      signal: AbortSignal.timeout(6000)
+    });
+    if (r.ok) {
+      const d = await r.json();
+      if (d && d.sha) {
+        githubLeaderboardSha = d.sha;
+        return d.sha;
+      }
+    }
+  } catch (_) {}
+  return githubLeaderboardSha || '';
+}
 
 async function syncLeaderboardToGithub(forceImmediate = false) {
   const consolidated = buildConsolidatedLeaderboardJson();
@@ -842,7 +864,7 @@ async function syncLeaderboardToGithub(forceImmediate = false) {
       if (typeof scheduledGithubSyncTimer.unref === 'function') {
         scheduledGithubSyncTimer.unref();
       }
-      console.log(`[Server] GitHub leaderboard commit batched (next commit in ${Math.round(remainingMs / 60000)} min to prevent Vercel deployment limit).`);
+      console.log(`[Server] GitHub leaderboard commit batched (next commit in ${Math.round(remainingMs / 60000)} min).`);
     }
     return;
   }
@@ -861,33 +883,46 @@ async function syncLeaderboardToGithub(forceImmediate = false) {
   try {
     const base64Content = Buffer.from(jsonStr).toString('base64');
     const apiUrl = `https://api.github.com/repos/${GITHUB_REPO}/contents/leaderboard.json`;
-    const payload = {
-      message: `Update online leaderboards [skip ci] [vercel skip]`,
-      content: base64Content,
-      branch: GITHUB_BRANCH
+
+    const doPut = async (shaVal) => {
+      const payload = {
+        message: `Update online leaderboards [skip ci] [vercel skip]`,
+        content: base64Content,
+        branch: GITHUB_BRANCH
+      };
+      if (shaVal) payload.sha = shaVal;
+      return fetch(apiUrl, {
+        method: 'PUT',
+        headers: {
+          'Authorization': `token ${GITHUB_TOKEN}`,
+          'Accept': 'application/vnd.github.v3+json',
+          'User-Agent': 'Renacer-Leaderboard-Service',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(9000)
+      });
     };
-    if (githubLeaderboardSha) {
-      payload.sha = githubLeaderboardSha;
+
+    if (!githubLeaderboardSha) {
+      await fetchLatestGithubLeaderboardSha();
+    }
+    let res = await doPut(githubLeaderboardSha);
+    // Si el SHA quedó obsoleto (409 Conflict / 422), refrescar SHA desde GitHub y reintentar una vez
+    if (res && (res.status === 409 || res.status === 422)) {
+      const freshSha = await fetchLatestGithubLeaderboardSha();
+      if (freshSha) {
+        res = await doPut(freshSha);
+      }
     }
 
-    const res = await fetch(apiUrl, {
-      method: 'PUT',
-      headers: {
-        'Authorization': `token ${GITHUB_TOKEN}`,
-        'Accept': 'application/vnd.github.v3+json',
-        'User-Agent': 'Renacer-Leaderboard-Service',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(payload)
-    });
-
-    if (res.ok) {
+    if (res && res.ok) {
       const data = await res.json();
       githubLeaderboardSha = data?.content?.sha || githubLeaderboardSha;
       lastGithubLeaderboardSyncTime = Date.now();
       lastSyncedGithubLeaderboardJson = jsonStr;
-      console.log('[Server] Online leaderboard successfully persisted to GitHub (batched).');
-    } else {
+      console.log('[Server] Online leaderboard successfully persisted to GitHub.');
+    } else if (res) {
       const errTxt = await res.text();
       console.warn('[Server] GitHub leaderboard commit returned:', res.status, errTxt);
     }
@@ -908,7 +943,14 @@ async function syncLeaderboardToGithub(forceImmediate = false) {
     if (scheduledGithubSyncTimer) {
       clearTimeout(scheduledGithubSyncTimer);
       scheduledGithubSyncTimer = null;
-      syncLeaderboardToGithub(true).finally(() => process.exit(0));
+    }
+    const currentJson = JSON.stringify(buildConsolidatedLeaderboardJson(), null, 2);
+    if (GITHUB_TOKEN && currentJson !== lastSyncedGithubLeaderboardJson) {
+      const exitGuard = setTimeout(() => process.exit(0), 6000);
+      syncLeaderboardToGithub(true).finally(() => {
+        clearTimeout(exitGuard);
+        process.exit(0);
+      });
     } else {
       process.exit(0);
     }
@@ -1420,10 +1462,10 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
 
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 107,
-    version_name: '10.7.0',
-    release_notes: 'Piano Community v10.7.0: Bloqueo estricto de opciones en modo Playlist de Oido Arcade para que todas las respuestas, duos estereo y mezclas pertenezcan exclusivamente a la playlist seleccionada.',
-    download_url: '/download/apk?v=107.0',
+    version_code: 108,
+    version_name: '10.8.0',
+    release_notes: 'Piano Community v10.8.0: Coincidencia exacta por artista y videoId para no reproducir canciones equivocadas, modo Piano ultrafluido con optimizacion GPU y reloj YouTube, y leaderboards sincronizados al instante sin cache obsoleta.',
+    download_url: '/download/apk?v=108.0',
   });
 });
 
@@ -3172,16 +3214,37 @@ app.post('/api/v1/community/sync_scores', (req, res) => {
       list.forEach((entry, rIdx) => { entry.rank = rIdx + 1; });
       chartScores.set(chartId, list.slice(0, 50));
     }
-    registerOrMergeCanonicalProfileServer(cleanName, {
+    const mergedProf = registerOrMergeCanonicalProfileServer(cleanName, {
       player_name: cleanName,
       highscores: hsMap
     });
+    // Garantizar que el ranking global refleje al menos la suma de mejores puntuaciones sincronizadas del jugador
+    let sumSyncedBest = 0;
+    const finalHs = (mergedProf && mergedProf.highscores && typeof mergedProf.highscores === 'object') ? mergedProf.highscores : hsMap;
+    for (const rec of Object.values(finalHs)) {
+      const v = Math.max(0, Math.round(Number(rec?.score) || 0));
+      if (v > 0) sumSyncedBest += v;
+    }
+    let globalUpdated = false;
+    if (sumSyncedBest > 0) {
+      const prevGlobal = playerGlobalAccumulator.get(pKey) || { name: cleanName, player_name: cleanName, total_score: 0, clefs: 0 };
+      const prevTotal = Number(prevGlobal.total_score || prevGlobal.score || 0);
+      if (sumSyncedBest > prevTotal) {
+        prevGlobal.name = cleanName;
+        prevGlobal.player_name = cleanName;
+        prevGlobal.total_score = sumSyncedBest;
+        prevGlobal.clefs = Math.max(Number(prevGlobal.clefs) || 0, Math.floor(sumSyncedBest * 0.00001));
+        playerGlobalAccumulator.set(pKey, prevGlobal);
+        globalUpdated = true;
+      }
+    }
     savePlayerProfilesToDisk();
-    if (syncedCount > 0) {
+    if (syncedCount > 0 || globalUpdated) {
       saveScoresToDisk();
       syncLeaderboardToGithub(false).catch(() => {});
     }
-    return res.json({ success: true, synced: syncedCount });
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    return res.json({ success: true, synced: syncedCount, global_updated: globalUpdated });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
@@ -3261,6 +3324,8 @@ app.get([
 ], (req, res) => {
   const id = req.params.id;
   const scores = chartScores.get(id) || [];
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
   res.json({
     success: true,
     leaderboard: scores,
@@ -3288,6 +3353,8 @@ app.get([
       clefs: s.clefs || Math.floor((s.total_score || s.score || 0) * 0.00001)
     }));
 
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
   res.json({
     success: true,
     global_leaderboard: globalScores,
@@ -3340,6 +3407,8 @@ app.get([
   );
   const timeRemainingMs = Math.max(0, endOfWeekUtc - now.getTime());
 
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
   res.json({
     success: true,
     weekly_leaderboard: weeklyScores,
@@ -6002,11 +6071,17 @@ function scoreStudioAudioAuthenticityServer(searchQuery, rawTitle, rawArtist, ca
     .replace(/\s+/g, ' ')
     .trim();
 
+  const stripArtistNoise = (s) => String(s || '')
+    .replace(/\s*[-–—]\s*topic\b/gi, '')
+    .replace(/\b(official\s*artist\s*channel|official\s*channel|official\s*music|official|vevo|topic|youtube)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   const repQuery = repairStrippedSpanishText(searchQuery);
   const repTitle = repairStrippedSpanishText(rawTitle);
-  const repArtist = repairStrippedSpanishText(rawArtist);
+  const repArtist = repairStrippedSpanishText(stripArtistNoise(rawArtist));
   const repCandTitle = repairStrippedSpanishText(candTitle);
-  const repCandArtist = repairStrippedSpanishText(candArtist);
+  const repCandArtist = repairStrippedSpanishText(stripArtistNoise(candArtist));
   const nQuery = norm(repQuery || `${repTitle} ${repArtist}`);
   const nTitle = norm(repTitle || repQuery);
   const nArtist = norm(repArtist);
@@ -6022,9 +6097,12 @@ function scoreStudioAudioAuthenticityServer(searchQuery, rawTitle, rawArtist, ca
   let score = computeSongRelevanceScore(repQuery || `${repTitle} ${repArtist}`, candTitle || '', candArtist || '');
 
   // Require real title word overlap so we never pick a different song just because the artist matched
-  const stopWords = new Set(['the', 'and', 'for', 'with', 'los', 'las', 'del', 'una', 'por', 'con', 'para', 'de', 'la', 'el', 'en', 'un', 'al', 'lo', 'official', 'audio', 'video', 'lyrics', 'letra']);
+  const stopWords = new Set(['the', 'and', 'for', 'with', 'los', 'las', 'del', 'una', 'por', 'con', 'para', 'de', 'la', 'el', 'en', 'un', 'al', 'lo', 'official', 'audio', 'video', 'lyrics', 'letra', 'topic', 'vevo', 'music', 'records', 'channel', 'feat', 'ft', 'artista', 'artist', 'comunidad', 'unknown', 'desconocido', 'various']);
   const titleWords = (nTitle || nQuery).split(' ').filter(w => w.length >= 3 && !stopWords.has(w));
-  const artistWords = new Set(nArtist ? nArtist.split(' ').filter(w => w.length >= 3) : []);
+  const meaningfulArtistTokens = nArtist
+    ? nArtist.split(' ').filter(w => w.length >= 3 && !stopWords.has(w))
+    : [];
+  const artistWords = new Set(meaningfulArtistTokens);
   const pureTitleWords = titleWords.filter(w => !artistWords.has(w));
   const checkWords = pureTitleWords.length > 0 ? pureTitleWords : titleWords;
 
@@ -6044,6 +6122,30 @@ function scoreStudioAudioAuthenticityServer(searchQuery, rawTitle, rawArtist, ca
     score += Math.round((matchedTitleWords / checkWords.length) * 30);
   }
 
+  // Guardia estricta de artista: si se solicitó un artista concreto, jamás aceptar otra canción homónima de otro artista
+  if (meaningfulArtistTokens.length > 0) {
+    const candIdentityHaystack = `${cArtist} ${cTitle} ${cExtra}`.trim();
+    const candIdentityTokens = candIdentityHaystack ? candIdentityHaystack.split(' ') : [];
+    let matchedArtistTokens = 0;
+    for (const aw of meaningfulArtistTokens) {
+      if (
+        (' ' + candIdentityHaystack + ' ').includes(' ' + aw + ' ') ||
+        (aw.length >= 4 && candIdentityHaystack.includes(aw)) ||
+        (aw.length >= 5 && candIdentityTokens.some(ct => Math.abs(ct.length - aw.length) <= 1 && (ct.startsWith(aw.slice(0, 4)) || aw.startsWith(ct.slice(0, 4)))))
+      ) {
+        matchedArtistTokens++;
+      }
+    }
+    if (matchedArtistTokens === 0) {
+      return Math.min(22, score - 60);
+    }
+    if (matchedArtistTokens < meaningfulArtistTokens.length) {
+      score += Math.round((matchedArtistTokens / meaningfulArtistTokens.length) * 18);
+    } else {
+      score += 24;
+    }
+  }
+
   // Exact title / artist bonuses (also award artist bonus if artist is inside candTitle)
   if (nTitle && cTitle === nTitle) score += 35;
   else if (nTitle && cTitle.startsWith(nTitle)) score += 18;
@@ -6055,9 +6157,24 @@ function scoreStudioAudioAuthenticityServer(searchQuery, rawTitle, rawArtist, ca
     }
   }
 
+  // Penalizar palabras extra no relacionadas en el título candidato (evita confundir "Mi Sueño" con "Mi Sueño Contigo")
+  if (checkWords.length > 0 && cTitle) {
+    const candMeaningful = cTitle.split(' ').filter(w => w.length >= 3 && !stopWords.has(w) && !artistWords.has(w));
+    const reqSet = new Set(checkWords);
+    let extraUnmatched = 0;
+    for (const cw of candMeaningful) {
+      if (!reqSet.has(cw) && !checkWords.some(rw => (rw.length >= 4 && cw.includes(rw)) || (cw.length >= 4 && rw.includes(cw)))) {
+        extraUnmatched++;
+      }
+    }
+    if (extraUnmatched >= 2) {
+      score -= Math.min(36, extraUnmatched * 12);
+    }
+  }
+
   // Official YouTube Topic / VEVO bonus
   if (/topic\b|vevo\b|official/i.test(String(extraChannel || '') + ' ' + String(candArtist || ''))) {
-    score += 20;
+    score += 18;
   }
 
   // Anti-Karaoke / Tribute / Fake version penalties (unless requested in query)
@@ -6988,16 +7105,25 @@ async function searchSoundCloudFullCandidatesServer(searchQuery, rawTitle = '', 
 
         if (isUnrequestedRemixOrStrangeTrackServer(baseQ, `${tr.title || ''} ${tr.user?.username || ''}`)) continue;
 
-        const parsedMeta = parseSoundCloudTrackMetaServer(tr, effectiveTitle, effectiveArtist);
-        const sc = scoreStudioAudioAuthenticityServer(baseQ, effectiveTitle, effectiveArtist, parsedMeta.title, parsedMeta.artist, '', tr.title || '');
-        if (sc < 62) continue;
+        // Extraer metadatos REALES del candidato sin heredar el artista solicitado antes de puntuar
+        const rawParsedMeta = parseSoundCloudTrackMetaServer(tr, '', '');
+        const sc = scoreStudioAudioAuthenticityServer(
+          baseQ,
+          effectiveTitle,
+          effectiveArtist,
+          rawParsedMeta.title === 'Canción' ? '' : rawParsedMeta.title,
+          rawParsedMeta.artist === 'Artista' ? '' : rawParsedMeta.artist,
+          '',
+          `${tr.title || ''} ${tr.user?.username || ''}`
+        );
+        if (sc < 68) continue;
 
         seenIds.add(tr.id);
         allTracks.push({
           tr,
           score: sc,
-          title: parsedMeta.title,
-          artist: parsedMeta.artist,
+          title: rawParsedMeta.title !== 'Canción' ? rawParsedMeta.title : effectiveTitle,
+          artist: rawParsedMeta.artist !== 'Artista' ? rawParsedMeta.artist : (effectiveArtist || 'Artista'),
           album: tr.publisher_metadata?.album_title || 'Pista Completa',
           durationSec: Math.round(durMs / 1000),
           thumbnail: (tr.artwork_url || tr.user?.avatar_url || '').replace('-large', '-t500x500')
@@ -8544,9 +8670,12 @@ app.get('/api/v1/audio/extract', async (req, res) => {
 
     if (scTrackId || searchQuery) {
       liveBranches.push((async () => {
-        const minScScore = resolvedMeta.videoId ? 74 : 68;
+        const minScScore = resolvedMeta.videoId ? 92 : 70;
         const scProg = await resolveSoundCloudProgressiveStreamServer(searchQuery, rawTitle, rawArtist, scTrackId, minScScore);
         if (!scProg || !scProg.streamUrl) throw new Error('sc_prog_none');
+        if (resolvedMeta.videoId && expectedDur > 45 && scProg.durationSec > 40 && Math.abs(scProg.durationSec - expectedDur) > 8) {
+          throw new Error('sc_dur_mismatch_yt');
+        }
         // Zero-egress: devolver 302 al CDN directo de SoundCloud (~350 bytes) en vez de consumir 4 MB en Render
         if (!req.query.proxy && /^https?:\/\//i.test(scProg.streamUrl)) {
           if (claimed) throw new Error('already_claimed');

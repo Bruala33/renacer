@@ -4907,7 +4907,9 @@ body.gameplay-active .hud-combo-box {
 }
 
 body.gameplay-active #spotifyMiniPlayer,
-body.gameplay-active #searchScreen {
+body.gameplay-active #searchScreen,
+body.gameplay-active #nowPlayingTurntableModal,
+body.gameplay-active #npVideoclipIframeBox {
   content-visibility: hidden;
   visibility: hidden !important;
   pointer-events: none !important;
