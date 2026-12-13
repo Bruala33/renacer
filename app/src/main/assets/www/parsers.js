@@ -3480,302 +3480,596 @@ class AudioAutoMapper {
   }
 
   /**
-   * MOTOR VIRTUOSO DE COREOGRAFÍA HUMANA Y DSP MULTIRRESOLUCIÓN (v4)
-   * - Banco de filtros acústicos de 5 bandas a 200 FPS (resoluciones de 5 ms).
-   * - Seguimiento continuo del contorno melódico (ZCR + Centroide Espectral logarítmico).
-   * - Detección simultánea de ataques percusivos, sílabas vocales y cambios de nota en legato.
-   * - Segmentación estructural inteligente (Intro, Estrofa, Subida/Build-up, Estribillo/Drop, Puente).
-   * - Bloqueo honesto de dificultades: canciones lentas o suaves no inventan modos Extrema ni Imposible.
-   * - Memoria de motivos rítmico-melódicos (consistencia humana en riffs y estribillos que se repiten).
-   * - Patrones hipnóticos de nivel osu!mania (escaleras melódicas, jumpstreams, trinos de pulgares, holds laterales con contrapunto).
+   * MOTOR MAESTRO DE COREOGRAFIA HUMANA Y DSP ESPECTRAL v10
+   * - Descomposicion estereo Mid/Side + Diezmado limpio a ~22 kHz.
+   * - FFT Radix-2 real de 512 puntos (100 FPS / 10 ms) con banco de 24 bandas log-Mel + 12 clases tonales Chroma + Planitud Espectral.
+   * - Separacion Armonico-Percusiva (HPSS) en espectrograma para aislar voz/melodia, riffs, bombo, caja y platos.
+   * - SuperFlux 2D (Bock-Widmer) anti-vibrato + Flujo Chroma para cambios de nota en legato sin golpe percusivo.
+   * - Rastreador de Tempo por Autocorrelacion con prior humano + Beat Tracking por Programacion Dinamica (Ellis) + Deteccion de Tiempo 1 (Downbeat 4/4).
+   * - Cuantizacion elastica al groove (soft-snap) que pule ataques sin destruir acelerandos ni rubatos.
+   * - Detector de Sostenidos (Holds) bloqueado por estabilidad armonica y similitud coseno Chroma.
+   * - Segmentacion estructural por compases reales (Intro, Estrofa, Subida, Estribillo/Drop, Puente, Outro) con memoria de motivos por similitud musical.
+   * - Coreografo humano de dos pulgares con dialogo bajo/melodia, presupuesto ergonomico de NPS y metadatos musicales por nota para Modo Pulso.
    */
+  static _buildFftTables(n) {
+    if (this._fftCache && this._fftCache.n === n) return this._fftCache;
+    const half = n >> 1;
+    const cos = new Float32Array(half);
+    const sin = new Float32Array(half);
+    const hann = new Float32Array(n);
+    const bitRev = new Uint16Array(n);
+    const bits = Math.round(Math.log2(n));
+
+    for (let i = 0; i < half; i++) {
+      const ang = (-2 * Math.PI * i) / n;
+      cos[i] = Math.cos(ang);
+      sin[i] = Math.sin(ang);
+    }
+    for (let i = 0; i < n; i++) {
+      hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (n - 1)));
+      let x = i;
+      let r = 0;
+      for (let b = 0; b < bits; b++) {
+        r = (r << 1) | (x & 1);
+        x >>= 1;
+      }
+      bitRev[i] = r;
+    }
+
+    this._fftCache = { n, cos, sin, hann, bitRev };
+    return this._fftCache;
+  }
+
+  static _fftInPlace(re, im, tables) {
+    const n = tables.n;
+    const bitRev = tables.bitRev;
+    const cos = tables.cos;
+    const sin = tables.sin;
+
+    for (let i = 0; i < n; i++) {
+      const j = bitRev[i];
+      if (j > i) {
+        const tr = re[i];
+        re[i] = re[j];
+        re[j] = tr;
+        const ti = im[i];
+        im[i] = im[j];
+        im[j] = ti;
+      }
+    }
+
+    for (let size = 2; size <= n; size <<= 1) {
+      const halfSize = size >> 1;
+      const step = n / size;
+      for (let i = 0; i < n; i += size) {
+        let k = 0;
+        for (let j = i; j < i + halfSize; j++) {
+          const wr = cos[k];
+          const wi = sin[k];
+          const j2 = j + halfSize;
+          const tr = re[j2] * wr - im[j2] * wi;
+          const ti = re[j2] * wi + im[j2] * wr;
+          re[j2] = re[j] - tr;
+          im[j2] = im[j] - ti;
+          re[j] += tr;
+          im[j] += ti;
+          k += step;
+        }
+      }
+    }
+  }
+
   static analyzeAudioBuffer(audioBuffer, options = {}) {
     const requestedDensity = options.densityMode || 'hard';
     const targetLanes = options.targetLanes === 4 ? 4 : 3;
-    const sampleRate = audioBuffer.sampleRate || 44100;
+    const origSr = audioBuffer.sampleRate || 44100;
     const numChannels = audioBuffer.numberOfChannels || 1;
-    const length = audioBuffer.length;
-    const durationSec = audioBuffer.duration || (length / sampleRate);
+    const origLen = audioBuffer.length;
+    const durationSec = audioBuffer.duration || (origLen / origSr);
 
-    // 1. Mezcla estéreo + diferencia lateral (side) para detectar instrumentos paneados y guitarras/sintetizadores
-    const mono = new Float32Array(length);
+    // 1. Diezmado limpio a ~22 kHz con descomposicion Mid (voz/bombo/caja) y Side (guitarras/sintes estereo)
+    const decim = Math.max(1, Math.round(origSr / 22050));
+    const effSr = origSr / decim;
+    const dsLen = Math.floor(origLen / decim);
+    const midBuf = new Float32Array(dsLen);
+    const sideBuf = new Float32Array(dsLen);
+
     if (numChannels === 1) {
-      mono.set(audioBuffer.getChannelData(0));
+      const ch0 = audioBuffer.getChannelData(0);
+      if (decim === 1) {
+        midBuf.set(ch0);
+      } else {
+        const invD = 1 / decim;
+        for (let i = 0; i < dsLen; i++) {
+          let sum = 0;
+          const base = i * decim;
+          for (let d = 0; d < decim; d++) sum += ch0[base + d];
+          midBuf[i] = sum * invD;
+        }
+      }
     } else {
       const ch0 = audioBuffer.getChannelData(0);
       const ch1 = audioBuffer.getChannelData(1);
-      for (let i = 0; i < length; i++) {
-        const mid = (ch0[i] + ch1[i]) * 0.5;
-        const side = (ch0[i] - ch1[i]) * 0.22;
-        mono[i] = mid + side;
+      const invD = 1 / decim;
+      for (let i = 0; i < dsLen; i++) {
+        let sumM = 0;
+        let sumS = 0;
+        const base = i * decim;
+        for (let d = 0; d < decim; d++) {
+          const l = ch0[base + d];
+          const r = ch1[base + d];
+          sumM += (l + r) * 0.5;
+          sumS += (l - r) * 0.5;
+        }
+        midBuf[i] = sumM * invD;
+        sideBuf[i] = sumS * invD;
       }
     }
 
-    // 2. Resolución temporal de alta precisión: ventanas de 5 ms (200 FPS)
-    const hopSize = Math.max(64, Math.round(sampleRate * 0.005));
-    const frameDurMs = (hopSize * 1000) / sampleRate;
-    const numFrames = Math.floor(length / hopSize);
-    if (numFrames < 80) {
+    // 2. Espectrograma FFT Radix-2 de 512 puntos (10ms por frame en temas estandar, 12ms en pistas > 6 min)
+    const FFT_N = 512;
+    const HALF_FFT = FFT_N >> 1;
+    const hopSec = durationSec > 360 ? 0.012 : 0.010;
+    const hopSize = Math.max(128, Math.round(effSr * hopSec));
+    const frameDurMs = (hopSize * 1000) / effSr;
+    const numFrames = Math.floor((dsLen - FFT_N) / hopSize);
+    if (numFrames < 60) {
       throw new Error('El archivo de audio es demasiado corto para generar un mapa.');
     }
 
-    // 5 bandas espectrales:
-    // b0: Sub/Kick (< 135 Hz)
-    // b1: Snare/Cuerpo Grave-Medio (135 - 420 Hz)
-    // b2: Voz Principal / Melodía Fundamental (420 - 1850 Hz)
-    // b3: Ataque de Púa / Presencia Armónica (1850 - 4600 Hz)
-    // b4: Brillo / Hi-Hats / Platos (> 4600 Hz)
+    const fftTables = this._buildFftTables(FFT_N);
+    const hannWin = fftTables.hann;
+    const re = new Float32Array(FFT_N);
+    const im = new Float32Array(FFT_N);
+    const binHz = effSr / FFT_N;
+
+    // 24 bandas log-Mel perceptuales entre 45 Hz y 10500 Hz
+    const NUM_BANDS = 24;
+    const hzToMel = (hz) => 2595 * Math.log10(1 + hz / 700);
+    const melToHz = (mel) => 700 * (Math.pow(10, mel / 2595) - 1);
+    const minMel = hzToMel(45);
+    const maxMel = hzToMel(Math.min(10500, effSr * 0.48));
+    const bandStartBin = new Uint16Array(NUM_BANDS);
+    const bandEndBin = new Uint16Array(NUM_BANDS);
+    const bandCenterLogHz = new Float32Array(NUM_BANDS);
+
+    for (let b = 0; b < NUM_BANDS; b++) {
+      const fLo = melToHz(minMel + ((maxMel - minMel) * b) / NUM_BANDS);
+      const fHi = melToHz(minMel + ((maxMel - minMel) * (b + 1)) / NUM_BANDS);
+      const b0 = Math.max(1, Math.min(HALF_FFT - 2, Math.floor(fLo / binHz)));
+      const b1 = Math.max(b0, Math.min(HALF_FFT - 1, Math.ceil(fHi / binHz)));
+      bandStartBin[b] = b0;
+      bandEndBin[b] = b1;
+      bandCenterLogHz[b] = Math.log2(Math.max(45, (fLo + fHi) * 0.5));
+    }
+
+    // Tabla de mapeo de bins FFT -> 12 clases tonales Chroma (110 Hz - 2400 Hz)
+    const binToChroma = new Int8Array(HALF_FFT);
+    binToChroma.fill(-1);
+    const binChromaWeight = new Float32Array(HALF_FFT);
+    for (let k = 2; k < HALF_FFT; k++) {
+      const hz = k * binHz;
+      if (hz >= 110 && hz <= 2400) {
+        const midi = 69 + 12 * Math.log2(hz / 440);
+        const pc = ((Math.round(midi) % 12) + 12) % 12;
+        binToChroma[k] = pc;
+        // Mayor peso en registro fundamental vocal/piano (180 - 1200 Hz)
+        binChromaWeight[k] = (hz >= 180 && hz <= 1250) ? 1.0 : 0.62;
+      }
+    }
+
+    const logMel = new Float32Array(numFrames * NUM_BANDS);
+    const chroma = new Float32Array(numFrames * 12);
+    const totalRms = new Float32Array(numFrames);
+    const midRatio = new Float32Array(numFrames);
+    const tonality = new Float32Array(numFrames); // 1 = muy tonal (voz/piano), 0 = ruido percusivo (platos/caja)
     const subEnergy = new Float32Array(numFrames);
     const bodyEnergy = new Float32Array(numFrames);
     const vocalEnergy = new Float32Array(numFrames);
-    const pluckEnergy = new Float32Array(numFrames);
+    const leadEnergy = new Float32Array(numFrames);
     const hatEnergy = new Float32Array(numFrames);
-    const totalRms = new Float32Array(numFrames);
-    const rawPitchProxy = new Float32Array(numFrames);
-    const leadPitchProxy = new Float32Array(numFrames);
 
-    const calcAlpha = (fc) => Math.min(0.99, Math.max(0.005, (2 * Math.PI * fc) / (sampleRate + 2 * Math.PI * fc)));
-    const a135 = calcAlpha(135);
-    const a420 = calcAlpha(420);
-    const a1850 = calcAlpha(1850);
-    const a4600 = calcAlpha(4600);
-
-    let lp135 = 0;
-    let lp420 = 0;
-    let lp1850 = 0;
-    let lp4600 = 0;
-    let prevMidSample = 0;
-    let prevLeadSample = 0;
+    const logComp = 64.0;
+    const invFftScale = 1.0 / (FFT_N * 0.25);
 
     for (let f = 0; f < numFrames; f++) {
       const start = f * hopSize;
-      const end = Math.min(length, start + hopSize);
-      let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, sTot = 0;
-      let zeroCrossings = 0;
-      let leadZeroCrossings = 0;
+      let sumMidSq = 0;
+      let sumSideSq = 0;
 
-      for (let i = start; i < end; i++) {
-        const x = mono[i];
-        lp135 += a135 * (x - lp135);
-        lp420 += a420 * (x - lp420);
-        lp1850 += a1850 * (x - lp1850);
-        lp4600 += a4600 * (x - lp4600);
-
-        const b0 = lp135;
-        const b1 = lp420 - lp135;
-        const b2 = lp1850 - lp420;
-        const b3 = lp4600 - lp1850;
-        const b4 = x - lp4600;
-
-        s0 += b0 * b0;
-        s1 += b1 * b1;
-        s2 += b2 * b2;
-        s3 += b3 * b3;
-        s4 += b4 * b4;
-        sTot += x * x;
-
-        const melodicSample = b1 * 0.45 + b2 + b3 * 0.35;
-        if ((melodicSample >= 0 && prevMidSample < 0) || (melodicSample < 0 && prevMidSample >= 0)) {
-          zeroCrossings++;
+      for (let i = 0; i < FFT_N; i++) {
+        const idx = start + i;
+        const m = midBuf[idx];
+        const s = sideBuf[idx];
+        // Analizar mezcla equilibrada Mid + 30% Side para capturar tanto voz central como riffs paneados
+        const mixed = m + s * 0.30;
+        re[i] = mixed * hannWin[i];
+        im[i] = 0;
+        if (i < hopSize) {
+          sumMidSq += m * m;
+          sumSideSq += s * s;
         }
-        prevMidSample = melodicSample;
-
-        // Señal aislada de voz e instrumento solista (420 - 4600 Hz) libre de interferencia del bajo/bombo
-        const leadSample = b2 + b3 * 0.55;
-        if ((leadSample >= 0 && prevLeadSample < 0) || (leadSample < 0 && prevLeadSample >= 0)) {
-          leadZeroCrossings++;
-        }
-        prevLeadSample = leadSample;
       }
 
-      const nSamp = Math.max(1, end - start);
-      const invN = 1 / nSamp;
-      const e0 = Math.sqrt(s0 * invN);
-      const e1 = Math.sqrt(s1 * invN) * 1.18;
-      const e2 = Math.sqrt(s2 * invN) * 1.48;
-      const e3 = Math.sqrt(s3 * invN) * 1.85;
-      const e4 = Math.sqrt(s4 * invN) * 2.25;
+      const mRms = Math.sqrt(sumMidSq / hopSize);
+      const sRms = Math.sqrt(sumSideSq / hopSize);
+      totalRms[f] = Math.sqrt((sumMidSq + sumSideSq * 0.5) / hopSize);
+      midRatio[f] = mRms / Math.max(1e-5, mRms + sRms * 1.15);
 
-      subEnergy[f] = e0;
-      bodyEnergy[f] = e1;
-      vocalEnergy[f] = e2;
-      pluckEnergy[f] = e3;
-      hatEnergy[f] = e4;
-      totalRms[f] = Math.sqrt(sTot * invN);
+      this._fftInPlace(re, im, fftTables);
 
-      // Estimador combinado de altura tonal (ZCR melódico + centroide espectral ponderado)
-      const zcrHz = (zeroCrossings * sampleRate) / (2 * nSamp);
-      const zcrNorm = Math.max(0, Math.min(1, (Math.log2(Math.max(110, Math.min(2400, zcrHz))) - Math.log2(110)) / (Math.log2(2400) - Math.log2(110))));
-      const denomE = e0 * 0.6 + e1 + e2 * 1.2 + e3 * 1.1 + e4 * 0.4 + 0.00001;
-      const centroidNorm = (e0 * 0.05 + e1 * 0.25 + e2 * 0.55 + e3 * 0.82 + e4 * 0.96) / denomE;
-      rawPitchProxy[f] = zcrNorm * 0.58 + centroidNorm * 0.42;
+      const melOff = f * NUM_BANDS;
+      const chrOff = f * 12;
 
-      // Altura tonal aislada de la voz/instrumento principal (inmune a golpes de bombo/bajo durante un sostenido)
-      const leadZcrHz = (leadZeroCrossings * sampleRate) / (2 * nSamp);
-      const leadZcrNorm = Math.max(0, Math.min(1, (Math.log2(Math.max(180, Math.min(2800, leadZcrHz))) - Math.log2(180)) / (Math.log2(2800) - Math.log2(180))));
-      const leadDenom = e1 * 0.4 + e2 * 1.4 + e3 * 1.2 + 0.0001;
-      const leadCentroid = (e1 * 0.15 + e2 * 0.55 + e3 * 0.90) / leadDenom;
-      leadPitchProxy[f] = leadZcrNorm * 0.45 + leadCentroid * 0.55;
+      // Acumular 12 clases Chroma
+      for (let k = 2; k < HALF_FFT; k++) {
+        const pc = binToChroma[k];
+        if (pc >= 0) {
+          const mag = Math.sqrt(re[k] * re[k] + im[k] * im[k]) * invFftScale;
+          chroma[chrOff + pc] += mag * binChromaWeight[k];
+        }
+      }
+      // Normalizar vector Chroma L2
+      let chrNormSq = 0;
+      for (let c = 0; c < 12; c++) {
+        const v = chroma[chrOff + c];
+        chrNormSq += v * v;
+      }
+      if (chrNormSq > 1e-8) {
+        const invC = 1 / Math.sqrt(chrNormSq);
+        for (let c = 0; c < 12; c++) chroma[chrOff + c] *= invC;
+      }
+
+      // Acumular 24 bandas log-Mel + planitud espectral (tonalidad vs ruido)
+      let arithSum = 0;
+      let logSum = 0;
+      let flatCnt = 0;
+      let eSub = 0, eBody = 0, eVoc = 0, eLead = 0, eHat = 0;
+
+      for (let b = 0; b < NUM_BANDS; b++) {
+        const b0 = bandStartBin[b];
+        const b1 = bandEndBin[b];
+        let pSum = 0;
+        const bCnt = b1 - b0 + 1;
+        for (let k = b0; k <= b1; k++) {
+          const p = (re[k] * re[k] + im[k] * im[k]) * invFftScale * invFftScale;
+          pSum += p;
+        }
+        const meanMag = Math.sqrt(pSum / bCnt);
+        const logVal = Math.log1p(logComp * meanMag);
+        logMel[melOff + b] = logVal;
+
+        if (b >= 3 && b <= 21) {
+          const safeM = meanMag + 1e-6;
+          arithSum += safeM;
+          logSum += Math.log(safeM);
+          flatCnt++;
+        }
+
+        if (b <= 2) eSub += logVal;
+        else if (b <= 5) eBody += logVal;
+        else if (b <= 13) eVoc += logVal;
+        else if (b <= 18) eLead += logVal;
+        else eHat += logVal;
+      }
+
+      const flatness = flatCnt > 0
+        ? Math.min(1, Math.exp(logSum / flatCnt) / Math.max(1e-6, arithSum / flatCnt))
+        : 0.5;
+      tonality[f] = Math.max(0, Math.min(1, 1.0 - flatness * 1.45));
+
+      subEnergy[f] = eSub / 3;
+      bodyEnergy[f] = eBody / 3;
+      vocalEnergy[f] = eVoc / 8;
+      leadEnergy[f] = eLead / 5;
+      hatEnergy[f] = eHat / 5;
     }
 
-    // 3. Suavizar contorno melódico (ventana de 35 ms) y normalizar dentro de registro local de 3.2 s
-    const smoothPitch = new Float32Array(numFrames);
+    // 3. Separacion Armonico-Percusiva (HPSS) en el espectrograma de 24 bandas
+    // Armonico: suavizado temporal horizontal (7 frames = 70ms) -> voz, piano sostenido, bajos, sintes
+    // Percusivo: contraste vertical y transitorios rapidos -> bombo, caja, palmas, ataques de pua
+    const harmMel = new Float32Array(numFrames * NUM_BANDS);
+    const percMel = new Float32Array(numFrames * NUM_BANDS);
+
     for (let f = 0; f < numFrames; f++) {
-      let sum = 0, count = 0;
-      for (let k = Math.max(0, f - 3); k <= Math.min(numFrames - 1, f + 3); k++) {
-        sum += rawPitchProxy[k];
-        count++;
+      const f0 = Math.max(0, f - 3);
+      const f1 = Math.min(numFrames - 1, f + 3);
+      const invSpan = 1 / (f1 - f0 + 1);
+      const outOff = f * NUM_BANDS;
+
+      for (let b = 0; b < NUM_BANDS; b++) {
+        let hSum = 0;
+        let hMax = 0;
+        for (let t = f0; t <= f1; t++) {
+          const v = logMel[t * NUM_BANDS + b];
+          hSum += v;
+          if (v > hMax) hMax = v;
+        }
+        // Media recortada excluyendo el pico mas alto para resistir golpes percusivos cortos
+        const hEst = (f1 - f0 >= 2) ? ((hSum - hMax) / (f1 - f0)) : (hSum * invSpan);
+        const curV = logMel[outOff + b];
+        harmMel[outOff + b] = Math.min(curV, hEst * 1.08);
+        percMel[outOff + b] = Math.max(0, curV - hEst * 0.94);
       }
-      smoothPitch[f] = sum / count;
     }
 
+    // 4. Contorno Melodico Armonico Real (inmune a bombos y hi-hats) + Registro adaptativo P10-P90
+    const rawHarmPitch = new Float32Array(numFrames);
+    const harmMelEnergy = new Float32Array(numFrames);
+    const minPitchLog = bandCenterLogHz[4];  // ~180 Hz
+    const maxPitchLog = bandCenterLogHz[17]; // ~2800 Hz
+    const pitchLogSpan = Math.max(1.0, maxPitchLog - minPitchLog);
+
+    for (let f = 0; f < numFrames; f++) {
+      const off = f * NUM_BANDS;
+      let num = 0;
+      let den = 0;
+      let peakB = 9;
+      let peakVal = 0;
+
+      for (let b = 4; b <= 17; b++) {
+        // Ponderar mas la zona de melodia/voz (bandas 5..15)
+        const wBand = (b >= 5 && b <= 15) ? 1.25 : 0.80;
+        const v = harmMel[off + b] * wBand;
+        const sq = v * v;
+        num += bandCenterLogHz[b] * sq;
+        den += sq;
+        if (v > peakVal) {
+          peakVal = v;
+          peakB = b;
+        }
+      }
+
+      harmMelEnergy[f] = Math.sqrt(den / 14);
+      if (den > 1e-6) {
+        const centroidNorm = (num / den - minPitchLog) / pitchLogSpan;
+        const peakNorm = (bandCenterLogHz[peakB] - minPitchLog) / pitchLogSpan;
+        rawHarmPitch[f] = Math.max(0, Math.min(1, centroidNorm * 0.68 + peakNorm * 0.32));
+      } else {
+        rawHarmPitch[f] = f > 0 ? rawHarmPitch[f - 1] : 0.5;
+      }
+    }
+
+    // Suavizado triangular de 50ms del contorno melodico
+    const smoothPitch = new Float32Array(numFrames);
+    const smoothHarm = new Float32Array(numFrames);
+    for (let f = 0; f < numFrames; f++) {
+      let pSum = 0, hSum = 0, wSum = 0;
+      for (let d = -2; d <= 2; d++) {
+        const idx = Math.max(0, Math.min(numFrames - 1, f + d));
+        const w = 3 - Math.abs(d);
+        pSum += rawHarmPitch[idx] * w;
+        hSum += harmMelEnergy[idx] * w;
+        wSum += w;
+      }
+      smoothPitch[f] = pSum / wSum;
+      smoothHarm[f] = hSum / wSum;
+    }
+
+    // Normalizar altura melodica dentro del registro local de +/- 2.0s usando percentiles P10-P90
     const pitchContour = new Float32Array(numFrames);
-    const regRadius = Math.round(1600 / frameDurMs); // +/- 1.6s
+    const regRadius = Math.round(2000 / frameDurMs);
+    const regScratch = [];
     for (let f = 0; f < numFrames; f++) {
       const w0 = Math.max(0, f - regRadius);
       const w1 = Math.min(numFrames - 1, f + regRadius);
-      let minP = 1, maxP = 0;
-      for (let k = w0; k <= w1; k += 4) {
-        const p = smoothPitch[k];
-        if (p < minP) minP = p;
-        if (p > maxP) maxP = p;
+      regScratch.length = 0;
+      for (let k = w0; k <= w1; k += 5) {
+        if (smoothHarm[k] > 0.04) regScratch.push(smoothPitch[k]);
       }
-      const span = Math.max(0.06, maxP - minP);
-      pitchContour[f] = Math.max(0, Math.min(1, (smoothPitch[f] - minP) / span));
+      if (regScratch.length >= 6) {
+        regScratch.sort((a, b) => a - b);
+        const p10 = regScratch[Math.floor(regScratch.length * 0.10)];
+        const p90 = regScratch[Math.min(regScratch.length - 1, Math.floor(regScratch.length * 0.90))];
+        const span = Math.max(0.085, p90 - p10);
+        pitchContour[f] = Math.max(0, Math.min(1, (smoothPitch[f] - p10) / span));
+      } else {
+        pitchContour[f] = smoothPitch[f];
+      }
     }
 
-    // 4. SuperFlux Multibanda + Detector de Transición de Nota en Legato
-    const compositeFlux = new Float32Array(numFrames);
+    // 5. SuperFlux 2D (anti-vibrato) + Flujo Armonico Chroma (legato) + Clasificador de Rol Musical
+    const kickFlux = new Float32Array(numFrames);
+    const snareFlux = new Float32Array(numFrames);
+    const vocalFlux = new Float32Array(numFrames);
+    const leadFlux = new Float32Array(numFrames);
+    const hatFlux = new Float32Array(numFrames);
+    const chromaFlux = new Float32Array(numFrames);
     const percussiveFlux = new Float32Array(numFrames);
     const melodicFlux = new Float32Array(numFrames);
+    const compositeFlux = new Float32Array(numFrames);
+    const beatOnsetEnv = new Float32Array(numFrames);
     const domRole = new Uint8Array(numFrames);
     // Roles: 0 = bass_kick, 1 = snare_backbeat, 2 = vocal_melody, 3 = pluck_lead, 4 = hat_subdiv, 5 = accent_chord
 
     for (let f = 3; f < numFrames; f++) {
-      const ref0 = Math.max(subEnergy[f - 1], subEnergy[f - 2] * 0.92, subEnergy[f - 3] * 0.85);
-      const ref1 = Math.max(bodyEnergy[f - 1], bodyEnergy[f - 2] * 0.92, bodyEnergy[f - 3] * 0.85);
-      const ref2 = Math.max(vocalEnergy[f - 1], vocalEnergy[f - 2] * 0.92, vocalEnergy[f - 3] * 0.85);
-      const ref3 = Math.max(pluckEnergy[f - 1], pluckEnergy[f - 2] * 0.92, pluckEnergy[f - 3] * 0.85);
-      const ref4 = Math.max(hatEnergy[f - 1], hatEnergy[f - 2] * 0.92, hatEnergy[f - 3] * 0.85);
+      const curOff = f * NUM_BANDS;
+      const p1Off = (f - 1) * NUM_BANDS;
+      const p2Off = (f - 2) * NUM_BANDS;
 
-      const d0 = Math.max(0, subEnergy[f] - ref0);
-      const d1 = Math.max(0, bodyEnergy[f] - ref1);
-      const d2 = Math.max(0, vocalEnergy[f] - ref2);
-      const d3 = Math.max(0, pluckEnergy[f] - ref3);
-      const d4 = Math.max(0, hatEnergy[f] - ref4);
+      let fKick = 0, fSnare = 0, fVocal = 0, fLead = 0, fHat = 0;
 
-      // Detectar cambio de nota en legato (cuando la voz o instrumento cambia de tono con energía sostenida)
-      const pitchStep = Math.abs(smoothPitch[f] - smoothPitch[Math.max(0, f - 5)]);
-      const activeMelodicEnergy = vocalEnergy[f] + pluckEnergy[f] * 0.8;
-      const legatoFlux = (pitchStep > 0.042 && activeMelodicEnergy > 0.018)
-        ? pitchStep * activeMelodicEnergy * 2.1
+      for (let b = 0; b < NUM_BANDS; b++) {
+        // SuperFlux: maximo sobre banda vecina [b-1..b+1] en frames [f-2, f-1] -> elimina falsos disparos por vibrato
+        const bLo = b > 0 ? b - 1 : b;
+        const bHi = b < NUM_BANDS - 1 ? b + 1 : b;
+        let maxRef = 0;
+        for (let nb = bLo; nb <= bHi; nb++) {
+          const v1 = logMel[p1Off + nb];
+          const v2 = logMel[p2Off + nb] * 0.95;
+          if (v1 > maxRef) maxRef = v1;
+          if (v2 > maxRef) maxRef = v2;
+        }
+        const diff = Math.max(0, logMel[curOff + b] - maxRef);
+        if (diff <= 0) continue;
+
+        const pBoost = 0.65 + Math.min(0.85, percMel[curOff + b] * 1.4);
+        if (b <= 2) {
+          fKick += diff * pBoost;
+        } else if (b <= 5) {
+          fSnare += diff * pBoost;
+          fVocal += diff * 0.35;
+        } else if (b <= 13) {
+          fVocal += diff * (0.75 + tonality[f] * 0.55) * (0.72 + midRatio[f] * 0.55);
+          fSnare += diff * (1.0 - tonality[f]) * 0.95;
+        } else if (b <= 18) {
+          fLead += diff * (0.70 + tonality[f] * 0.55);
+          fSnare += diff * (1.0 - tonality[f]) * 0.65;
+        } else {
+          fHat += diff;
+        }
+      }
+
+      // Flujo Chroma: detecta cambios de nota o acorde en legato suave sin golpe percusivo
+      let cDiff = 0;
+      const cCur = f * 12;
+      const cPrev = (f - 3) * 12;
+      for (let c = 0; c < 12; c++) {
+        const cd = chroma[cCur + c] - chroma[cPrev + c];
+        if (cd > 0) cDiff += cd;
+      }
+      const cFlux = (smoothHarm[f] > 0.08 && tonality[f] > 0.32 && cDiff > 0.28)
+        ? (cDiff - 0.24) * Math.min(1.6, smoothHarm[f] * 2.2) * (0.6 + tonality[f] * 0.8)
         : 0;
 
-      const pFlux = d0 * 1.32 + d1 * 1.15 + d4 * 0.88;
-      const mFlux = d2 * 1.38 + d3 * 1.25 + legatoFlux;
-      percussiveFlux[f] = pFlux;
-      melodicFlux[f] = mFlux;
-      compositeFlux[f] = pFlux * 0.95 + mFlux * 1.12;
+      // Cambio melodico continuo en legato (salto tonal claro con voz/instrumento activo)
+      const pStep = Math.abs(smoothPitch[f] - smoothPitch[Math.max(0, f - 4)]);
+      const legatoStepFlux = (pStep > 0.048 && smoothHarm[f] > 0.09 && tonality[f] > 0.36)
+        ? pStep * smoothHarm[f] * 2.4
+        : 0;
 
-      // Clasificar el rol acústico del frame
-      const SimultaneousKickAndHigh = (d0 > 0.015 && (d1 + d2 + d3) > 0.028);
-      if (SimultaneousKickAndHigh && (d0 + d1 + d2) > 0.055) {
-        domRole[f] = 5; // accent_chord
-      } else if (d0 >= d1 && d0 >= d2 && d0 >= d3) {
-        domRole[f] = 0; // bass_kick
-      } else if (d1 >= d2 && (d1 + d4 * 0.6) > d3) {
-        domRole[f] = 1; // snare_backbeat
-      } else if (d3 > d2 * 1.08) {
+      kickFlux[f] = fKick;
+      snareFlux[f] = fSnare;
+      vocalFlux[f] = fVocal;
+      leadFlux[f] = fLead;
+      hatFlux[f] = fHat;
+      chromaFlux[f] = cFlux + legatoStepFlux;
+
+      // Suprimir hi-hats ruidosos (peso 0.24) para evitar pistas saturadas por platillos constantes
+      const pFl = fKick * 1.38 + fSnare * 1.18 + fHat * 0.24;
+      const mFl = fVocal * 1.42 + fLead * 1.24 + (cFlux + legatoStepFlux) * 1.15;
+      percussiveFlux[f] = pFl;
+      melodicFlux[f] = mFl;
+
+      // Fusion adaptativa: en pasajes tonales/vocales manda la melodia; en drops percusivos se equilibran ambos
+      const melodyWeight = 1.05 + tonality[f] * 0.32;
+      const percWeight = 0.88 + (1.0 - tonality[f]) * 0.22;
+      compositeFlux[f] = mFl * melodyWeight + pFl * percWeight;
+      beatOnsetEnv[f] = fKick * 1.55 + fSnare * 1.30 + mFl * 0.55;
+
+      // Clasificar rol musical autentico del ataque normalizando por numero de bandas de cada familia
+      const nKick = fKick / 3.0;
+      const nSnare = fSnare / 5.5;
+      const nVocal = fVocal / 8.0;
+      const nLead = fLead / 5.0;
+      const nHat = fHat / 5.0;
+      const isLegatoVocal = (cFlux + legatoStepFlux) > 0.22 && tonality[f] >= 0.36;
+
+      if (isLegatoVocal && nVocal >= nKick * 0.65 && nVocal >= nSnare * 0.72) {
+        domRole[f] = 2; // vocal_melody
+      } else if (nVocal >= nKick * 0.88 && nVocal >= nSnare * 0.90 && nVocal >= nLead * 0.92 && tonality[f] >= 0.28) {
+        domRole[f] = 2; // vocal_melody
+      } else if (nLead >= nKick * 0.90 && nLead >= nSnare * 0.92 && nLead > nVocal * 0.92) {
         domRole[f] = 3; // pluck_lead
-      } else if (d4 > (d2 + d3) * 0.95) {
+      } else if (nKick >= nSnare * 1.04 && nKick >= nVocal * 0.90 && nKick >= nLead * 0.90) {
+        domRole[f] = 0; // bass_kick
+      } else if (nSnare >= nVocal * 0.85 && nSnare >= nKick * 0.82 && nSnare >= nHat * 0.82) {
+        domRole[f] = 1; // snare_backbeat
+      } else if (nHat > (nVocal + nLead + nKick + nSnare) * 0.42) {
         domRole[f] = 4; // hat_subdiv
       } else {
         domRole[f] = 2; // vocal_melody
       }
     }
 
-    // 5. Extracción de micro-eventos musicales con Puerta de Silencio Acústico Estricta (v5)
-    // Evita que el ruido de fondo o colas de reverberación en silencios (ej. pausas de Rush E) generen notas fantasma.
-    const winFrames = Math.round(750 / frameDurMs); // +/- 0.75s
-    const minPeakFrames = Math.max(6, Math.round(36 / frameDurMs)); // ~36ms para capturar fusas/trinos rápidos de piano
+    // 6. Puerta de Silencio Acustico Estricta + Extraccion de Eventos Musicales Reales
+    const sortedRms = [];
+    const sortedFlux = [];
+    for (let f = 0; f < numFrames; f += 3) {
+      if (totalRms[f] > 0.001) sortedRms.push(totalRms[f]);
+      if (compositeFlux[f] > 0.01) sortedFlux.push(compositeFlux[f]);
+    }
+    sortedRms.sort((a, b) => a - b);
+    sortedFlux.sort((a, b) => a - b);
+
+    const refRmsP88 = sortedRms.length > 0
+      ? sortedRms[Math.min(sortedRms.length - 1, Math.floor(sortedRms.length * 0.88))]
+      : 0.14;
+    const refRmsP20 = sortedRms.length > 0
+      ? sortedRms[Math.min(sortedRms.length - 1, Math.floor(sortedRms.length * 0.20))]
+      : 0.01;
+    const globalFluxP70 = sortedFlux.length > 0
+      ? sortedFlux[Math.min(sortedFlux.length - 1, Math.floor(sortedFlux.length * 0.70))]
+      : 0.35;
+
+    const silenceRmsGate = Math.max(0.012, refRmsP88 * 0.078, Math.min(refRmsP20 * 0.65, refRmsP88 * 0.13));
+    const silenceFluxGate = Math.max(0.055, globalFluxP70 * 0.24);
+    const stdFloor = Math.max(0.045, globalFluxP70 * 0.34);
+
+    // Precalcular sumas acumuladas para media y varianza en O(1) por frame
+    const fluxPref = new Float64Array(numFrames + 1);
+    const fluxSqPref = new Float64Array(numFrames + 1);
+    for (let f = 0; f < numFrames; f++) {
+      const v = compositeFlux[f];
+      fluxPref[f + 1] = fluxPref[f] + v;
+      fluxSqPref[f + 1] = fluxSqPref[f] + v * v;
+    }
+
+    const winFrames = Math.round(780 / frameDurMs);
+    const minPeakFrames = Math.max(4, Math.round(42 / frameDurMs));
+    const minStartFrame = Math.max(12, Math.ceil(1560 / frameDurMs));
     const rawEvents = [];
     let lastEventFrame = -minPeakFrames;
 
-    // Calcular distribución global de RMS y Flux en frames activos para fijar puerta de silencio inquebrantable
-    const sortedRmsSample = [];
-    const sortedFluxSample = [];
-    for (let f = 0; f < numFrames; f += 4) {
-      if (totalRms[f] > 0.001) sortedRmsSample.push(totalRms[f]);
-      if (compositeFlux[f] > 0.0005) sortedFluxSample.push(compositeFlux[f]);
-    }
-    sortedRmsSample.sort((a, b) => a - b);
-    sortedFluxSample.sort((a, b) => a - b);
-
-    const refRmsP88 = sortedRmsSample.length > 0
-      ? sortedRmsSample[Math.min(sortedRmsSample.length - 1, Math.floor(sortedRmsSample.length * 0.88))]
-      : 0.15;
-    const refRmsP20 = sortedRmsSample.length > 0
-      ? sortedRmsSample[Math.min(sortedRmsSample.length - 1, Math.floor(sortedRmsSample.length * 0.20))]
-      : 0.01;
-    const globalFluxP70 = sortedFluxSample.length > 0
-      ? sortedFluxSample[Math.min(sortedFluxSample.length - 1, Math.floor(sortedFluxSample.length * 0.70))]
-      : 0.012;
-
-    // Umbral absoluto de silencio: por debajo de este nivel RMS o Flux, la canción está en silencio y JAMÁS puede caer una tecla
-    const silenceRmsGate = Math.max(0.013, refRmsP88 * 0.082, Math.min(refRmsP20 * 0.65, refRmsP88 * 0.14));
-    const silenceFluxGate = Math.max(0.0032, globalFluxP70 * 0.22);
-    const stdFloor = Math.max(0.0024, globalFluxP70 * 0.36);
-
-    // Empezar a generar notas a partir de ~1580ms para que ninguna tecla nazca antes de que termine la cuenta atrás de 3, 2, 1
-    const minStartFrame = Math.max(20, Math.ceil(1580 / frameDurMs));
-    for (let f = minStartFrame; f < numFrames - 30; f++) {
+    for (let f = minStartFrame; f < numFrames - 18; f++) {
       const val = compositeFlux[f];
       if (val < silenceFluxGate) continue;
       if (val < compositeFlux[f - 1] || val < compositeFlux[f + 1]) continue;
 
-      // Puerta 1: Energía instantánea en el ataque
-      const curRms = totalRms[f];
-      const peakLocalRms = Math.max(curRms, totalRms[f + 1] || 0, totalRms[f + 2] || 0);
+      const peakLocalRms = Math.max(totalRms[f], totalRms[f + 1] || 0, totalRms[f + 2] || 0);
       if (peakLocalRms < silenceRmsGate) continue;
 
-      // Puerta 2: Energía sostenida en los siguientes 40 ms (evita artefactos secos de compresión en medio de un silencio)
-      let forwardRmsSum = 0;
-      const fwdCount = 8;
-      for (let k = 0; k < fwdCount; k++) {
-        forwardRmsSum += totalRms[Math.min(numFrames - 1, f + k)];
-      }
-      const forwardAvgRms = forwardRmsSum / fwdCount;
-      if (forwardAvgRms < silenceRmsGate * 0.86) continue;
+      let fwdSum = 0;
+      const fwdLen = 4;
+      for (let k = 0; k < fwdLen; k++) fwdSum += totalRms[Math.min(numFrames - 1, f + k)];
+      if ((fwdSum / fwdLen) < silenceRmsGate * 0.85) continue;
 
-      // Puerta 3: Debe ser un ataque real (subida de energía respecto a hace 15-20ms o transitorio franco de nota)
-      // Evita colocar notas en la cola de decaimiento cuando un acorde de piano se está apagando hacia el silencio
-      const prevRmsAvg = (totalRms[Math.max(0, f - 3)] + totalRms[Math.max(0, f - 4)] + totalRms[Math.max(0, f - 5)]) / 3;
-      const isTrueAttack = (peakLocalRms >= prevRmsAvg * 1.055) || (val >= globalFluxP70 * 0.62);
+      // Verificar que sea un ataque real o un cambio armonico de nota en legato (no una cola de reverberacion muriendo)
+      const prevRmsAvg = (totalRms[Math.max(0, f - 2)] + totalRms[Math.max(0, f - 3)]) * 0.5;
+      const isTrueAttack = (peakLocalRms >= prevRmsAvg * 1.04) || (val >= globalFluxP70 * 0.58) || (chromaFlux[f] >= 0.14);
       if (!isTrueAttack) continue;
 
       const wStart = Math.max(0, f - winFrames);
       const wEnd = Math.min(numFrames - 1, f + winFrames);
-      let sum = 0;
       const count = wEnd - wStart + 1;
-      for (let k = wStart; k <= wEnd; k++) sum += compositeFlux[k];
-      const mean = sum / count;
-
-      let varSum = 0;
-      for (let k = wStart; k <= wEnd; k++) {
-        const d = compositeFlux[k] - mean;
-        varSum += d * d;
-      }
-      // Suelo de desviación estándar global: impide que una ventana silenciosa divida por ~0 e infle la saliencia de un susurro
-      const std = Math.max(stdFloor, Math.sqrt(varSum / count));
-      const minThreshold = mean + std * 0.32;
-      if (val < minThreshold) continue;
+      const mean = (fluxPref[wEnd + 1] - fluxPref[wStart]) / count;
+      const meanSq = (fluxSqPref[wEnd + 1] - fluxSqPref[wStart]) / count;
+      const std = Math.max(stdFloor, Math.sqrt(Math.max(0, meanSq - mean * mean)));
 
       const salience = (val - mean) / std;
-      const timeMs = Math.round(f * frameDurMs);
+      if (salience < 0.34) continue;
+
+      // Refinamiento parabolico sub-frame (+/- 3ms) para clavar el milisegundo exacto del ataque
+      const vL = compositeFlux[f - 1];
+      const vR = compositeFlux[f + 1];
+      const denomP = (vL - 2 * val + vR);
+      const subShift = Math.abs(denomP) > 1e-6 ? Math.max(-0.45, Math.min(0.45, 0.5 * (vL - vR) / denomP)) : 0;
+      const timeMs = Math.round((f + subShift) * frameDurMs);
+
       const prevEv = rawEvents.length > 0 ? rawEvents[rawEvents.length - 1] : null;
       const pitchVal = pitchContour[f];
-      const rawPitchVal = smoothPitch[f];
       const pitchDelta = prevEv ? (pitchVal - prevEv.pitch) : 0;
+
+      const nKickEv = kickFlux[f] / 3.0;
+      const nUpperEv = (vocalFlux[f] / 8.0) + (leadFlux[f] / 5.0) + (snareFlux[f] / 5.5);
+      const isFullBandAccent = (
+        val >= globalFluxP70 * 1.48 &&
+        salience >= 1.65 &&
+        peakLocalRms >= refRmsP88 * 0.65 &&
+        nKickEv >= 0.32 &&
+        nUpperEv >= 0.48
+      );
+      const finalRole = isFullBandAccent ? 5 : domRole[f];
 
       const evObj = {
         frame: f,
@@ -3784,13 +4078,16 @@ class AudioAutoMapper {
         salience,
         percFlux: percussiveFlux[f],
         melFlux: melodicFlux[f],
-        role: domRole[f],
+        chromaChange: chromaFlux[f],
+        vocalScore: vocalFlux[f] * (0.65 + midRatio[f] * 0.7),
+        tonality: tonality[f],
+        role: finalRole,
         pitch: pitchVal,
-        rawPitch: rawPitchVal,
+        rawPitch: smoothPitch[f],
         pitchDelta,
         rms: peakLocalRms,
         rmsNorm: Math.min(1.5, peakLocalRms / Math.max(0.01, refRmsP88)),
-        isAccent: domRole[f] === 5 || (salience >= 1.70 && peakLocalRms >= refRmsP88 * 0.65)
+        isAccent: isFullBandAccent || (salience >= 1.85 && peakLocalRms >= refRmsP88 * 0.68)
       };
 
       if (f - lastEventFrame < minPeakFrames) {
@@ -3804,221 +4101,337 @@ class AudioAutoMapper {
       }
     }
 
-    // 6. Estimación de Tempo (BPM) y Fase Rítmica con ponderación de ataques fuertes
-    const bpmBins = new Float32Array(220);
-    const strongEvents = rawEvents.filter(e => e.salience >= 0.75);
-    const bpmSourceEvents = strongEvents.length >= 24 ? strongEvents : rawEvents;
+    // 7. Estimacion de Tempo por Autocorrelacion (Prior Humano 120 BPM) + Dynamic Programming Beat Tracker (Ellis)
+    const minBpm = 72;
+    const maxBpm = 184;
+    const minLag = Math.max(10, Math.floor((60000 / maxBpm) / frameDurMs));
+    const maxLag = Math.min(Math.floor(numFrames * 0.25), Math.ceil((60000 / minBpm) / frameDurMs));
+    const lagScores = new Float64Array(maxLag + 1);
 
-    for (let i = 0; i < bpmSourceEvents.length; i++) {
-      const e1 = bpmSourceEvents[i];
-      for (let j = i + 1; j < Math.min(bpmSourceEvents.length, i + 18); j++) {
-        const e2 = bpmSourceEvents[j];
-        const dt = e2.timeMs - e1.timeMs;
-        if (dt < 175 || dt > 2200) continue;
-        let candBpm = 60000 / dt;
-        while (candBpm < 84) candBpm *= 2;
-        while (candBpm > 178) candBpm /= 2;
-        const bin = Math.round(candBpm);
-        if (bin >= 82 && bin <= 180) {
-          const roleBoost = (e1.role === 0 || e1.role === 1 || e1.role === 5) ? 1.45 : 1.0;
-          const w = ((e1.salience + e2.salience) * 0.5) * roleBoost;
-          bpmBins[bin] += w;
-          bpmBins[bin - 1] += w * 0.55;
-          bpmBins[bin + 1] += w * 0.55;
+    // Usar tramo central representativo (hasta 120s) para autocorrelacion ultra rapida y precisa
+    const acStart = Math.min(numFrames - 1, Math.floor(numFrames * 0.08));
+    const acEnd = Math.min(numFrames, acStart + Math.floor(120000 / frameDurMs));
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      let acc = 0;
+      const lim = acEnd - lag;
+      for (let f = acStart; f < lim; f += 2) {
+        acc += beatOnsetEnv[f] * beatOnsetEnv[f + lag];
+      }
+      const candBpm = 60000 / (lag * frameDurMs);
+      // Prior log-normal centrado en 120 BPM para evitar errores de doble/mitad de tempo
+      const logDist = Math.log2(candBpm / 120.0);
+      const humanPrior = Math.exp(-0.5 * (logDist / 0.48) * (logDist / 0.48));
+      // Refuerzo armonico (2x lag = compas de 2 pulsos)
+      let doubleAcc = 0;
+      const lag2 = lag * 2;
+      if (lag2 < acEnd - acStart) {
+        const lim2 = acEnd - lag2;
+        for (let f = acStart; f < lim2; f += 4) {
+          doubleAcc += beatOnsetEnv[f] * beatOnsetEnv[f + lag2];
         }
       }
+      lagScores[lag] = (acc + doubleAcc * 0.55) * humanPrior;
     }
 
-    let estimatedBpm = 120;
-    let bestBpmScore = -1;
-    for (let b = 84; b <= 178; b++) {
-      if (bpmBins[b] > bestBpmScore) {
-        bestBpmScore = bpmBins[b];
-        estimatedBpm = b;
+    let bestLag = Math.round((60000 / 120) / frameDurMs);
+    let bestLagScore = -1;
+    for (let lag = minLag; lag <= maxLag; lag++) {
+      if (lagScores[lag] > bestLagScore) {
+        bestLagScore = lagScores[lag];
+        bestLag = lag;
       }
     }
 
+    // Refinamiento parabolico del lag optimo
+    let refinedLag = bestLag;
+    if (bestLag > minLag && bestLag < maxLag) {
+      const sL = lagScores[bestLag - 1];
+      const sC = lagScores[bestLag];
+      const sR = lagScores[bestLag + 1];
+      const d = (sL - 2 * sC + sR);
+      if (Math.abs(d) > 1e-9) {
+        refinedLag = bestLag + Math.max(-0.5, Math.min(0.5, 0.5 * (sL - sR) / d));
+      }
+    }
+
+    let estimatedBpm = Math.round(60000 / (refinedLag * frameDurMs));
+    estimatedBpm = Math.max(72, Math.min(184, estimatedBpm));
+    const beatFrames = Math.max(12, Math.round(refinedLag));
     const beatMs = 60000 / estimatedBpm;
-    const halfBeatMs = beatMs / 2;
-    const quarterBeatMs = beatMs / 4;
-    const tripletBeatMs = beatMs / 3;
 
-    // 7. Fase global y seguimiento dinámico de compás (respetando al 100% el instante exacto del ataque acústico en canciones aceleradas como Rush E)
-    let bestPhaseMs = 0;
-    let bestPhaseScore = -1;
-    const phaseSteps = 36;
-    for (let p = 0; p < phaseSteps; p++) {
-      const candPhase = (p / phaseSteps) * beatMs;
-      let sc = 0;
-      for (let i = 0; i < Math.min(bpmSourceEvents.length, 220); i++) {
-        const ev = bpmSourceEvents[i];
-        const rem = ((ev.timeMs - candPhase) % beatMs + beatMs) % beatMs;
-        const dist = Math.min(rem, beatMs - rem);
-        if (dist < 40) {
-          const roleW = (ev.role === 0 || ev.role === 5) ? 1.5 : 1.0;
-          sc += ev.salience * roleW * (1 - dist / 42);
+    // 7b. Dynamic Programming Beat Tracking (Ellis 2007): sigue el pulso real incluso con leves fluctuaciones humanas
+    const dpScore = new Float32Array(numFrames);
+    const dpBack = new Int32Array(numFrames);
+    dpBack.fill(-1);
+    const minStep = Math.max(8, Math.round(beatFrames * 0.58));
+    const maxStep = Math.min(numFrames - 1, Math.round(beatFrames * 1.48));
+    const dpAlpha = 18.0; // elasticidad musical: sigue bandas en vivo pero se mantiene firme en silencios
+
+    // Normalizar beatOnsetEnv para DP estable
+    let maxBeatEnv = 0.01;
+    for (let f = 0; f < numFrames; f++) {
+      if (beatOnsetEnv[f] > maxBeatEnv) maxBeatEnv = beatOnsetEnv[f];
+    }
+    const invMaxBeatEnv = 1.0 / maxBeatEnv;
+
+    for (let f = 0; f < numFrames; f++) {
+      const localStrength = beatOnsetEnv[f] * invMaxBeatEnv;
+      let bestPrevScore = 0;
+      let bestPrevIdx = -1;
+      const pLo = Math.max(0, f - maxStep);
+      const pHi = f - minStep;
+      for (let p = pLo; p <= pHi; p++) {
+        const ratio = (f - p) / refinedLag;
+        const logErr = Math.log(ratio);
+        const trans = dpScore[p] - dpAlpha * logErr * logErr;
+        if (trans > bestPrevScore) {
+          bestPrevScore = trans;
+          bestPrevIdx = p;
         }
       }
-      if (sc > bestPhaseScore) {
-        bestPhaseScore = sc;
-        bestPhaseMs = Math.round(candPhase);
+      dpScore[f] = localStrength + bestPrevScore;
+      dpBack[f] = bestPrevIdx;
+    }
+
+    // Backtrack desde el mejor punto del tramo final
+    let endBestF = numFrames - 1;
+    let endBestVal = -1;
+    const tailStart = Math.max(0, numFrames - Math.round(beatFrames * 2.5));
+    for (let f = tailStart; f < numFrames; f++) {
+      if (dpScore[f] > endBestVal) {
+        endBestVal = dpScore[f];
+        endBestF = f;
       }
     }
 
-    let localPhaseMs = bestPhaseMs;
+    const trackedBeatFrames = [];
+    let curB = endBestF;
+    while (curB >= 0) {
+      trackedBeatFrames.push(curB);
+      curB = dpBack[curB];
+    }
+    trackedBeatFrames.reverse();
+
+    // Garantizar rejilla de pulsos valida
+    const beatGridMs = [];
+    if (trackedBeatFrames.length >= 8) {
+      for (let i = 0; i < trackedBeatFrames.length; i++) {
+        beatGridMs.push(Math.round(trackedBeatFrames[i] * frameDurMs));
+      }
+    } else {
+      for (let t = 400; t < durationSec * 1000; t += beatMs) {
+        beatGridMs.push(Math.round(t));
+      }
+    }
+
+    // Medir estabilidad del tempo (para decidir si aplicar cuantizacion suave al groove o respetar rubato/acelerando libre)
+    let stableBeatIntervals = 0;
+    let totalBeatIntervals = 0;
+    for (let i = 1; i < beatGridMs.length; i++) {
+      const dt = beatGridMs[i] - beatGridMs[i - 1];
+      if (Math.abs(dt - beatMs) <= beatMs * 0.14) stableBeatIntervals++;
+      totalBeatIntervals++;
+    }
+    const tempoStability = totalBeatIntervals > 0 ? (stableBeatIntervals / totalBeatIntervals) : 0.5;
+
+    // 7c. Deteccion del Tiempo 1 del Compas (Downbeat 4/4): donde cambian los acordes (Chroma) + entra el bombo y cae la caja en 2 y 4
+    const phaseBarScore = new Float64Array(4);
+    for (let bIdx = 1; bIdx < beatGridMs.length; bIdx++) {
+      const f = Math.max(3, Math.min(numFrames - 3, Math.round(beatGridMs[bIdx] / frameDurMs)));
+      const phase = bIdx % 4;
+      let localChromaNov = 0;
+      let localKick = 0;
+      let localSnare = 0;
+      for (let d = -2; d <= 2; d++) {
+        const ff = f + d;
+        if (chromaFlux[ff] > localChromaNov) localChromaNov = chromaFlux[ff];
+        if (kickFlux[ff] > localKick) localKick = kickFlux[ff];
+        if (snareFlux[ff] > localSnare) localSnare = snareFlux[ff];
+      }
+      // Tiempo 1: cambio armonico fuerte + bombo; Tiempos 2 y 4: caja/palma (backbeat)
+      phaseBarScore[phase] += localChromaNov * 1.8 + localKick * 1.35 + totalRms[f] * 0.6;
+      phaseBarScore[(phase + 3) % 4] += localSnare * 0.75; // si bIdx es tiempo 2, phase-1 es tiempo 1
+      phaseBarScore[(phase + 1) % 4] += localSnare * 0.75; // si bIdx es tiempo 4, phase+1 es tiempo 1
+    }
+
+    let downbeatPhase = 0;
+    for (let p = 1; p < 4; p++) {
+      if (phaseBarScore[p] > phaseBarScore[downbeatPhase]) downbeatPhase = p;
+    }
+    const bestPhaseMs = beatGridMs.length > downbeatPhase ? (beatGridMs[downbeatPhase] % Math.round(beatMs)) : 0;
+
+    // 7d. Alinear cada evento al compas real + Cuantizacion Elastica al Groove (Soft-Snap)
+    let bCursor = 0;
     for (let i = 0; i < rawEvents.length; i++) {
       const ev = rawEvents[i];
-      const rel = ev.timeMs - localPhaseMs;
-      const nearestBeatNum = Math.round(rel / beatMs);
-      const expectedBeatMs = localPhaseMs + nearestBeatNum * beatMs;
-      const beatErr = ev.timeMs - expectedBeatMs;
-
-      if (Math.abs(beatErr) <= 55 && ev.salience >= 1.10 && (ev.role === 0 || ev.role === 1 || ev.role === 5)) {
-        localPhaseMs += beatErr * 0.25;
+      const t = ev.timeMs;
+      while (bCursor + 1 < beatGridMs.length && beatGridMs[bCursor + 1] <= t) {
+        bCursor++;
       }
+      const b0 = beatGridMs[bCursor] || 0;
+      const b1 = (bCursor + 1 < beatGridMs.length) ? beatGridMs[bCursor + 1] : (b0 + beatMs);
+      const localBeatDur = Math.max(240, Math.min(1100, b1 - b0));
+      const frac = (t - b0) / localBeatDur; // [0..1) dentro del pulso actual
+      const beatIdx = (frac >= 0.85 && bCursor + 1 < beatGridMs.length) ? (bCursor + 1) : bCursor;
+      const beatInBar = ((beatIdx - downbeatPhase) % 4 + 4) % 4; // 0 = Tiempo 1 (Downbeat), 1 = T2, 2 = T3, 3 = T4
 
-      const relLocal = Math.max(0, ev.timeMs - localPhaseMs);
-      const distBeat = Math.min(relLocal % beatMs, beatMs - (relLocal % beatMs));
-      const distHalf = Math.min(relLocal % halfBeatMs, halfBeatMs - (relLocal % halfBeatMs));
-      const distQuart = Math.min(relLocal % quarterBeatMs, quarterBeatMs - (relLocal % quarterBeatMs));
-      const distTrip = Math.min(relLocal % tripletBeatMs, tripletBeatMs - (relLocal % tripletBeatMs));
+      const distBeat = Math.min(Math.abs(t - b0), Math.abs(b1 - t));
+      const halfMs = b0 + localBeatDur * 0.5;
+      const distHalf = Math.abs(t - halfMs);
+      const q1Ms = b0 + localBeatDur * 0.25;
+      const q3Ms = b0 + localBeatDur * 0.75;
+      const distQuart = Math.min(Math.abs(t - q1Ms), Math.abs(t - q3Ms));
+      const t1Ms = b0 + localBeatDur / 3;
+      const t2Ms = b0 + (localBeatDur * 2) / 3;
+      const distTrip = Math.min(Math.abs(t - t1Ms), Math.abs(t - t2Ms));
 
-      if (distBeat <= 32) {
+      let nearestGridMs = t;
+      if (distBeat <= 34) {
         ev.subdivType = 1;
-        ev.metricWeight = 1.0;
-      } else if (distHalf <= 26) {
+        ev.metricWeight = (beatInBar === 0) ? 1.18 : (beatInBar === 2 ? 1.04 : 0.96);
+        nearestGridMs = (Math.abs(t - b0) <= Math.abs(b1 - t)) ? b0 : b1;
+      } else if (distHalf <= 28) {
         ev.subdivType = 2;
-        ev.metricWeight = 0.85;
+        ev.metricWeight = 0.86;
+        nearestGridMs = halfMs;
       } else if (distQuart <= 22) {
         ev.subdivType = 4;
-        ev.metricWeight = 0.74;
+        ev.metricWeight = 0.72;
+        nearestGridMs = (Math.abs(t - q1Ms) <= Math.abs(t - q3Ms)) ? q1Ms : q3Ms;
       } else if (distTrip <= 20) {
         ev.subdivType = 3;
-        ev.metricWeight = 0.72;
+        ev.metricWeight = 0.74;
+        nearestGridMs = (Math.abs(t - t1Ms) <= Math.abs(t - t2Ms)) ? t1Ms : t2Ms;
       } else {
         ev.subdivType = 8;
-        ev.metricWeight = 0.60;
+        ev.metricWeight = 0.56;
       }
-      // Preservar el instante acústico exacto (resolución 5ms) sin desplazar notas hacia rejillas teóricas que desincronizan aceleraciones de tempo
-      ev.snappedTimeMs = Math.max(180, ev.timeMs);
+
+      ev.beatInBar = beatInBar;
+      ev.isDownbeat = (ev.subdivType === 1 && beatInBar === 0);
+      ev.isBackbeat = (ev.subdivType === 1 && (beatInBar === 1 || beatInBar === 3));
+
+      // Cuantizacion elastica: solo pule jitter de +/-24ms cuando el tempo es estable (preserva 100% acelerandos tipo Rush E)
+      const gridErr = nearestGridMs - t;
+      if (tempoStability >= 0.62 && ev.subdivType <= 4 && Math.abs(gridErr) <= 24) {
+        const pull = ev.subdivType === 1 ? 0.52 : (ev.subdivType === 2 ? 0.42 : 0.30);
+        ev.snappedTimeMs = Math.max(180, Math.round(t + gridErr * pull));
+      } else {
+        ev.snappedTimeMs = Math.max(180, t);
+      }
+
       ev.sustainMs = 0;
       ev.isTrueSustainedNote = false;
     }
 
-    // 7b. DETECTOR ACÚSTICO DE NOTAS SOSTENIDAS REALES (Voz "amoooooor", Gritos Largos, Silbidos, Guitarras/Cuerdas Mantenidas):
-    // En lugar de usar un temporizador periódico ni fallar por el rizado de 5ms de la onda o del bombo de fondo,
-    // analizamos la envolvente melódica suavizada (ventana de 45ms) y la altura tonal aislada de la voz/instrumento solista (`leadMacroPitch`).
-    // Un segmento solo se clasifica como Hold si mantiene energía vocal/armónica continua sin valles silábicos, sin re-ataques staccato
-    // y con la misma nota mantenida (permitiendo vibrato natural) durante >= 420ms.
-    const instMel = new Float32Array(numFrames);
-    const smoothMel = new Float32Array(numFrames);
-    const leadMacroPitch = new Float32Array(numFrames);
-    for (let f = 0; f < numFrames; f++) {
-      instMel[f] = vocalEnergy[f] * 1.25 + pluckEnergy[f] * 1.05 + bodyEnergy[f] * 0.35;
+    // 8. Detector de Notas Sostenidas Reales (Holds) bloqueado por Estabilidad Armonica + Similitud Coseno Chroma
+    const harmSample = [];
+    for (let f = 0; f < numFrames; f += 3) {
+      if (smoothHarm[f] > 0.02) harmSample.push(smoothHarm[f]);
     }
-    for (let f = 0; f < numFrames; f++) {
-      let mSum = 0, pSum = 0, cnt = 0;
-      for (let k = Math.max(0, f - 4); k <= Math.min(numFrames - 1, f + 4); k++) {
-        mSum += instMel[k];
-        pSum += leadPitchProxy[k];
-        cnt++;
-      }
-      smoothMel[f] = mSum / cnt;
-      leadMacroPitch[f] = pSum / cnt;
-    }
+    harmSample.sort((a, b) => a - b);
+    const harmP65 = harmSample.length > 0 ? harmSample[Math.floor(harmSample.length * 0.65)] : 0.25;
+    const harmP42 = harmSample.length > 0 ? harmSample[Math.floor(harmSample.length * 0.42)] : 0.14;
 
-    const melSample = [];
-    for (let f = 0; f < numFrames; f += 4) {
-      if (smoothMel[f] > 0.005) melSample.push(smoothMel[f]);
-    }
-    melSample.sort((a, b) => a - b);
-    const melP65 = melSample.length > 0 ? melSample[Math.floor(melSample.length * 0.65)] : 0.05;
-    const melP45 = melSample.length > 0 ? melSample[Math.floor(melSample.length * 0.45)] : 0.03;
+    const chromaCosSim = (fA, fB) => {
+      const oA = fA * 12;
+      const oB = fB * 12;
+      let dot = 0;
+      for (let c = 0; c < 12; c++) dot += chroma[oA + c] * chroma[oB + c];
+      return dot;
+    };
 
     const sustainedSegments = [];
-    let scanF = Math.max(minStartFrame, Math.ceil(1600 / frameDurMs));
-    while (scanF < numFrames - 85) {
-      if (smoothMel[scanF] >= melP45 * 1.05 && totalRms[scanF] >= silenceRmsGate * 1.15) {
+    let scanF = Math.max(minStartFrame, Math.ceil(1620 / frameDurMs));
+    const maxHoldFrames = Math.floor(2300 / frameDurMs);
+
+    while (scanF < numFrames - 45) {
+      if (smoothHarm[scanF] >= harmP42 * 1.05 && totalRms[scanF] >= silenceRmsGate * 1.15 && tonality[scanF] >= 0.28) {
         const startF = scanF;
-        const anchorP = leadMacroPitch[Math.min(numFrames - 1, scanF + 6)];
-        let peakM = smoothMel[scanF];
+        const anchorF = Math.min(numFrames - 1, scanF + 4);
+        const anchorP = smoothPitch[anchorF];
+        let peakH = smoothHarm[scanF];
         let endF = scanF;
-        let staccatoReattacks = 0;
+        let reattacks = 0;
 
-        for (let k = scanF + 1; k < Math.min(numFrames, scanF + Math.floor(2400 / frameDurMs)); k++) {
-          const curM = smoothMel[k];
-          if (curM > peakM) peakM = curM;
+        for (let k = scanF + 1; k < Math.min(numFrames, scanF + maxHoldFrames); k++) {
+          const curH = smoothHarm[k];
+          if (curH > peakH) peakH = curH;
 
-          // 1. Corte por valle silábico o caída de la voz/instrumento (ej. separación entre palabras o sílabas)
-          if (curM < Math.max(melP45 * 0.82, smoothMel[startF] * 0.62, peakM * 0.52) || totalRms[k] < silenceRmsGate * 1.05) {
+          // 1. Caida de envolvente armonica o entrada en silencio
+          if (curH < Math.max(harmP42 * 0.80, smoothHarm[startF] * 0.58, peakH * 0.50) || totalRms[k] < silenceRmsGate * 1.05) {
             break;
           }
 
-          // 2. Corte por nueva sílaba articulada o notas repetidas en staccato (ej. piano rápido en Rush E o fraseo de rap)
-          if (k - startF >= 14) {
-            const prevLocalMin = Math.min(smoothMel[k - 3], smoothMel[k - 5], smoothMel[k - 7]);
-            if (curM > prevLocalMin * 1.34 && (curM - prevLocalMin) > melP65 * 0.22) {
+          // 2. Corte por nueva silaba articulada o staccato repetido
+          if (k - startF >= 9) {
+            const prevMin = Math.min(smoothHarm[k - 2], smoothHarm[k - 3], smoothHarm[k - 4]);
+            if (curH > prevMin * 1.32 && (curH - prevMin) > harmP65 * 0.20) {
               break;
             }
-            const instPrev = Math.max(instMel[k - 1], instMel[k - 2] * 0.95);
-            if (instMel[k] > instPrev * 1.42 && (instMel[k] - instPrev) > melP65 * 0.32) {
-              staccatoReattacks++;
-              if (staccatoReattacks >= 2) break;
+            if (melodicFlux[k] > globalFluxP70 * 1.18 && tonality[k] > 0.30) {
+              reattacks++;
+              if (reattacks >= 2) break;
             }
           }
 
-          // 3. Corte por cambio de nota en la melodía (permite vibrato natural de cantante o guitarra <= 0.13)
-          if (Math.abs(leadMacroPitch[k] - anchorP) > 0.13) {
-            break;
+          // 3. Verificacion de nota mantenida: Chroma estable (permite vibrato natural) + contorno tonal consistente
+          if (k - startF >= 6) {
+            const cSim = chromaCosSim(anchorF, k);
+            const pDrift = Math.abs(smoothPitch[k] - anchorP);
+            if (cSim < 0.72 || pDrift > 0.145) {
+              break;
+            }
           }
 
           endF = k;
         }
 
         const durMs = Math.round((endF - startF) * frameDurMs);
-        if (durMs >= 420 && peakM >= melP65 * 0.85) {
+        if (durMs >= 420 && peakH >= harmP65 * 0.84) {
           sustainedSegments.push({
             startF,
             endF,
             startMs: Math.round(startF * frameDurMs),
             endMs: Math.round(endF * frameDurMs),
-            durMs: Math.min(2200, durMs)
+            durMs: Math.min(2100, durMs)
           });
-          scanF = endF + 12;
+          scanF = endF + 8;
           continue;
         }
       }
-      scanF += 4;
+      scanF += 3;
     }
 
-    // Vincular cada sostenido vocal/instrumental real al evento de ataque correspondiente (o crear el ataque si entró en legato suave)
     for (const seg of sustainedSegments) {
       let bestEv = null;
       let bestScore = -Infinity;
       for (let i = 0; i < rawEvents.length; i++) {
         const ev = rawEvents[i];
         const dt = ev.timeMs - seg.startMs;
-        if (dt >= -95 && dt <= 110) {
-          const proximityScore = 1.0 - (Math.abs(dt) / 120);
-          const score = proximityScore * 1.5 + (ev.salience || 0.5) * 0.4;
-          if (score > bestScore) {
-            bestScore = score;
+        if (dt >= -95 && dt <= 115) {
+          const proximity = 1.0 - Math.abs(dt) / 125;
+          const sc = proximity * 1.55 + (ev.salience || 0.5) * 0.42;
+          if (sc > bestScore) {
+            bestScore = sc;
             bestEv = ev;
           }
         }
       }
 
       if (!bestEv) {
-        // Si la voz o instrumento inició el sostenido en legato suave sin pico percusivo previo, insertar su evento de inicio
         const f = seg.startF;
         bestEv = {
           frame: f,
           timeMs: seg.startMs,
           snappedTimeMs: Math.max(180, seg.startMs),
           flux: compositeFlux[f] || silenceFluxGate,
-          salience: 1.35,
+          salience: 1.40,
           percFlux: percussiveFlux[f] || 0,
-          melFlux: melodicFlux[f] || 0.02,
+          melFlux: melodicFlux[f] || 0.25,
+          chromaChange: chromaFlux[f] || 0,
+          vocalScore: vocalFlux[f] || 0.25,
+          tonality: tonality[f] || 0.6,
           role: 2,
           pitch: pitchContour[f] || 0.5,
           rawPitch: smoothPitch[f] || 0.5,
@@ -4026,6 +4439,9 @@ class AudioAutoMapper {
           rms: totalRms[f] || silenceRmsGate * 1.5,
           rmsNorm: Math.min(1.5, (totalRms[f] || 0.1) / Math.max(0.01, refRmsP88)),
           isAccent: false,
+          isDownbeat: false,
+          isBackbeat: false,
+          beatInBar: 0,
           subdivType: 1,
           metricWeight: 1.0,
           sustainMs: seg.durMs,
@@ -4033,35 +4449,67 @@ class AudioAutoMapper {
         };
         rawEvents.push(bestEv);
       } else {
-        const effectiveDur = Math.min(2200, Math.max(360, seg.endMs - bestEv.timeMs));
+        const effectiveDur = Math.min(2100, Math.max(360, seg.endMs - bestEv.snappedTimeMs));
         bestEv.isTrueSustainedNote = true;
         bestEv.sustainMs = effectiveDur;
-        bestEv.salience = Math.max(bestEv.salience || 1.0, 1.25);
+        bestEv.salience = Math.max(bestEv.salience || 1.0, 1.32);
       }
     }
 
-    rawEvents.sort((a, b) => a.timeMs - b.timeMs);
+    rawEvents.sort((a, b) => (a.snappedTimeMs || a.timeMs) - (b.snappedTimeMs || b.timeMs));
 
-    // 8. Segmentación Macro-Estructural (Intro, Estrofa, Subida/Build-up, Estribillo/Drop, Puente)
-    const phraseDurMs = Math.max(2800, Math.round(beatMs * 8));
-    const numPhrases = Math.max(1, Math.ceil((durationSec * 1000) / phraseDurMs));
+    // 9. Segmentacion Estructural por Compases Reales (2 compases = 8 pulsos) + Auto-Similitud de Motivos Musicales
+    const phraseBounds = [0];
+    const barBeats = 8; // 2 compases de 4/4
+    for (let b = downbeatPhase + barBeats; b < beatGridMs.length; b += barBeats) {
+      const tMs = beatGridMs[b];
+      if (tMs - phraseBounds[phraseBounds.length - 1] >= 2200) {
+        phraseBounds.push(tMs);
+      }
+    }
+    const totalMs = Math.round(durationSec * 1000);
+    if (totalMs - phraseBounds[phraseBounds.length - 1] >= 1200) {
+      phraseBounds.push(totalMs);
+    } else if (phraseBounds.length > 1) {
+      phraseBounds[phraseBounds.length - 1] = totalMs;
+    } else {
+      phraseBounds.push(totalMs);
+    }
+
     const phrases = [];
     let bestChorusPhraseIdx = 0;
     let bestChorusScore = -1;
 
-    for (let p = 0; p < numPhrases; p++) {
-      const pStartMs = p * phraseDurMs;
-      const pEndMs = Math.min(durationSec * 1000, (p + 1) * phraseDurMs);
+    for (let p = 0; p < phraseBounds.length - 1; p++) {
+      const pStartMs = phraseBounds[p];
+      const pEndMs = phraseBounds[p + 1];
       const f0 = Math.max(0, Math.floor(pStartMs / frameDurMs));
       const f1 = Math.min(numFrames - 1, Math.floor(pEndMs / frameDurMs));
+      const fSpan = Math.max(1, f1 - f0 + 1);
 
-      let sumRms = 0;
-      for (let f = f0; f <= f1; f++) sumRms += totalRms[f];
-      const avgRms = sumRms / Math.max(1, f1 - f0 + 1);
+      let sumRms = 0, sumSub = 0, sumTon = 0;
+      const blockChroma = new Float32Array(12);
+      for (let f = f0; f <= f1; f++) {
+        sumRms += totalRms[f];
+        sumSub += subEnergy[f];
+        sumTon += tonality[f];
+        const co = f * 12;
+        for (let c = 0; c < 12; c++) blockChroma[c] += chroma[co + c];
+      }
+      let cNormSq = 0;
+      for (let c = 0; c < 12; c++) cNormSq += blockChroma[c] * blockChroma[c];
+      if (cNormSq > 1e-8) {
+        const invC = 1 / Math.sqrt(cNormSq);
+        for (let c = 0; c < 12; c++) blockChroma[c] *= invC;
+      }
+
+      const avgRms = sumRms / fSpan;
       const energyNorm = Math.min(1.35, avgRms / Math.max(0.008, refRmsP88));
+      const avgSub = sumSub / fSpan;
+      const avgTonality = sumTon / fSpan;
 
-      const phraseEvents = rawEvents.filter(e => e.timeMs >= pStartMs && e.timeMs < pEndMs);
-      const meaningfulEvents = phraseEvents.filter(e => e.salience >= 0.48);
+      const phraseEvents = rawEvents.filter(e => (e.snappedTimeMs || e.timeMs) >= pStartMs && (e.snappedTimeMs || e.timeMs) < pEndMs);
+      const meaningfulEvents = phraseEvents.filter(e => e.salience >= 0.56 && e.role !== 4);
       const spanSec = Math.max(1.5, (pEndMs - pStartMs) / 1000);
       const onsetRate = meaningfulEvents.length / spanSec;
 
@@ -4070,14 +4518,18 @@ class AudioAutoMapper {
         startMs: pStartMs,
         endMs: pEndMs,
         energyNorm,
+        avgSub,
+        avgTonality,
         onsetRate,
+        chromaProfile: blockChroma,
         events: phraseEvents,
-        sectionType: 'verse'
+        sectionType: 'verse',
+        canonicalMotifGroup: p
       });
 
       const progressRatio = (pStartMs / 1000) / Math.max(30, durationSec);
-      if (progressRatio >= 0.16 && progressRatio <= 0.72) {
-        const chorusScore = energyNorm * 1.4 + (onsetRate / 8.0);
+      if (progressRatio >= 0.16 && progressRatio <= 0.74) {
+        const chorusScore = energyNorm * 1.45 + (onsetRate / 7.5) + avgSub * 0.18;
         if (chorusScore > bestChorusScore) {
           bestChorusScore = chorusScore;
           bestChorusPhraseIdx = p;
@@ -4085,22 +4537,66 @@ class AudioAutoMapper {
       }
     }
 
+    // Clasificacion narrativa de secciones (Intro -> Estrofa -> Subida -> Estribillo/Drop -> Puente -> Outro)
+    const energySorted = phrases.map(ph => ph.energyNorm).sort((a, b) => a - b);
+    const eP35 = energySorted.length > 0 ? energySorted[Math.floor(energySorted.length * 0.35)] : 0.42;
+    const eP70 = energySorted.length > 0 ? energySorted[Math.floor(energySorted.length * 0.70)] : 0.72;
+
     for (let p = 0; p < phrases.length; p++) {
       const ph = phrases[p];
       const nextPh = phrases[p + 1];
-      if (ph.energyNorm < 0.36 || ph.onsetRate < 1.30) {
-        ph.sectionType = 'quiet';
-      } else if (ph.energyNorm >= 0.72 || (ph.energyNorm >= 0.58 && ph.onsetRate >= 5.0)) {
+      const prevPh = phrases[p - 1];
+      const isStart = (p <= 1 && ph.startMs < 14000);
+      const isEnd = (p >= phrases.length - 2 && ph.endMs > totalMs - 14000);
+
+      if (ph.energyNorm < Math.min(0.36, eP35 * 0.88) || ph.onsetRate < 1.15) {
+        ph.sectionType = isStart ? 'intro' : (isEnd ? 'outro' : 'quiet');
+      } else if (isStart && ph.energyNorm < eP70 * 0.88) {
+        ph.sectionType = 'intro';
+      } else if (isEnd && prevPh && ph.energyNorm < prevPh.energyNorm * 0.86) {
+        ph.sectionType = 'outro';
+      } else if (ph.energyNorm >= Math.max(0.68, eP70 * 0.96) || (ph.energyNorm >= 0.58 && ph.onsetRate >= 4.6)) {
         ph.sectionType = 'chorus';
-      } else if (nextPh && nextPh.energyNorm >= ph.energyNorm + 0.16 && ph.onsetRate >= 3.2) {
+      } else if (nextPh && nextPh.energyNorm >= ph.energyNorm + 0.14 && nextPh.energyNorm >= Math.max(0.64, eP70 * 0.92)) {
         ph.sectionType = 'buildup';
+      } else if (p > phrases.length * 0.55 && p < phrases.length - 2 && ph.energyNorm < eP70 * 0.78 && prevPh && prevPh.sectionType === 'chorus') {
+        ph.sectionType = 'bridge';
       } else {
         ph.sectionType = 'verse';
       }
+    }
+    if (phrases[bestChorusPhraseIdx] && phrases[bestChorusPhraseIdx].energyNorm >= eP70 * 0.88) {
+      phrases[bestChorusPhraseIdx].sectionType = 'chorus';
+    }
+
+    // Vincular frases musicalmente repetidas (ej. Estribillo 1 y Estribillo 2) por similitud Chroma + Energia + Densidad
+    for (let p = 1; p < phrases.length; p++) {
+      const cur = phrases[p];
+      if (cur.events.length < 4) continue;
+      let bestMatch = -1;
+      let bestSim = 0.86;
+      for (let q = 0; q < p - 1; q++) {
+        const cand = phrases[q];
+        if (cand.sectionType !== cur.sectionType) continue;
+        if (Math.abs(cand.energyNorm - cur.energyNorm) > 0.16) continue;
+        if (Math.abs(cand.onsetRate - cur.onsetRate) > 1.35) continue;
+        let dot = 0;
+        for (let c = 0; c < 12; c++) dot += cur.chromaProfile[c] * cand.chromaProfile[c];
+        if (dot > bestSim) {
+          bestSim = dot;
+          bestMatch = cand.canonicalMotifGroup;
+        }
+      }
+      if (bestMatch >= 0) cur.canonicalMotifGroup = bestMatch;
+    }
+
+    for (let p = 0; p < phrases.length; p++) {
+      const ph = phrases[p];
       for (const ev of ph.events) {
         ev.sectionType = ph.sectionType;
         ev.phraseIndex = p;
         ev.phraseEnergy = ph.energyNorm;
+        ev.canonicalMotifGroup = ph.canonicalMotifGroup;
       }
     }
 
@@ -4108,8 +4604,8 @@ class AudioAutoMapper {
       ? Math.max(12, Math.round(phrases[bestChorusPhraseIdx].startMs / 1000))
       : Math.round(durationSec * 0.30);
 
-    // 9. Evaluación Honesta de Intensidad Acústica Real (No inventar Extrema/Imposible en canciones lentas)
-    const activePhrases = phrases.filter(ph => ph.sectionType !== 'quiet');
+    // 10. Evaluacion Honesta de Intensidad Acustica Real
+    const activePhrases = phrases.filter(ph => ph.sectionType !== 'quiet' && ph.sectionType !== 'intro' && ph.sectionType !== 'outro');
     const sortedRates = (activePhrases.length > 0 ? activePhrases : phrases)
       .map(ph => ph.onsetRate)
       .sort((a, b) => a - b);
@@ -4121,9 +4617,9 @@ class AudioAutoMapper {
       : 3.0;
 
     let maxAllowedTier = 'impossible';
-    if (p90OnsetRate < 3.60 || (p75OnsetRate < 2.60 && estimatedBpm < 98)) {
+    if (p90OnsetRate < 3.45 || (p75OnsetRate < 2.45 && estimatedBpm < 96)) {
       maxAllowedTier = 'hard';
-    } else if (p90OnsetRate < 5.05 && (p75OnsetRate < 4.00 || estimatedBpm < 114)) {
+    } else if (p90OnsetRate < 4.95 && (p75OnsetRate < 3.85 || estimatedBpm < 112)) {
       maxAllowedTier = 'extreme';
     }
 
@@ -4135,7 +4631,7 @@ class AudioAutoMapper {
       availableTiers.push('impossible');
     }
 
-    // Helper verificador post-proceso contra notas en silencio absoluto
+    // Verificador final anti-silencio (garantiza 0 notas fantasma en pausas reales)
     const verifyNoNotesInSilence = (notesList) => {
       if (!Array.isArray(notesList) || notesList.length === 0) return [];
       const verified = [];
@@ -4143,29 +4639,27 @@ class AudioAutoMapper {
         const n = notesList[i];
         const fCenter = Math.max(0, Math.min(numFrames - 1, Math.round((n.timestamp_ms || 0) / frameDurMs)));
         let localMaxRms = 0;
-        for (let k = Math.max(0, fCenter - 3); k <= Math.min(numFrames - 1, fCenter + 4); k++) {
+        for (let k = Math.max(0, fCenter - 2); k <= Math.min(numFrames - 1, fCenter + 3); k++) {
           if (totalRms[k] > localMaxRms) localMaxRms = totalRms[k];
         }
-        if (localMaxRms < silenceRmsGate * 0.90) {
-          continue; // Descartar cualquier nota que caiga en silencio real
-        }
-        // Si es un hold, truncarlo si entra en una pausa real de silencio (permitiendo hasta 20ms de cruce por vibrato)
+        if (localMaxRms < silenceRmsGate * 0.90) continue;
+
         if (n.type === 'hold' && n.duration_ms > 0) {
           const fStart = fCenter;
           const fEnd = Math.min(numFrames - 1, Math.round(((n.timestamp_ms || 0) + n.duration_ms) / frameDurMs));
           let validEndFrame = fStart;
           let silentRun = 0;
           for (let f = fStart; f <= fEnd; f++) {
-            if (totalRms[f] >= silenceRmsGate * 0.80) {
+            if (totalRms[f] >= silenceRmsGate * 0.78) {
               validEndFrame = f;
               silentRun = 0;
             } else {
               silentRun++;
-              if (silentRun >= 4) break;
+              if (silentRun >= 3) break;
             }
           }
           const validDurMs = Math.round((validEndFrame - fStart) * frameDurMs);
-          if (validDurMs < 240) {
+          if (validDurMs < 250) {
             n.type = 'tap';
             n.duration_ms = 0;
             n.end_timestamp_ms = null;
@@ -4180,7 +4674,7 @@ class AudioAutoMapper {
       return verified;
     };
 
-    // 10. Construir mapas dedicados con Coreografía Humana de Piano para cada dificultad disponible
+    // 11. Construir mapas dedicados con Coreografia Humana de Piano para cada dificultad disponible
     const tierNotes = {};
     const tierRawNotes = {};
     const tierStars = {};
@@ -4215,20 +4709,21 @@ class AudioAutoMapper {
       tierNotes,
       tierRawNotes,
       tierStars,
-      stars: tierStars[effectiveTier] || 4.5,
+      stars: tierStars[effectiveTier] || 4.2,
       rawNotes: tierRawNotes[effectiveTier] || [],
       notes: tierNotes[effectiveTier] || []
     };
   }
 
   /**
-   * COREÓGRAFO DE PIANO Y MELODÍA REAL v7:
-   * - Asigna cada tecla estrictamente según la altura tonal real del piano/voz (Grave=Izquierda, Medio=Centro, Agudo=Derecha).
-   * - En notas repetidas muy rápidas del mismo tono (como el famoso "E-E-E-E-E" de Rush E), ejecuta un trino limpio de 2 dedos
-   *   alternando entre el carril de esa nota y su vecino inmediato, jamás lanzando teclas al azar.
-   * - Holds 100% guiados por la verdad acústica de la canción (SIN temporizadores ni cuotas fijas):
-   *   solo cuando hay un sostenido real, un grito largo, un silbido o una nota mantenida continua. Si hay 3 gritos/sostenidos
-   *   seguidos pone 3 holds seguidos; si hay 20s o toda la canción sin sostenidos, no pone ninguno.
+   * COREOGRAFO HUMANO DE PIANO Y RITMO v10:
+   * - Seleccion musical por importancia (prioriza voz, melodia, Tiempo 1, caja en 2/4 y cambios de acorde; suprime spam de hi-hats).
+   * - Dificultad ligeramente mas accesible y disfrutable (~14% menos saturada), con presupuesto local de NPS y micro-respiros humanos entre frases.
+   * - Memoria de motivos por grupo armonico + firma ritmica: cuando vuelve un estribillo o riff, tus dedos reconocen la coreografia exacta.
+   * - Dialogo mano izquierda (bajo/bombo) vs mano derecha (voz/melodia), arcos melodicos suaves, trinos ergonomicos de 2 pulgares,
+   *   acordes abiertos en impactos reales del estribillo y swipes expresivos en cierres de subida.
+   * - Adjunta metadatos musicales (_sectionType, _musicalRole, _isDownbeat, _isAccent, _pitchNorm, _energyNorm) para que Modo Pulso
+   *   coreografie circulos, sliders, novas y swipes directamente sobre la musica real.
    */
   static buildHumanChoreographedTierChart(rawEvents, phrases, bpm, beatPhaseMs, durationSec, tier, targetLanes = 3) {
     const numLanes = targetLanes === 4 ? 4 : 3;
@@ -4238,81 +4733,126 @@ class AudioAutoMapper {
 
     const tierConfig = {
       easy: {
-        minGapVerseMs: 265,
-        minGapChorusMs: 230,
-        minSalienceVerse: 1.06,
-        minSalienceChorus: 0.90,
+        minGapVerseMs: 315,
+        minGapChorusMs: 265,
+        minImportanceVerse: 1.24,
+        minImportanceChorus: 1.06,
+        maxWindowNps: 3.0,
         allowSubdiv8: false,
         allowSubdiv4: false,
+        hatPenalty: 0.34,
         chordProbChorus: 0.0,
         chordProbVerse: 0.0,
         minChordSpacingMs: 99999,
-        minSameLaneGapMs: 255
+        minSameLaneGapMs: 295,
+        swipeCooldownMs: 3600,
+        allowHoldCounterpoint: false
       },
       medium: {
-        minGapVerseMs: 180,
-        minGapChorusMs: 145,
-        minSalienceVerse: 0.80,
-        minSalienceChorus: 0.64,
+        minGapVerseMs: 220,
+        minGapChorusMs: 178,
+        minImportanceVerse: 0.94,
+        minImportanceChorus: 0.78,
+        maxWindowNps: 4.3,
         allowSubdiv8: false,
         allowSubdiv4: true,
-        chordProbChorus: 0.18,
-        chordProbVerse: 0.04,
-        minChordSpacingMs: 580,
-        minSameLaneGapMs: 190
+        hatPenalty: 0.42,
+        chordProbChorus: 0.11,
+        chordProbVerse: 0.0,
+        minChordSpacingMs: 920,
+        minSameLaneGapMs: 220,
+        swipeCooldownMs: 2500,
+        allowHoldCounterpoint: false
       },
       hard: {
-        minGapVerseMs: 120,
-        minGapChorusMs: 95,
-        minSalienceVerse: 0.56,
-        minSalienceChorus: 0.42,
+        minGapVerseMs: 152,
+        minGapChorusMs: 118,
+        minImportanceVerse: 0.68,
+        minImportanceChorus: 0.54,
+        maxWindowNps: 5.8,
         allowSubdiv8: false,
         allowSubdiv4: true,
-        chordProbChorus: 0.32,
-        chordProbVerse: 0.12,
-        minChordSpacingMs: 340,
-        minSameLaneGapMs: 140
+        hatPenalty: 0.48,
+        chordProbChorus: 0.22,
+        chordProbVerse: 0.06,
+        minChordSpacingMs: 520,
+        minSameLaneGapMs: 165,
+        swipeCooldownMs: 1850,
+        allowHoldCounterpoint: false
       },
       extreme: {
-        minGapVerseMs: 80,
-        minGapChorusMs: 58,
-        minSalienceVerse: 0.35,
-        minSalienceChorus: 0.20,
+        minGapVerseMs: 104,
+        minGapChorusMs: 78,
+        minImportanceVerse: 0.44,
+        minImportanceChorus: 0.30,
+        maxWindowNps: 8.2,
         allowSubdiv8: true,
         allowSubdiv4: true,
-        chordProbChorus: 0.48,
-        chordProbVerse: 0.22,
-        minChordSpacingMs: 210,
-        minSameLaneGapMs: 92
+        hatPenalty: 0.68,
+        chordProbChorus: 0.36,
+        chordProbVerse: 0.14,
+        minChordSpacingMs: 320,
+        minSameLaneGapMs: 112,
+        swipeCooldownMs: 1450,
+        allowHoldCounterpoint: true
       },
       impossible: {
-        minGapVerseMs: 54,
-        minGapChorusMs: 42,
-        minSalienceVerse: 0.17,
-        minSalienceChorus: 0.08,
+        minGapVerseMs: 68,
+        minGapChorusMs: 52,
+        minImportanceVerse: 0.24,
+        minImportanceChorus: 0.14,
+        maxWindowNps: 12.5,
         allowSubdiv8: true,
         allowSubdiv4: true,
-        chordProbChorus: 0.66,
-        chordProbVerse: 0.34,
-        minChordSpacingMs: 140,
-        minSameLaneGapMs: 60
+        hatPenalty: 0.85,
+        chordProbChorus: 0.52,
+        chordProbVerse: 0.24,
+        minChordSpacingMs: 195,
+        minSameLaneGapMs: 74,
+        swipeCooldownMs: 1200,
+        allowHoldCounterpoint: true
       }
     }[tier] || {
-      minGapVerseMs: 120,
-      minGapChorusMs: 95,
-      minSalienceVerse: 0.56,
-      minSalienceChorus: 0.42,
+      minGapVerseMs: 152,
+      minGapChorusMs: 118,
+      minImportanceVerse: 0.68,
+      minImportanceChorus: 0.54,
+      maxWindowNps: 5.8,
       allowSubdiv8: false,
       allowSubdiv4: true,
-      chordProbChorus: 0.32,
-      chordProbVerse: 0.12,
-      minChordSpacingMs: 340,
-      minSameLaneGapMs: 140
+      hatPenalty: 0.48,
+      chordProbChorus: 0.22,
+      chordProbVerse: 0.06,
+      minChordSpacingMs: 520,
+      minSameLaneGapMs: 165,
+      swipeCooldownMs: 1850,
+      allowHoldCounterpoint: false
     };
 
-    // Paso 1: Selección musical de ataques reales
+    const roleNames = ['bass_kick', 'snare_backbeat', 'vocal_melody', 'pluck_lead', 'hat_subdiv', 'accent_chord'];
+
+    // Paso 1: Calculo de Importancia Musical Humana + Seleccion con Presupuesto Ergonomico de NPS
     const selectedEvents = [];
-    let lastSelectedMs = -999;
+    let lastSelectedMs = -9999;
+    let consecutiveFastCount = 0;
+
+    const computeMusicalImportance = (ev, gapFromLast) => {
+      const baseSal = Math.max(0.1, ev.salience || 0.5);
+      const role = ev.role ?? 2;
+      let roleW = 1.0;
+      if (role === 5) roleW = 1.32;        // Impacto completo / acorde fuerte
+      else if (role === 2) roleW = 1.24;   // Voz principal / melodia
+      else if (role === 3) roleW = 1.15;   // Riff de guitarra/piano/sinte
+      else if (role === 0) roleW = ev.isDownbeat ? 1.22 : 1.02; // Bombo / bajo
+      else if (role === 1) roleW = ev.isBackbeat ? 1.16 : 0.96; // Caja / palma en 2 y 4
+      else if (role === 4) roleW = tierConfig.hatPenalty;       // Hi-hat fuertemente atenuado
+
+      const metricW = ev.metricWeight || 0.80;
+      const chromaBonus = Math.min(0.32, (ev.chromaChange || 0) * 0.45);
+      const phraseEntryBonus = (gapFromLast >= 380) ? 0.24 : 0;
+      const downbeatBonus = ev.isDownbeat ? 0.26 : 0;
+      return baseSal * roleW * (0.62 + metricW * 0.42) + chromaBonus + phraseEntryBonus + downbeatBonus;
+    };
 
     for (let i = 0; i < rawEvents.length; i++) {
       const ev = rawEvents[i];
@@ -4321,51 +4861,86 @@ class AudioAutoMapper {
 
       const sec = ev.sectionType || 'verse';
       const isChorusOrBuild = (sec === 'chorus' || sec === 'buildup');
-      const isQuiet = (sec === 'quiet');
+      const isCalm = (sec === 'quiet' || sec === 'intro' || sec === 'outro' || sec === 'bridge');
 
-      const effMinGap = isQuiet
-        ? Math.max(160, tierConfig.minGapVerseMs * 1.32)
+      let effMinGap = isCalm
+        ? Math.max(200, tierConfig.minGapVerseMs * 1.30)
         : (isChorusOrBuild ? tierConfig.minGapChorusMs : tierConfig.minGapVerseMs);
 
+      // Micro-respiro humano tras rafagas seguidas en dificultades Easy/Medium/Hard
+      if (consecutiveFastCount >= 4 && tier !== 'impossible') {
+        effMinGap = Math.round(effMinGap * (tier === 'extreme' ? 1.12 : 1.24));
+      }
+
       const gap = t - lastSelectedMs;
+      const imp = computeMusicalImportance(ev, gap);
+      ev._musicalImportance = imp;
+
       if (gap < effMinGap && !ev.isTrueSustainedNote) {
-        if (selectedEvents.length > 0 && gap < 32 && (ev.salience > selectedEvents[selectedEvents.length - 1].salience * 1.30 || ev.isTrueSustainedNote)) {
-          selectedEvents[selectedEvents.length - 1] = ev;
-          lastSelectedMs = t;
+        // Si llega un golpe claramente mas musical muy pegado al anterior, sustituir al debil por el bueno
+        if (selectedEvents.length > 0 && gap < Math.min(58, effMinGap * 0.52)) {
+          const prevSel = selectedEvents[selectedEvents.length - 1];
+          if (!prevSel.isTrueSustainedNote && (imp > (prevSel._musicalImportance || 0.8) * 1.22 || (ev.isDownbeat && !prevSel.isDownbeat))) {
+            selectedEvents[selectedEvents.length - 1] = ev;
+            lastSelectedMs = t;
+          }
         }
         continue;
       }
 
       if (!ev.isTrueSustainedNote) {
-        if (!tierConfig.allowSubdiv8 && ev.subdivType === 8 && ev.salience < 1.50) continue;
-        if (!tierConfig.allowSubdiv4 && (ev.subdivType === 4 || ev.subdivType === 3) && ev.salience < 1.30) continue;
+        if (!tierConfig.allowSubdiv8 && ev.subdivType === 8 && imp < 1.85) continue;
+        if (!tierConfig.allowSubdiv4 && (ev.subdivType === 4 || ev.subdivType === 3) && imp < 1.55) continue;
       }
 
-      const minSal = isQuiet
-        ? tierConfig.minSalienceVerse * 1.25
-        : (isChorusOrBuild ? tierConfig.minSalienceChorus : tierConfig.minSalienceVerse);
+      // Presupuesto de densidad local en ventana deslizante de 1.4s (evita picos inhumanos en canciones con mucho ruido)
+      const winDurMs = 1400;
+      const maxWinNotes = Math.max(3, Math.round(tierConfig.maxWindowNps * (isChorusOrBuild ? 1.12 : (isCalm ? 0.78 : 0.96)) * (winDurMs / 1000)));
+      let recentCount = 0;
+      for (let k = selectedEvents.length - 1; k >= 0; k--) {
+        if (t - (selectedEvents[k].snappedTimeMs || selectedEvents[k].timeMs) <= winDurMs) {
+          recentCount++;
+        } else {
+          break;
+        }
+      }
 
-      const isPhraseEntry = (gap >= 360 && ev.salience >= minSal * 0.78);
-      const isOnBeat = (ev.subdivType === 1 && ev.salience >= minSal * 0.80);
+      const minImp = isCalm
+        ? tierConfig.minImportanceVerse * 1.22
+        : (isChorusOrBuild ? tierConfig.minImportanceChorus : tierConfig.minImportanceVerse);
 
-      if (ev.isTrueSustainedNote || ev.salience >= minSal || isPhraseEntry || isOnBeat) {
-        if (selectedEvents.length > 0 && gap < 45 && ev.isTrueSustainedNote && !selectedEvents[selectedEvents.length - 1].isTrueSustainedNote) {
+      if (recentCount >= maxWinNotes && !ev.isTrueSustainedNote && !ev.isDownbeat && imp < minImp * 1.55) {
+        continue;
+      }
+
+      const isPhraseEntry = (gap >= 420 && imp >= minImp * 0.76);
+      const isStrongPulse = ((ev.isDownbeat || ev.isBackbeat) && imp >= minImp * 0.78);
+
+      if (ev.isTrueSustainedNote || imp >= minImp || isPhraseEntry || isStrongPulse) {
+        if (selectedEvents.length > 0 && gap < 55 && ev.isTrueSustainedNote && !selectedEvents[selectedEvents.length - 1].isTrueSustainedNote) {
           selectedEvents[selectedEvents.length - 1] = ev;
         } else {
           selectedEvents.push(ev);
         }
+        if (gap <= effMinGap * 1.38) consecutiveFastCount++;
+        else consecutiveFastCount = 0;
         lastSelectedMs = t;
       }
     }
 
-    // Paso 2: Coreografía de Piano Fiel al Tono, Contorno Melódico y Sostenidos Acústicos Reales
+    // Paso 2: Coreografo Humano de Dos Pulgares (Memoria de Motivos + Contorno Melodico + Ergonomia + Expresividad)
     const motifMemory = new Map();
+    const groupMotifMemory = new Map();
     const choreographedNotes = [];
     const laneLastTapMs = new Array(numLanes).fill(-9999);
+    const laneRecentWindow = [];
     let activeHold = null;
     let lastChordMs = -9999;
+    let lastSwipeMs = -9999;
     let prevLane = 1;
     let prevPitch = 0.5;
+    let prevRole = 2;
+    let sameLaneStreak = 0;
     let trillAnchorLane = 1;
     let trillPartnerLane = 2;
     let trillToggle = false;
@@ -4382,12 +4957,13 @@ class AudioAutoMapper {
       return 0;
     };
 
-    const resolveNaturalPitchLane = (ev) => {
-      const p = getEvPitch(ev);
+    const resolveMusicalLane = (ev, p) => {
       if (numLanes === 3) {
-        if (ev.role === 0 && p < 0.45) return 0; // Bajo / mano izquierda del piano
-        if (p <= 0.35) return 0;
-        if (p >= 0.65) return 2;
+        // Dialogo pianistico natural: Bajo/Bombo tira a Izquierda (0), Voz/Melodia sigue contorno, Leads agudos a Derecha (2)
+        if (ev.role === 0 && p < 0.52) return 0;
+        if (ev.role === 1 && ev.isBackbeat && p >= 0.30 && p <= 0.72) return (prevLane === 2 ? 1 : 2);
+        if (p <= 0.34) return 0;
+        if (p >= 0.66) return 2;
         return 1;
       }
       return Math.max(0, Math.min(3, Math.floor(p * 4)));
@@ -4400,18 +4976,35 @@ class AudioAutoMapper {
       phraseGroups.get(pIdx).push(ev);
     }
 
+    const totalPhrasesCount = Math.max(1, phrases ? phrases.length : phraseGroups.size);
+
     for (const [pIdx, pEvents] of phraseGroups.entries()) {
       if (pEvents.length === 0) continue;
 
+      const canonicalGroup = pEvents[0].canonicalMotifGroup ?? pIdx;
+      const isFinalChorus = (pEvents[0].sectionType === 'chorus' && pIdx >= Math.floor(totalPhrasesCount * 0.68));
+
       const ioiSig = [];
       for (let k = 1; k < Math.min(pEvents.length, 9); k++) {
-        const dtQuant = Math.round((pEvents[k].snappedTimeMs - pEvents[k - 1].snappedTimeMs) / Math.max(40, stepMs));
+        const dtQuant = Math.round(((pEvents[k].snappedTimeMs || pEvents[k].timeMs) - (pEvents[k - 1].snappedTimeMs || pEvents[k - 1].timeMs)) / Math.max(45, stepMs));
         const pDelta = getEvPitch(pEvents[k]) - getEvPitch(pEvents[k - 1]);
-        const pDir = pDelta > 0.045 ? 'U' : (pDelta < -0.045 ? 'D' : 'S');
+        const pDir = pDelta > 0.05 ? 'U' : (pDelta < -0.05 ? 'D' : 'S');
         ioiSig.push(`${Math.min(8, Math.max(1, dtQuant))}${pDir}`);
       }
       const sigKey = ioiSig.join('_');
-      const matchedMotif = (sigKey.length >= 6 && motifMemory.has(sigKey)) ? motifMemory.get(sigKey) : null;
+
+      // Buscar motivo guardado primero por similitud armonica del estribillo/frase y luego por firma ritmico-melodica
+      let matchedMotif = null;
+      if (groupMotifMemory.has(canonicalGroup)) {
+        const gm = groupMotifMemory.get(canonicalGroup);
+        if (Math.abs(gm.length - pEvents.length) <= Math.max(3, Math.round(gm.length * 0.35))) {
+          matchedMotif = gm;
+        }
+      }
+      if (!matchedMotif && sigKey.length >= 6 && motifMemory.has(sigKey)) {
+        matchedMotif = motifMemory.get(sigKey);
+      }
+
       const recordedPhraseLanes = [];
 
       for (let i = 0; i < pEvents.length; i++) {
@@ -4419,12 +5012,51 @@ class AudioAutoMapper {
         const evPitch = getEvPitch(ev);
         const evSustainMs = getEvSustainMs(ev);
         const t = ev.snappedTimeMs || ev.timeMs;
+        const isFirstInPhrase = (i === 0);
+        const isLastInPhrase = (i === pEvents.length - 1);
 
-        // Mientras el jugador mantiene un Hold real (grito, silbido o nota sostenida), absorber los golpes secundarios de fondo
+        // Durante un Hold real: protegerlo limpio (en Extreme/Impossible permitir contrapunto unico en carril opuesto si es largo)
         if (activeHold) {
-          if (t >= activeHold.endMs + 55) {
+          if (t >= activeHold.endMs + 65) {
             activeHold = null;
           } else {
+            const canCounterpoint = (
+              tierConfig.allowHoldCounterpoint &&
+              !activeHold.hadCounterpoint &&
+              (activeHold.endMs - activeHold.startMs) >= 720 &&
+              (t - activeHold.startMs) >= 240 &&
+              (activeHold.endMs - t) >= 220 &&
+              (ev.isAccent || ev.isDownbeat || ev.isBackbeat)
+            );
+            if (canCounterpoint) {
+              const cpLane = activeHold.lane === 0 ? maxLane : (activeHold.lane === maxLane ? 0 : (evPitch >= 0.5 ? maxLane : 0));
+              if (cpLane !== activeHold.lane && (t - laneLastTapMs[cpLane]) >= tierConfig.minSameLaneGapMs) {
+                choreographedNotes.push({
+                  id: choreographedNotes.length + 1,
+                  lane: cpLane,
+                  originalLane: cpLane,
+                  sourceKeys: numLanes,
+                  timestamp_ms: t,
+                  original_timestamp: t,
+                  type: 'tap',
+                  duration_ms: 0,
+                  end_timestamp_ms: null,
+                  direction: 'up',
+                  swipeDirection: 'up',
+                  _sectionType: ev.sectionType || 'verse',
+                  _musicalRole: roleNames[ev.role ?? 2] || 'vocal_melody',
+                  _isDownbeat: Boolean(ev.isDownbeat),
+                  _isAccent: Boolean(ev.isAccent),
+                  _isPhraseStart: false,
+                  _isPhraseEnd: false,
+                  _pitchNorm: evPitch,
+                  _energyNorm: ev.phraseEnergy || 0.5,
+                  _beatInBar: ev.beatInBar ?? 0
+                });
+                laneLastTapMs[cpLane] = t;
+                activeHold.hadCounterpoint = true;
+              }
+            }
             continue;
           }
         }
@@ -4432,19 +5064,20 @@ class AudioAutoMapper {
         const nextEv = (i + 1 < pEvents.length) ? pEvents[i + 1] : null;
         const nextT = nextEv ? (nextEv.snappedTimeMs || nextEv.timeMs) : (t + 1000);
         const gapToNext = nextT - t;
-        const gapFromPrev = i > 0 ? (t - (pEvents[i - 1].snappedTimeMs || pEvents[i - 1].timeMs)) : 600;
+        const gapFromPrev = i > 0 ? (t - (pEvents[i - 1].snappedTimeMs || pEvents[i - 1].timeMs)) : 650;
         const actualPitchDiff = i > 0 ? (evPitch - prevPitch) : 0;
 
-        let targetLane = resolveNaturalPitchLane(ev);
+        let targetLane = resolveMusicalLane(ev, evPitch);
 
         if (matchedMotif && i < matchedMotif.length) {
-          targetLane = matchedMotif[i];
+          targetLane = Math.max(0, Math.min(maxLane, matchedMotif[i]));
         } else {
-          const isRapidNote = (gapFromPrev <= 145);
-          const isRepeatedSamePitch = (Math.abs(actualPitchDiff) < 0.038);
+          const isRapidNote = (gapFromPrev <= 165);
+          const isRepeatedSamePitch = (Math.abs(actualPitchDiff) < 0.042);
 
           if (isRapidNote && isRepeatedSamePitch) {
-            if (gapFromPrev < tierConfig.minSameLaneGapMs) {
+            // Trino limpio de 2 pulgares en notas repetidas rapidas
+            if (gapFromPrev < tierConfig.minSameLaneGapMs * 1.15) {
               if (!trillToggle) {
                 trillAnchorLane = targetLane;
                 trillPartnerLane = targetLane === maxLane ? (targetLane - 1) : (targetLane + 1);
@@ -4456,74 +5089,113 @@ class AudioAutoMapper {
             }
           } else {
             trillToggle = false;
-            if (actualPitchDiff >= 0.042) {
-              if (targetLane <= prevLane) {
-                targetLane = Math.min(maxLane, prevLane + 1);
-              }
-            } else if (actualPitchDiff <= -0.042) {
-              if (targetLane >= prevLane) {
-                targetLane = Math.max(0, prevLane - 1);
-              }
+            // Dialogo Bajo <-> Melodia: si alterna bombo/bajo (0) con voz/lead (2/3), separar espacialmente manos
+            if (ev.role === 0 && (prevRole === 2 || prevRole === 3) && prevLane >= 1 && gapFromPrev <= 420) {
+              targetLane = 0;
+            } else if ((ev.role === 2 || ev.role === 3) && prevRole === 0 && prevLane === 0 && gapFromPrev <= 420) {
+              targetLane = evPitch >= 0.62 ? maxLane : 1;
+            } else if (actualPitchDiff >= 0.24) {
+              // Salto melodico ascendente pronunciado -> llegar al extremo agudo
+              targetLane = maxLane;
+            } else if (actualPitchDiff <= -0.24) {
+              // Caida melodica pronunciada -> bajar al extremo grave
+              targetLane = 0;
+            } else if (actualPitchDiff >= 0.048) {
+              if (targetLane <= prevLane) targetLane = Math.min(maxLane, prevLane + 1);
+            } else if (actualPitchDiff <= -0.048) {
+              if (targetLane >= prevLane) targetLane = Math.max(0, prevLane - 1);
             }
+          }
+
+          // En subidas (buildup), crear escalada progresiva hacia el climax antes del Drop
+          if (ev.sectionType === 'buildup' && pEvents.length >= 4 && i >= pEvents.length - 4) {
+            const climbStep = i - (pEvents.length - 4);
+            targetLane = Math.min(maxLane, climbStep % numLanes);
           }
         }
 
-        if ((t - laneLastTapMs[targetLane]) < tierConfig.minSameLaneGapMs) {
+        // Regla anti-martilleo + balance ergonomico de pulgares
+        const sameLaneTooFast = (t - laneLastTapMs[targetLane]) < tierConfig.minSameLaneGapMs;
+        const streakExceeded = (targetLane === prevLane && sameLaneStreak >= 2);
+        if (sameLaneTooFast || streakExceeded) {
           const preferredAlt = evPitch >= 0.5
             ? (targetLane < maxLane ? targetLane + 1 : targetLane - 1)
             : (targetLane > 0 ? targetLane - 1 : targetLane + 1);
-          if ((t - laneLastTapMs[preferredAlt]) >= tierConfig.minSameLaneGapMs * 0.75) {
+          if ((t - laneLastTapMs[preferredAlt]) >= tierConfig.minSameLaneGapMs * 0.78 && preferredAlt !== targetLane) {
             targetLane = preferredAlt;
           } else {
+            let bestAlt = preferredAlt;
+            let bestIdle = -1;
             for (let l = 0; l < numLanes; l++) {
-              if (l !== targetLane) {
-                targetLane = l;
-                break;
+              if (l === targetLane) continue;
+              const idle = t - laneLastTapMs[l];
+              if (idle > bestIdle) {
+                bestIdle = idle;
+                bestAlt = l;
               }
             }
+            targetLane = bestAlt;
           }
         }
 
-        // COLOCACIÓN DE HOLD ESTRICTAMENTE POR SOSTENIDO REAL DE LA CANCIÓN (sin temporizadores ni cuotas):
-        // Solo si `ev.isTrueSustainedNote` es verdadero (la voz en "amoooooor", grito largo, silbido o instrumento mantiene la nota >= 350ms).
-        // Si hay 3 sostenidos seguidos, saldrán 3 holds seguidos; si no hay ninguno en 30s o en toda la canción, no saldrá ninguno.
+        // Equilibrio de mano izquierda/derecha: si los ultimos 6 golpes abusaron de un extremo, suavizar hacia el centro/opuesto
+        if (laneRecentWindow.length >= 6 && targetLane !== 1 && gapFromPrev >= 160 && !matchedMotif) {
+          let sameExtCount = 0;
+          for (let r = laneRecentWindow.length - 6; r < laneRecentWindow.length; r++) {
+            if (laneRecentWindow[r] === targetLane) sameExtCount++;
+          }
+          if (sameExtCount >= 4 && (t - laneLastTapMs[1]) >= tierConfig.minSameLaneGapMs) {
+            targetLane = 1;
+          }
+        }
+
+        // Colocacion de Holds 100% guiados por sostenidos armonicos reales
         let isHoldNote = false;
         let holdDurationMs = 0;
-
-        if (ev.isTrueSustainedNote && evSustainMs >= 350) {
+        if (ev.isTrueSustainedNote && evSustainMs >= 360) {
           let maxAllowedEndMs = t + evSustainMs;
-          // Solo recortar antes si entra OTRO sostenido real distinto antes de que termine este
           for (let j = i + 1; j < pEvents.length; j++) {
             const candNext = pEvents[j];
             if (!candNext.isTrueSustainedNote) continue;
             const candT = candNext.snappedTimeMs || candNext.timeMs;
             const dt = candT - t;
             if (dt >= evSustainMs) break;
-            if (dt >= 300) {
-              maxAllowedEndMs = Math.min(maxAllowedEndMs, candT - 65);
+            if (dt >= 320) {
+              maxAllowedEndMs = Math.min(maxAllowedEndMs, candT - 80);
               break;
             }
           }
           const validSpanMs = maxAllowedEndMs - t;
-          if (validSpanMs >= 300) {
+          if (validSpanMs >= 310) {
             isHoldNote = true;
-            holdDurationMs = Math.min(2200, Math.round(validSpanMs));
+            holdDurationMs = Math.min(2100, Math.round(validSpanMs));
           }
         }
 
-        // ¿Convertir en Swipe direccional en remates de frase con salto tonal?
+        // Swipes expresivos solo en momentos musicales memorables (con enfriamiento para que siempre brillen)
         let noteType = isHoldNote ? 'hold' : 'tap';
         let swipeDir = 'up';
-        if (
+        const canSwipeNow = (
           !isHoldNote &&
-          gapToNext >= 220 &&
-          ((ev.sectionType === 'buildup' && i === pEvents.length - 1) ||
-           (ev.isAccent && Math.abs(actualPitchDiff) >= 0.28 && gapFromPrev >= 150))
-        ) {
+          gapToNext >= 250 &&
+          (t - lastSwipeMs) >= tierConfig.swipeCooldownMs
+        );
+        const isBuildClimax = (ev.sectionType === 'buildup' && isLastInPhrase);
+        const isDramaticLeap = (ev.isAccent && Math.abs(actualPitchDiff) >= 0.25 && gapFromPrev >= 170);
+        const isPhraseClimaxSwipe = (isLastInPhrase && ev.sectionType === 'chorus' && (ev.isAccent || ev.isDownbeat) && gapToNext >= 340);
+
+        if (canSwipeNow && (isBuildClimax || isDramaticLeap || isPhraseClimaxSwipe)) {
           noteType = 'swipe';
-          if (targetLane === 0) swipeDir = 'left';
-          else if (targetLane === maxLane) swipeDir = 'right';
-          else swipeDir = actualPitchDiff >= 0 ? 'up' : 'down';
+          if (isBuildClimax) {
+            swipeDir = 'up';
+          } else if (targetLane === 0) {
+            swipeDir = 'left';
+          } else if (targetLane === maxLane) {
+            swipeDir = 'right';
+          } else {
+            swipeDir = actualPitchDiff >= 0 ? 'up' : 'down';
+          }
+          lastSwipeMs = t;
         }
 
         const primaryNote = {
@@ -4537,44 +5209,70 @@ class AudioAutoMapper {
           duration_ms: isHoldNote ? holdDurationMs : 0,
           end_timestamp_ms: isHoldNote ? (t + holdDurationMs) : null,
           direction: swipeDir,
-          swipeDirection: swipeDir
+          swipeDirection: swipeDir,
+          _sectionType: ev.sectionType || 'verse',
+          _musicalRole: roleNames[ev.role ?? 2] || 'vocal_melody',
+          _isDownbeat: Boolean(ev.isDownbeat),
+          _isAccent: Boolean(ev.isAccent),
+          _isPhraseStart: isFirstInPhrase,
+          _isPhraseEnd: isLastInPhrase,
+          _pitchNorm: evPitch,
+          _energyNorm: ev.phraseEnergy || 0.5,
+          _beatInBar: ev.beatInBar ?? 0
         };
 
         choreographedNotes.push(primaryNote);
         laneLastTapMs[targetLane] = isHoldNote ? (t + holdDurationMs) : t;
+        sameLaneStreak = (targetLane === prevLane) ? (sameLaneStreak + 1) : 1;
         prevLane = targetLane;
         prevPitch = evPitch;
+        prevRole = ev.role ?? 2;
         recordedPhraseLanes.push(targetLane);
+        laneRecentWindow.push(targetLane);
+        if (laneRecentWindow.length > 10) laneRecentWindow.shift();
 
         if (isHoldNote) {
           activeHold = {
             lane: targetLane,
             startMs: t,
             endMs: t + holdDurationMs,
-            noteRef: primaryNote
+            noteRef: primaryNote,
+            hadCounterpoint: false
           };
         }
 
-        // Acordes dobles de piano (mano izquierda + mano derecha simultáneas en golpes de acento real)
+        // Acordes dobles de piano: SOLO en impactos musicales genuinos (Tiempo 1 del Estribillo, golpes multi-banda, final chorus)
+        const minChordNeighborGap = tier === 'impossible' ? 72 : (tier === 'extreme' ? 98 : 132);
         const canPlaceChord = (
           !isHoldNote &&
           !activeHold &&
           noteType === 'tap' &&
           (t - lastChordMs) >= tierConfig.minChordSpacingMs &&
-          gapFromPrev >= (tier === 'impossible' ? 56 : 86) &&
-          gapToNext >= (tier === 'impossible' ? 56 : 86)
+          gapFromPrev >= minChordNeighborGap &&
+          gapToNext >= minChordNeighborGap
         );
 
         if (canPlaceChord) {
           const isChorus = (ev.sectionType === 'chorus');
-          const isDownbeat = (ev.subdivType === 1);
-          const isStrongAccent = (ev.isAccent || (isDownbeat && ev.salience >= 1.20));
-          const chordChance = isChorus ? tierConfig.chordProbChorus : tierConfig.chordProbVerse;
-          const deterministicTrigger = (((pIdx * 7 + i * 13) % 10) / 10) < chordChance;
+          const isDropEntry = (isChorus && isFirstInPhrase && ev.isDownbeat);
+          const isBigImpact = (ev.role === 5 || (ev.isDownbeat && ev.salience >= 1.32) || (isFinalChorus && ev.isDownbeat));
+          const chordChance = isChorus
+            ? Math.min(0.75, tierConfig.chordProbChorus * (isFinalChorus ? 1.25 : 1.0))
+            : tierConfig.chordProbVerse;
+          const deterministicTrigger = isDropEntry
+            ? (chordChance > 0)
+            : ((((pIdx * 7 + i * 13) % 100) / 100) < chordChance);
 
-          if (isStrongAccent && deterministicTrigger) {
-            const partnerLane = targetLane === 0 ? maxLane : (targetLane === maxLane ? 0 : (ev.pitch >= 0.5 ? maxLane : 0));
-            if (partnerLane !== targetLane && (t - laneLastTapMs[partnerLane]) >= tierConfig.minSameLaneGapMs) {
+          if ((isDropEntry || isBigImpact) && deterministicTrigger) {
+            // En Tiempo 1 de estribillo, acorde abierto simetrico (pulgares 0 + 2) para sensacion epica
+            let partnerLane = targetLane === 0 ? maxLane : (targetLane === maxLane ? 0 : (evPitch >= 0.5 ? maxLane : 0));
+            if (isDropEntry && targetLane === 1 && numLanes === 3) {
+              primaryNote.lane = 0;
+              primaryNote.originalLane = 0;
+              laneLastTapMs[0] = t;
+              partnerLane = 2;
+            }
+            if (partnerLane !== primaryNote.lane && (t - laneLastTapMs[partnerLane]) >= tierConfig.minSameLaneGapMs) {
               choreographedNotes.push({
                 id: choreographedNotes.length + 1,
                 lane: partnerLane,
@@ -4586,7 +5284,16 @@ class AudioAutoMapper {
                 duration_ms: 0,
                 end_timestamp_ms: null,
                 direction: 'up',
-                swipeDirection: 'up'
+                swipeDirection: 'up',
+                _sectionType: ev.sectionType || 'verse',
+                _musicalRole: 'accent_chord',
+                _isDownbeat: Boolean(ev.isDownbeat),
+                _isAccent: true,
+                _isPhraseStart: isFirstInPhrase,
+                _isPhraseEnd: isLastInPhrase,
+                _pitchNorm: evPitch,
+                _energyNorm: ev.phraseEnergy || 0.7,
+                _beatInBar: ev.beatInBar ?? 0
               });
               laneLastTapMs[partnerLane] = t;
               lastChordMs = t;
@@ -4595,8 +5302,13 @@ class AudioAutoMapper {
         }
       }
 
-      if (sigKey.length >= 6 && recordedPhraseLanes.length >= 4 && !motifMemory.has(sigKey)) {
-        motifMemory.set(sigKey, recordedPhraseLanes);
+      if (recordedPhraseLanes.length >= 4) {
+        if (sigKey.length >= 6 && !motifMemory.has(sigKey)) {
+          motifMemory.set(sigKey, recordedPhraseLanes);
+        }
+        if (!groupMotifMemory.has(canonicalGroup)) {
+          groupMotifMemory.set(canonicalGroup, recordedPhraseLanes);
+        }
       }
     }
 
@@ -4611,23 +5323,24 @@ class AudioAutoMapper {
   }
 
   /**
-   * Conserva el buffer de audio íntegro sin duplicar ni poner en bucle cortes de preview.
+   * Conserva el buffer de audio integro sin duplicar ni poner en bucle cortes de preview.
    */
   static extendStudioBufferIfShort(audioBuffer, originalBlob) {
     return { buffer: audioBuffer, blob: originalBlob };
   }
 
   /**
-   * Genera un paquete completo de canción a partir de un archivo o Blob de audio (.mp3, .wav, .ogg, .m4a, .flac)
+   * Genera un paquete completo de cancion a partir de un archivo o Blob de audio (.mp3, .wav, .ogg, .m4a, .flac)
    */
   static async createPlayableChartFromAudioFile(fileOrBlob, customMeta = {}) {
-    const fileMeta = this.parseFilenameMetadata((fileOrBlob && fileOrBlob.name) || customMeta.title || 'Cancion');
-    const title = (customMeta.title && String(customMeta.title).trim()) || fileMeta.title || 'Canción Generada';
-    const artist = (customMeta.artist && String(customMeta.artist).trim()) || fileMeta.artist || 'Artista';
-    const requestedDensity = customMeta.densityMode || 'hard';
-    const sourceLabel = customMeta.sourceLabel || 'Motor Acústico DSP';
+    const safeMeta = (customMeta && typeof customMeta === 'object') ? customMeta : { densityMode: typeof customMeta === 'string' ? customMeta : 'hard' };
+    const fileMeta = this.parseFilenameMetadata((fileOrBlob && fileOrBlob.name) || safeMeta.title || 'Cancion');
+    const title = (safeMeta.title && String(safeMeta.title).trim()) || fileMeta.title || 'Canción Generada';
+    const artist = (safeMeta.artist && String(safeMeta.artist).trim()) || fileMeta.artist || 'Artista';
+    const requestedDensity = safeMeta.densityMode || 'hard';
+    const sourceLabel = safeMeta.sourceLabel || 'Motor Maestro DSP v10';
 
-    // Lanzar búsqueda de letras en paralelo mientras se decodifica y analiza el audio (0ms de bloqueo extra)
+    // Lanzar busqueda de letras en paralelo mientras se decodifica y analiza el audio (0ms de bloqueo extra)
     const lyricsTask = LrcLibLyricsHelper.fetchSyncedLyrics(title, artist, 0).catch(() => []);
 
     let decodedBuffer = await this.decodeAudio(fileOrBlob);
@@ -4659,7 +5372,7 @@ class AudioAutoMapper {
       }
     } catch (_) {}
 
-    const baseId = customMeta.id || `dsp_${Date.now()}_${Math.floor(Math.random() * 9000 + 1000)}`;
+    const baseId = safeMeta.id || `dsp_${Date.now()}_${Math.floor(Math.random() * 9000 + 1000)}`;
     const diffNameMap = {
       easy: 'Fácil',
       medium: 'Media',
@@ -4669,7 +5382,7 @@ class AudioAutoMapper {
     };
 
     const rawDiffList = (analysis.availableTiers || ['easy', 'medium', 'hard']).map(tier => {
-      const st = analysis.tierStars?.[tier] || (tier === 'easy' ? 1.7 : tier === 'medium' ? 3.0 : tier === 'hard' ? 4.5 : tier === 'extreme' ? 6.3 : 8.6);
+      const st = analysis.tierStars?.[tier] || (tier === 'easy' ? 1.6 : tier === 'medium' ? 2.8 : tier === 'hard' ? 4.2 : tier === 'extreme' ? 5.9 : 8.2);
       const tName = diffNameMap[tier] || 'Difícil';
       return {
         id: `${baseId}_${tier}`,
@@ -4686,14 +5399,14 @@ class AudioAutoMapper {
     const effectiveDensity = (analysis.availableTiers || []).includes(requestedDensity)
       ? requestedDensity
       : (analysis.availableTiers?.[analysis.availableTiers.length - 1] || 'hard');
-    const chosenDiffName = customMeta.difficultyName || diffNameMap[effectiveDensity] || 'Difícil';
+    const chosenDiffName = safeMeta.difficultyName || diffNameMap[effectiveDensity] || 'Difícil';
 
     return {
       id: baseId,
       title,
       artist,
       creator: sourceLabel,
-      thumbnail: customMeta.thumbnail || './app_logo.png',
+      thumbnail: safeMeta.thumbnail || './app_logo.png',
       bpm: analysis.bpm,
       firstBeatOffsetMs: analysis.firstBeatOffsetMs,
       chorusStartSec: analysis.chorusStartSec,
@@ -4703,8 +5416,8 @@ class AudioAutoMapper {
       tierNotes: analysis.tierNotes,
       tierRawNotes: analysis.tierRawNotes,
       tierStars: analysis.tierStars,
-      _choreographedVersion: 8,
-      _fullTrackVersion: 8,
+      _choreographedVersion: 10,
+      _fullTrackVersion: 10,
       rawNotes: analysis.rawNotes,
       notes: analysis.notes,
       audioBlob: finalAudioBlob,
@@ -4726,15 +5439,15 @@ class AudioAutoMapper {
   }
 
   /**
-   * Genera en < 50ms un mapa de piano completo de 5 dificultades (Fácil a Imposible)
-   * sincronizado con las letras LRC reales y patrones melódicos humanos para reproducir
-   * al instante vía YouTube Bridge (`yt_bridge://<videoId>`) o stream directo sin esperar a descargar MP3.
+   * Genera en < 50ms un mapa de piano completo de 5 dificultades (Facil a Imposible)
+   * estructurado por secciones reales (Intro -> Estrofa -> Subida -> Estribillo -> Puente -> Final)
+   * y anclado al fraseo real de letras LRC cuando estan disponibles, para reproduccion instantanea.
    */
   static async createInstantPlayableChartFromMetadata(rawTitle, rawArtist, durationSec = 195, customMeta = {}) {
     const title = String(rawTitle || customMeta.title || 'Canción').trim();
     const artist = String(rawArtist || customMeta.artist || 'Artista').trim();
     const requestedDensity = customMeta.densityMode || 'hard';
-    const sourceLabel = customMeta.sourceLabel || 'Motor Instantáneo YouTube';
+    const sourceLabel = customMeta.sourceLabel || 'Motor Maestro Instantaneo v10';
     const baseId = customMeta.id || `yt_inst_${Date.now()}`;
     const safeDurSec = Math.max(65, Math.min(480, Number(durationSec) || 195));
 
@@ -4748,90 +5461,147 @@ class AudioAutoMapper {
 
     const hash = `${title.toLowerCase()}__${artist.toLowerCase()}`.split('').reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 0);
     const absHash = Math.abs(hash);
-    const bpm = 104 + (absHash % 32);
+
+    // Si hay letras LRC, inferir un BPM aproximado mas realista a partir de la cadencia media de versos
+    let bpm = 102 + (absHash % 30);
+    if (syncedLyrics.length >= 10) {
+      const diffs = [];
+      for (let i = 1; i < syncedLyrics.length; i++) {
+        const d = syncedLyrics[i].timeMs - syncedLyrics[i - 1].timeMs;
+        if (d >= 1200 && d <= 6500) diffs.push(d);
+      }
+      if (diffs.length >= 6) {
+        diffs.sort((a, b) => a - b);
+        const medLineMs = diffs[Math.floor(diffs.length * 0.5)];
+        // Una linea tipica ocupa 4 u 8 pulsos
+        let est = (60000 * 4) / medLineMs;
+        while (est < 86) est *= 2;
+        while (est > 152) est /= 2;
+        bpm = Math.round(est);
+      }
+    }
+
     const beatMs = 60000 / bpm;
-    const firstBeatOffsetMs = 450;
-    const chorusStartSec = Math.round(Math.max(26, Math.min(58, safeDurSec * 0.27)));
+    const firstBeatOffsetMs = 480;
+    const chorusStartSec = Math.round(Math.max(24, Math.min(56, safeDurSec * 0.27)));
     const totalMs = safeDurSec * 1000;
 
-    // Patrones rítmicos musicales variados (en fracciones de beat) + arcos melódicos sobre los 3 carriles
+    // Patrones ritmicos musicales humanos (con respiros reales y sincopas suaves)
+    const introRhythms = [
+      [1.0, 1.0, 1.0, 1.0, 1.5, 0.5, 1.0, 1.0],
+      [1.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.5, 1.5]
+    ];
     const verseRhythms = [
-      [0.5, 0.5, 1.0, 0.5, 0.75, 0.75, 1.0, 1.5],
-      [0.75, 0.5, 0.75, 1.0, 0.5, 0.5, 1.0, 1.25],
-      [0.5, 1.0, 0.5, 0.5, 0.5, 1.0, 1.5, 0.5]
+      [0.75, 0.75, 0.5, 1.0, 0.5, 0.5, 1.0, 1.5],
+      [1.0, 0.5, 0.5, 1.0, 0.75, 0.75, 1.0, 1.25],
+      [0.5, 1.0, 0.5, 1.0, 0.5, 0.5, 1.5, 1.0]
+    ];
+    const buildupRhythms = [
+      [0.75, 0.75, 0.5, 0.5, 0.5, 0.5, 0.5, 1.0],
+      [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.25]
     ];
     const chorusRhythms = [
-      [0.5, 0.5, 0.5, 0.5, 0.75, 0.75, 0.5, 1.0],
-      [0.5, 0.25, 0.75, 0.5, 0.5, 0.5, 0.5, 1.0]
+      [0.5, 0.5, 0.75, 0.75, 0.5, 0.5, 1.0, 1.0],
+      [0.75, 0.5, 0.75, 0.5, 0.5, 0.5, 0.75, 1.25],
+      [0.5, 0.5, 1.0, 0.5, 0.5, 0.5, 0.5, 1.0]
     ];
     const melodicContours = [
-      [0.18, 0.48, 0.82, 0.52, 0.20, 0.78, 0.86, 0.48],
-      [0.84, 0.50, 0.16, 0.52, 0.82, 0.54, 0.22, 0.18],
-      [0.20, 0.22, 0.52, 0.84, 0.82, 0.50, 0.18, 0.80],
-      [0.50, 0.84, 0.18, 0.52, 0.86, 0.20, 0.50, 0.82]
+      [0.20, 0.45, 0.78, 0.54, 0.24, 0.50, 0.84, 0.52],
+      [0.82, 0.56, 0.22, 0.48, 0.76, 0.52, 0.28, 0.18],
+      [0.24, 0.28, 0.52, 0.82, 0.78, 0.50, 0.22, 0.68],
+      [0.48, 0.80, 0.52, 0.20, 0.54, 0.86, 0.50, 0.24]
     ];
 
     const rawEvents = [];
     const phrases = [];
-    let curMs = firstBeatOffsetMs + 350;
+    let curMs = Math.max(1620, firstBeatOffsetMs + beatMs * 2);
     let stepIdx = 0;
-    const lrcTimes = syncedLyrics.map(l => l.timeMs).filter(t => t >= 400 && t <= totalMs - 1500);
 
-    while (curMs < totalMs - 1400) {
+    // Construir mapa rapido de lineas LRC para alinear fraseo vocal real
+    const validLrc = syncedLyrics.filter(l => l && l.timeMs >= 1400 && l.timeMs <= totalMs - 1500);
+
+    while (curMs < totalMs - 1600) {
       const secNow = curMs / 1000;
-      const inChorus = (secNow >= chorusStartSec && secNow <= chorusStartSec + 36) ||
-                       (secNow >= safeDurSec * 0.62 && secNow <= safeDurSec * 0.84);
-      const inIntroOrOutro = secNow < 7 || secNow > safeDurSec - 8;
-      const sectionType = inIntroOrOutro ? 'quiet' : (inChorus ? 'chorus' : 'verse');
+      const inIntro = secNow < 11;
+      const inOutro = secNow > safeDurSec - 12;
+      const inChorus1 = (secNow >= chorusStartSec && secNow <= chorusStartSec + 32);
+      const inChorus2 = (secNow >= safeDurSec * 0.62 && secNow <= safeDurSec * 0.86);
+      const inBuildup = (secNow >= chorusStartSec - 9 && secNow < chorusStartSec) ||
+                        (secNow >= safeDurSec * 0.56 && secNow < safeDurSec * 0.62);
+      const inBridge = (secNow >= safeDurSec * 0.48 && secNow < safeDurSec * 0.56);
+
+      const sectionType = inIntro
+        ? 'intro'
+        : (inOutro ? 'outro' : (inChorus1 || inChorus2 ? 'chorus' : (inBuildup ? 'buildup' : (inBridge ? 'bridge' : 'verse'))));
 
       const phraseIdx = Math.floor(stepIdx / 8);
       const stepInPhrase = stepIdx % 8;
-      const contourArr = melodicContours[(phraseIdx + absHash) % melodicContours.length];
+      // Estribillo 1 y Estribillo 2 comparten el mismo grupo de motivo para coherencia humana
+      const canonicalMotifGroup = (sectionType === 'chorus') ? 900 : (sectionType === 'verse' ? 800 + (phraseIdx % 2) : phraseIdx);
+      const contourArr = melodicContours[(canonicalMotifGroup + absHash) % melodicContours.length];
       const basePitch = contourArr[stepInPhrase];
-      const pitchJitter = (((stepIdx * 37 + absHash) % 11) - 5) * 0.018;
-      const pitchVal = Math.max(0.06, Math.min(0.94, basePitch + pitchJitter));
+      const pitchJitter = (((stepIdx * 31 + absHash) % 9) - 4) * 0.015;
+      const pitchVal = Math.max(0.08, Math.min(0.92, basePitch + pitchJitter));
 
-      let nearLrcStart = false;
-      for (let i = 0; i < lrcTimes.length; i++) {
-        if (Math.abs(curMs - lrcTimes[i]) <= beatMs * 0.45) {
-          nearLrcStart = true;
+      let nearLrcLine = null;
+      for (let i = 0; i < validLrc.length; i++) {
+        if (Math.abs(curMs - validLrc[i].timeMs) <= beatMs * 0.42) {
+          nearLrcLine = validLrc[i];
           break;
         }
       }
 
-      const isDownbeat = (stepInPhrase === 0 || stepInPhrase === 4);
+      const isDownbeat = (stepInPhrase === 0);
+      const isBackbeat = (stepInPhrase === 2 || stepInPhrase === 6);
+      const isHalfBar = (stepInPhrase === 4);
       const isPhraseEnd = (stepInPhrase === 7);
-      const isHalfBeat = (stepInPhrase % 2 === 0);
-      const isHoldCandidate = !inIntroOrOutro && ((isPhraseEnd && (phraseIdx % 2 === 1)) || (nearLrcStart && isDownbeat && (phraseIdx % 3 === 0)));
-      const holdDurMs = isHoldCandidate ? Math.round(beatMs * (inChorus ? 1.35 : 1.65)) : 0;
+      const isChorus = (sectionType === 'chorus');
+      const isCalm = (sectionType === 'intro' || sectionType === 'outro' || sectionType === 'bridge');
+
+      const isHoldCandidate = !inIntro && (
+        (isPhraseEnd && (phraseIdx % 2 === 1)) ||
+        (nearLrcLine && isDownbeat && (phraseIdx % 3 === 0))
+      );
+      const holdDurMs = isHoldCandidate ? Math.round(beatMs * (isChorus ? 1.35 : 1.65)) : 0;
 
       const salience = isDownbeat
-        ? (inChorus ? 1.48 : 1.20)
-        : (isHalfBeat ? (inChorus ? 1.05 : 0.86) : (inChorus ? 0.68 : 0.48));
+        ? (isChorus ? 1.58 : (isCalm ? 1.18 : 1.32))
+        : (isHalfBar || isBackbeat
+            ? (isChorus ? 1.18 : (isCalm ? 0.85 : 0.98))
+            : (isChorus ? 0.78 : (isCalm ? 0.52 : 0.62)));
 
       rawEvents.push({
         timeMs: Math.round(curMs),
         snappedTimeMs: Math.round(curMs),
-        salience: nearLrcStart ? salience + 0.25 : salience,
+        salience: nearLrcLine ? salience + 0.24 : salience,
         pitch: pitchVal,
         pitchNorm: pitchVal,
         leadPitchNorm: pitchVal,
         phraseIndex: phraseIdx,
-        isAccent: isDownbeat || isPhraseEnd,
-        role: pitchVal <= 0.34 ? 0 : (pitchVal >= 0.66 ? 2 : 1),
-        subdivType: isDownbeat ? 1 : (isHalfBeat ? 2 : 4),
+        canonicalMotifGroup,
+        phraseEnergy: isChorus ? 0.92 : (sectionType === 'buildup' ? 0.76 : (isCalm ? 0.38 : 0.60)),
+        isDownbeat,
+        isBackbeat,
+        beatInBar: Math.floor(stepInPhrase / 2) % 4,
+        isAccent: isDownbeat || (isChorus && isHalfBar) || isPhraseEnd,
+        role: isDownbeat && isChorus ? 5 : (pitchVal <= 0.34 ? 0 : (pitchVal >= 0.66 ? 2 : (isBackbeat ? 1 : 3))),
+        subdivType: (isDownbeat || isHalfBar) ? 1 : (stepInPhrase % 2 === 0 ? 2 : 4),
+        metricWeight: isDownbeat ? 1.18 : (isHalfBar ? 1.04 : (isBackbeat ? 0.96 : 0.82)),
+        chromaChange: isDownbeat ? 0.35 : 0.08,
         sectionType,
         isTrueSustainedNote: isHoldCandidate,
         sustainMs: holdDurMs,
         sustainDurationMs: holdDurMs
       });
 
-      const rSet = inChorus ? chorusRhythms : verseRhythms;
-      const rPat = rSet[(phraseIdx + absHash) % rSet.length];
+      const rSet = isChorus
+        ? chorusRhythms
+        : (sectionType === 'buildup' ? buildupRhythms : (isCalm ? introRhythms : verseRhythms));
+      const rPat = rSet[(canonicalMotifGroup + absHash) % rSet.length];
       const beatStep = rPat[stepInPhrase] || 0.75;
       const advanceMs = isHoldCandidate
-        ? Math.max(beatMs * 1.1, holdDurMs + beatMs * 0.35)
-        : Math.max(150, beatMs * (inIntroOrOutro ? Math.max(0.75, beatStep * 1.25) : beatStep));
+        ? Math.max(beatMs * 1.15, holdDurMs + beatMs * 0.40)
+        : Math.max(165, beatMs * beatStep);
       curMs += advanceMs;
       stepIdx++;
     }
@@ -4868,7 +5638,7 @@ class AudioAutoMapper {
     };
 
     const rawDiffList = availableTiers.map(tier => {
-      const st = tierStars[tier] || 4.2;
+      const st = tierStars[tier] || 4.0;
       const tName = diffNameMap[tier] || 'Difícil';
       return {
         id: `${baseId}_${tier}`,
@@ -4896,13 +5666,13 @@ class AudioAutoMapper {
       chorusStartSec,
       durationSec: Math.round(safeDurSec),
       maxAllowedTier: 'impossible',
-      stars: tierStars[effectiveDensity] || 4.5,
+      stars: tierStars[effectiveDensity] || 4.2,
       difficulties,
       tierNotes,
       tierRawNotes,
       tierStars,
-      _choreographedVersion: 8,
-      _fullTrackVersion: 8,
+      _choreographedVersion: 10,
+      _fullTrackVersion: 10,
       rawNotes: tierRawNotes[effectiveDensity] || [],
       notes: tierNotes[effectiveDensity] || [],
       audioUrl: customMeta.audioUrl || '',
@@ -4913,7 +5683,7 @@ class AudioAutoMapper {
         artist,
         creator: sourceLabel,
         difficulty_name: chosenDiffName,
-        stars: tierStars[effectiveDensity] || 4.5,
+        stars: tierStars[effectiveDensity] || 4.2,
         bpm,
         firstBeatOffsetMs,
         chorusStartSec,

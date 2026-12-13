@@ -1462,10 +1462,10 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
 
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 108,
-    version_name: '10.8.0',
-    release_notes: 'Piano Community v10.8.0: Coincidencia exacta por artista y videoId para no reproducir canciones equivocadas, modo Piano ultrafluido con optimizacion GPU y reloj YouTube, y leaderboards sincronizados al instante sin cache obsoleta.',
-    download_url: '/download/apk?v=108.0',
+    version_code: 109,
+    version_name: '10.9.0',
+    release_notes: 'Piano Community v10.9.0: Nuevo Motor Maestro DSP v10 con separacion armonico-percusiva, analisis de croma, contornos melodicos, estructura por frases y motivos repetidos con tacto humano, junto con una calibracion mas fluida y musical en todos los niveles y en Modo Pulso.',
+    download_url: '/download/apk?v=109.0',
   });
 });
 

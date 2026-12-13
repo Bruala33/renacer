@@ -21609,16 +21609,28 @@ class BeatstarEngine {
       const isEasyOsu = (activeDensity === 'easy');
 
       const userSpeed = Math.max(0.65, Math.min(2.0, Number(this.noteSpeedMultiplier) || 1.0));
-      const baseApproachMs = Math.round(Math.max(680, Math.min(980, 1040 - (normBpm - 90) * 1.6)) / Math.pow(userSpeed, 0.45));
-      const maniaFallMs = Math.round((isImpossible ? 820 : (isExtremeOsu ? 920 : 1040)) / Math.pow(userSpeed, 0.55));
+      const baseApproachMs = Math.round(Math.max(780, Math.min(1120, 1140 - (normBpm - 90) * 1.4)) / Math.pow(userSpeed, 0.42));
+      const maniaFallMs = Math.round((isImpossible ? 860 : (isExtremeOsu ? 960 : 1080)) / Math.pow(userSpeed, 0.52));
       this._osuApproachDurationMs = baseApproachMs;
       this._osuManiaFallDurationMs = maniaFallMs;
 
       // =========================================================================
-      // PASO 1: SANITIZACIÓN ERGONÓMICA POR NIVEL (RESPETANDO RAFAGAS Y ACORDES DOBLES)
+      // PASO 1: SANITIZACION ERGONOMICA Y MUSICAL PARA MODO PULSO
+      // - Baja un punto la densidad extrema de circulos 2D priorizando Downbeats, Holds y Acentos reales.
       // =========================================================================
-      const minSingleGapMs = isEasyOsu ? 220 : (activeDensity === 'medium' ? 150 : (activeDensity === 'hard' ? 92 : (isImpossible ? 36 : 56)));
-      const minChordGapMs = isEasyOsu ? Infinity : (activeDensity === 'medium' ? 680 : (activeDensity === 'hard' ? 360 : (isImpossible ? 120 : 210)));
+      const minSingleGapMs = isEasyOsu ? 265 : (activeDensity === 'medium' ? 195 : (activeDensity === 'hard' ? 132 : (isImpossible ? 62 : 88)));
+      const minChordGapMs = isEasyOsu ? Infinity : (activeDensity === 'medium' ? 950 : (activeDensity === 'hard' ? 540 : (isImpossible ? 195 : 320)));
+
+      const scorePulsoKeepPriority = (note) => {
+        if (!note) return 0;
+        let sc = 1.0;
+        if (note.type === 'hold' && (note.duration_ms || 0) >= 220) sc += 2.2;
+        if (note._isDownbeat) sc += 1.4;
+        if (note._isAccent) sc += 0.9;
+        if (note.type === 'swipe') sc += 0.6;
+        if (note._musicalRole === 'vocal_melody' || note._musicalRole === 'accent_chord') sc += 0.5;
+        return sc;
+      };
 
       const sanitized = [];
       let lastEventT = -99999;
@@ -21630,7 +21642,7 @@ class BeatstarEngine {
         const tMs = n.timestamp_ms ?? n.timeMs ?? 0;
         const laneVal = Math.max(0, Math.min(2, Math.round(n.lane ?? 1)));
 
-        if (Math.abs(tMs - lastEventT) <= 22) {
+        if (Math.abs(tMs - lastEventT) <= 24) {
           if (
             !isEasyOsu &&
             chordLanes.size < 2 &&
@@ -21647,7 +21659,19 @@ class BeatstarEngine {
           continue;
         }
 
-        if (tMs - lastEventT < minSingleGapMs) continue;
+        if (tMs - lastEventT < minSingleGapMs) {
+          // Si la nota que llega muy pegada es musicalmente mucho mas importante (ej. Tiempo 1 o Hold), reemplazar la anterior
+          if (sanitized.length > 0 && (tMs - lastEventT) < minSingleGapMs * 0.58) {
+            const prevSan = sanitized[sanitized.length - 1];
+            if (scorePulsoKeepPriority(n) > scorePulsoKeepPriority(prevSan) + 0.55) {
+              sanitized[sanitized.length - 1] = n;
+              lastEventT = tMs;
+              chordLanes.clear();
+              chordLanes.add(laneVal);
+            }
+          }
+          continue;
+        }
 
         chordLanes.clear();
         chordLanes.add(laneVal);
@@ -21707,26 +21731,31 @@ class BeatstarEngine {
         }
         const prevEndT = pIdx > 0 ? (sanitized[phrases[pIdx - 1].end].timestamp_ms ?? 0) : -9999;
         const boundaryGapMs = startT - prevEndT;
+        const phraseSecType = sanitized[ph.start]?._sectionType || '';
 
         let chosenMode = 'pure_osu';
-        if (pIdx === 0) {
+        if (pIdx === 0 || phraseSecType === 'intro' || phraseSecType === 'quiet' || phraseSecType === 'outro') {
+          // Intro, pausas suaves y cierre: circulos melodicos limpios y expresivos
           chosenMode = 'pure_osu';
-        } else if (peakNps >= 5.6 && boundaryGapMs < 240) {
-          // Si estamos en mitad de un stream salvaje sin respiro musical, mantener el modo actual para lectura limpia
-          chosenMode = prevMode === 'hybrid_weave' ? 'pure_osu' : prevMode;
+        } else if (peakNps >= 4.75 || phraseSecType === 'buildup') {
+          // Rafagas rapidas y subidas: enrutar al carril inferior Mania donde los dos pulgares fluyen sin saturar la pantalla 2D
+          chosenMode = 'pure_mania';
         } else if (
           !isEasyOsu &&
           count >= 5 &&
           avgNps >= 1.15 &&
-          avgNps <= 3.65 &&
-          peakNps <= 4.25 &&
-          (pIdx % 3 === 1 || (prevMode === 'pure_osu' && pIdx % 4 === 2))
+          avgNps <= 3.15 &&
+          peakNps <= 3.75 &&
+          (phraseSecType === 'bridge' || pIdx % 3 === 1 || (prevMode === 'pure_osu' && pIdx % 4 === 2))
         ) {
-          // Intercalado orgánico: solo cuando NO hay 20 teclas amontonadas en poco tiempo
+          // Intercalado organico solo en frases de densidad comoda y muy legible
           chosenMode = 'hybrid_weave';
-        } else if (prevMode === 'pure_osu' && consecutiveOsuPhrases >= 1 && boundaryGapMs >= 165) {
+        } else if (phraseSecType === 'chorus' && prevMode === 'pure_mania' && boundaryGapMs >= 190) {
+          // Entrada al Estribillo: abrir el lienzo 2D con circulos, arcos y Supernovas
+          chosenMode = 'pure_osu';
+        } else if (prevMode === 'pure_osu' && consecutiveOsuPhrases >= 1 && boundaryGapMs >= 210) {
           chosenMode = 'pure_mania';
-        } else if (prevMode === 'pure_mania' && boundaryGapMs >= 165) {
+        } else if (prevMode === 'pure_mania' && boundaryGapMs >= 210) {
           chosenMode = 'pure_osu';
         } else {
           chosenMode = (pIdx % 3 === 2) ? 'pure_mania' : 'pure_osu';
@@ -21741,7 +21770,7 @@ class BeatstarEngine {
         prevMode = chosenMode;
       }
 
-      // Asignar grupo ('osu' vs 'mania') nota por nota respetando transiciones suaves sin borrar compases
+      // Asignar grupo ('osu' vs 'mania') nota por nota respetando transiciones suaves y respiro visual
       const finalNotes = [];
       let lastAcceptedRole = null;
       let lastAcceptedEndT = -99999;
@@ -21756,8 +21785,8 @@ class BeatstarEngine {
           const tMs = n.timestamp_ms ?? 0;
           const prevRawT = i > 0 ? (sanitized[i - 1].timestamp_ms ?? -9999) : -9999;
           const nextRawT = (i + 1 < rawLen) ? (sanitized[i + 1].timestamp_ms ?? 99999999) : 99999999;
-          const isSimultaneousWithPrev = Math.abs(tMs - prevRawT) <= 22;
-          const isSimultaneousWithNext = Math.abs(nextRawT - tMs) <= 22;
+          const isSimultaneousWithPrev = Math.abs(tMs - prevRawT) <= 24;
+          const isSimultaneousWithNext = Math.abs(nextRawT - tMs) <= 24;
 
           let subRole = 'osu';
           if (ph.mode === 'pure_mania') {
@@ -21765,17 +21794,17 @@ class BeatstarEngine {
           } else if (ph.mode === 'pure_osu') {
             subRole = 'osu';
           } else {
-            // MODO INTERCALADO ('hybrid_weave'): alterna pequeños motivos de 1-3 teclas de piano y 1-3 círculos superiores
+            // MODO INTERCALADO ('hybrid_weave'): alterna motivos limpios de 2-3 teclas y 2-3 circulos superiores
             if (isSimultaneousWithPrev && finalNotes.length > 0) {
               subRole = finalNotes[finalNotes.length - 1]._osuPhaseGroup;
             } else if (isSimultaneousWithNext) {
-              subRole = (tMs - lastAcceptedEndT >= 270) ? 'osu' : 'mania';
+              subRole = (tMs - lastAcceptedEndT >= 310) ? 'osu' : 'mania';
               weaveSubRole = subRole;
               weaveRunCount = 1;
             } else {
               const dtFromLast = tMs - lastAcceptedEndT;
               const targetRun = weaveSubRole === 'mania' ? 2 : 3;
-              if (weaveRunCount >= targetRun && dtFromLast >= 205) {
+              if (weaveRunCount >= targetRun && dtFromLast >= 260) {
                 weaveSubRole = (weaveSubRole === 'mania') ? 'osu' : 'mania';
                 weaveRunCount = 1;
               } else {
@@ -21785,18 +21814,16 @@ class BeatstarEngine {
             }
           }
 
-          // Micro-respiro visual (210ms) únicamente en el instante exacto de cambio entre carril inferior y aro superior
+          // Respiro visual ergonomico (265ms) al cambiar entre carril inferior Mania y aros superiores 2D
           if (
             lastAcceptedRole &&
             lastAcceptedRole !== subRole &&
             !isSimultaneousWithPrev &&
-            (tMs - lastAcceptedEndT < 205)
+            (tMs - lastAcceptedEndT < 265)
           ) {
             if (ph.mode === 'hybrid_weave') {
-              // En intercalado, mantener el sub-rol anterior si las dos notas van muy pegadas
               subRole = lastAcceptedRole;
-            } else if (tMs - lastAcceptedEndT < 135) {
-              // Si hay un choque pegado justo en la frontera de fase, omitir solo esa nota fronteriza
+            } else if (tMs - lastAcceptedEndT < 185) {
               continue;
             }
           }
@@ -21848,11 +21875,11 @@ class BeatstarEngine {
       if (nLen === 0) return;
 
       // =========================================================================
-      // PASO 3: VELOCIDAD DE CIERRE ADAPTATIVA (DYNAMIC AR) + LÍMITE ANTI-SATURACIÓN
-      // - A mayor densidad de notas en poco tiempo, más rápido se cierra el aro.
-      // - Orden de aparición estrictamente monótono y tope máximo de 4-5 círculos a la vez.
+      // PASO 3: VELOCIDAD DE CIERRE ADAPTATIVA (DYNAMIC AR) + LIMITE ANTI-SATURACION
+      // - Suelo de lectura comodo (minArFloorMs elevado) para que ningun circulo aparezca y desaparezca sin reaccion.
       // =========================================================================
-      const minArFloorMs = Math.round((isImpossible ? 395 : (isExtremeOsu ? 445 : (isHardOsu ? 515 : (isEasyOsu ? 720 : 610)))) / Math.pow(userSpeed, 0.45));
+      const minArFloorMs = Math.round((isImpossible ? 470 : (isExtremeOsu ? 535 : (isHardOsu ? 615 : (isEasyOsu ? 820 : 710)))) / Math.pow(userSpeed, 0.42));
+      const hardArFloorMs = Math.max(455, Math.round(minArFloorMs * 0.86));
       const osuIndices = [];
       for (let i = 0; i < nLen; i++) {
         if (notes[i]._osuPhaseGroup !== 'mania') osuIndices.push(i);
@@ -21886,33 +21913,33 @@ class BeatstarEngine {
         }
         const minNeighborDt = Math.min(prevOsuDt, nextOsuDt);
 
-        let targetAr = baseApproachMs - Math.max(0, osuNps - 1.6) * 76;
-        if (minNeighborDt < 230) {
-          targetAr = Math.min(targetAr, 335 + minNeighborDt * 1.42);
+        let targetAr = baseApproachMs - Math.max(0, osuNps - 1.8) * 62;
+        if (minNeighborDt < 240) {
+          targetAr = Math.min(targetAr, 430 + minNeighborDt * 1.38);
         }
         n._osuApproachMs = Math.round(Math.max(minArFloorMs, Math.min(baseApproachMs, targetAr)));
       }
 
-      // Garantizar aparición monótona y que jamás se acumulen más de 4 círculos futuros visibles a la vez
+      // Garantizar aparicion monotona y tope limpio de circulos simultaneos
       let lastSpawnT = -999999;
       let lastNoteT = -999999;
       for (let k = 0; k < osuIndices.length; k++) {
         const n = notes[osuIndices[k]];
         const tMs = n.timestamp_ms ?? 0;
-        if (Math.abs(tMs - lastNoteT) <= 22 && k > 0) {
+        if (Math.abs(tMs - lastNoteT) <= 24 && k > 0) {
           n._osuApproachMs = notes[osuIndices[k - 1]]._osuApproachMs;
           continue;
         }
         let spawnT = tMs - n._osuApproachMs;
-        if (spawnT < lastSpawnT + 26) {
-          spawnT = Math.min(tMs - 365, lastSpawnT + 26);
-          n._osuApproachMs = Math.max(365, Math.round(tMs - spawnT));
+        if (spawnT < lastSpawnT + 28) {
+          spawnT = Math.min(tMs - hardArFloorMs, lastSpawnT + 28);
+          n._osuApproachMs = Math.max(hardArFloorMs, Math.round(tMs - spawnT));
         }
         lastSpawnT = tMs - n._osuApproachMs;
         lastNoteT = tMs;
       }
 
-      // Limitar concurrencia máxima en pantalla: en el instante tA no pueden haber aparecido ya > 4 notas posteriores
+      // Limitar concurrencia maxima en pantalla: en el instante tA no pueden haber aparecido ya > 4 notas posteriores
       for (let k = 0; k < osuIndices.length; k++) {
         const nA = notes[osuIndices[k]];
         const tA = nA.timestamp_ms ?? 0;
@@ -21926,10 +21953,10 @@ class BeatstarEngine {
             prevFutureT = tB;
           }
           if (distinctFutureRank >= 4) {
-            const minAllowedSpawnB = tA + (distinctFutureRank - 3) * 38;
+            const minAllowedSpawnB = tA + (distinctFutureRank - 3) * 42;
             const curSpawnB = tB - nB._osuApproachMs;
             if (curSpawnB < minAllowedSpawnB) {
-              nB._osuApproachMs = Math.max(365, Math.round(tB - minAllowedSpawnB));
+              nB._osuApproachMs = Math.max(hardArFloorMs, Math.round(tB - minAllowedSpawnB));
             }
           }
           if (distinctFutureRank >= 9) break;
@@ -22089,16 +22116,16 @@ class BeatstarEngine {
           else if (nextN && nextN._osuPhaseGroup === 'mania' && dtNext < 480) nearbyManiaLane = nextN.lane ?? 1;
         }
 
-        // B. ACORDE SINÁPTICO DOBLE ('twin'): Dos círculos simultáneos enlazados por rayo de plasma
+        // B. ACORDE SINAPTICO DOBLE ('twin'): Dos circulos simultaneos ergonomicos en impactos reales
         if (
           nextN &&
           nextN._osuPhaseGroup !== 'mania' &&
-          Math.abs(nextT - tMs) <= 22 &&
-          (tMs - lastTwinTimeMs >= 1600)
+          Math.abs(nextT - tMs) <= 24 &&
+          (tMs - lastTwinTimeMs >= 2000)
         ) {
-          const twinY = clampYForNote(isWeave ? 0.38 : (0.46 + Math.sin(i * 0.9) * 0.09), isWeave);
-          const leftPos = resolveCleanPosition(0.24, twinY, tMs, tMs, n._osuApproachMs, 108, isWeave, nearbyManiaLane);
-          const rightPos = resolveCleanPosition(0.76, twinY, tMs, tMs, n._osuApproachMs, 108, isWeave, nearbyManiaLane);
+          const twinY = clampYForNote(isWeave ? 0.39 : (0.47 + Math.sin(i * 0.9) * 0.08), isWeave);
+          const leftPos = resolveCleanPosition(0.26, twinY, tMs, tMs, n._osuApproachMs, 108, isWeave, nearbyManiaLane);
+          const rightPos = resolveCleanPosition(0.74, twinY, tMs, tMs, n._osuApproachMs, 108, isWeave, nearbyManiaLane);
 
           n._osuRole = 'twin';
           n._osuNormX = leftPos.x;
@@ -22131,57 +22158,63 @@ class BeatstarEngine {
           continue;
         }
 
-        // C. CALCULAR POSICIÓN CON FLOW HUMANO SEGÚN EL MOTIVO DE LA FRASE
+        // C. CALCULAR POSICION CON FLOW HUMANO GUIADO POR EL CONTORNO MELODICO REAL
         const motif = n._osuMotif || 'ARC_SWEEP';
         const centerY = isWeave ? 0.39 : 0.52;
-        const ampY = isWeave ? 0.08 : 0.13;
+        const ampY = isWeave ? 0.075 : 0.125;
+        const hasPitchMeta = Number.isFinite(n._pitchNorm);
+        const pitchBiasY = hasPitchMeta ? ((0.5 - n._pitchNorm) * (ampY * 0.65)) : 0;
         let candX = flowX;
         let candY = flowY;
 
-        if (dtPrev < 128) {
-          // En ráfagas ultra rápidas (> 7.8 NPS), alternar pulgar izquierdo/derecho en arco suave para no cansar un solo dedo
-          const targetSide = (flowX < 0.50) ? 1 : -1;
-          candX = targetSide < 0 ? (0.25 + (motifStep % 3) * 0.05) : (0.75 - (motifStep % 3) * 0.05);
-          candY = centerY + Math.sin(motifStep * 0.65) * (ampY * 0.85);
-          flowAngle = Math.atan2(candY - flowY, candX - flowX);
+        if (dtPrev < 165) {
+          // En pasajes rapidos: paso cercano y comodo para el pulgar en arco fluido (sin saltos castigadores de lado a lado)
+          const stepPx = Math.max(88, Math.min(138, 76 + dtPrev * 0.36));
+          flowAngle += arcTurnSign * 0.36;
+          let nx = flowX + (Math.cos(flowAngle) * stepPx) / refW;
+          let ny = flowY + (Math.sin(flowAngle) * stepPx * 0.72) / refH + pitchBiasY * 0.25;
+          if (nx < MIN_NORM_X + 0.06 || nx > MAX_NORM_X - 0.06) {
+            flowAngle = Math.PI - flowAngle;
+            arcTurnSign = -arcTurnSign;
+            nx = flowX + (Math.cos(flowAngle) * stepPx) / refW;
+          }
+          candX = nx;
+          candY = ny;
         } else if (motif === 'SYMMETRIC_DANCE') {
-          // Espejo humano 2+2: pequeño gesto en un lado y respuesta simétrica en el opuesto
           const pairSide = (Math.floor(motifStep / 2) % 2 === 0) ? -1 : 1;
           const subIdx = motifStep % 2;
-          const xOffset = subIdx === 0 ? 0.27 : 0.18;
+          const xOffset = subIdx === 0 ? 0.25 : 0.16;
           candX = 0.50 + pairSide * xOffset;
-          candY = centerY + (subIdx === 0 ? -ampY * 0.65 : ampY * 0.65) * (pairSide < 0 ? 1 : -1);
+          candY = centerY + (subIdx === 0 ? -ampY * 0.55 : ampY * 0.55) * (pairSide < 0 ? 1 : -1) + pitchBiasY * 0.35;
           flowAngle = Math.atan2(candY - flowY, candX - flowX);
         } else if (motif === 'DIAMOND_CLOCK') {
-          // Geometría rítmica en rombo de 4 tiempos
           const pts = [
-            { x: 0.23, y: centerY },
-            { x: 0.50, y: centerY - ampY * 0.92 },
-            { x: 0.77, y: centerY },
-            { x: 0.50, y: centerY + ampY * 0.92 }
+            { x: 0.25, y: centerY },
+            { x: 0.50, y: centerY - ampY * 0.85 },
+            { x: 0.75, y: centerY },
+            { x: 0.50, y: centerY + ampY * 0.85 }
           ];
           const pt = pts[motifStep % 4];
-          candX = pt.x + Math.sin(i * 0.7) * 0.03;
-          candY = pt.y;
+          candX = pt.x + Math.sin(i * 0.7) * 0.025;
+          candY = pt.y + pitchBiasY * 0.25;
           flowAngle = Math.atan2(candY - flowY, candX - flowX);
         } else if (motif === 'WAVE_CASCADE') {
-          // Serpentina fluida de lado a lado con momento continuo
-          const phase = motifStep * 0.72;
-          candX = 0.50 + Math.sin(phase) * 0.30;
-          candY = centerY + Math.cos(phase * 0.65) * ampY;
+          const phase = motifStep * 0.68;
+          candX = 0.50 + Math.sin(phase) * 0.27;
+          candY = centerY + Math.cos(phase * 0.65) * ampY * 0.90 + pitchBiasY * 0.40;
           flowAngle = Math.atan2(candY - flowY, candX - flowX);
-        } else if (motif === 'ACCENT_CROSS_JUMP' && dtPrev >= 250) {
-          // Saltos amplios intencionados en acentos musicales
+        } else if (motif === 'ACCENT_CROSS_JUMP' && dtPrev >= 330) {
+          // Saltos amplios intencionados SOLO cuando hay suficiente tiempo musical (>= 330ms)
           const crossSide = flowX < 0.50 ? 1 : -1;
-          candX = crossSide > 0 ? (0.72 + (i % 3) * 0.04) : (0.28 - (i % 3) * 0.04);
-          candY = (flowY > centerY) ? (centerY - ampY * 0.78) : (centerY + ampY * 0.78);
+          candX = crossSide > 0 ? (0.71 + (i % 3) * 0.03) : (0.29 - (i % 3) * 0.03);
+          candY = (flowY > centerY) ? (centerY - ampY * 0.72) : (centerY + ampY * 0.72);
           flowAngle = Math.atan2(candY - flowY, candX - flowX);
         } else {
-          // ARC_SWEEP: Curvatura vectorial orgánica estilo mapper profesional de osu!
-          const stepPx = Math.max(122, Math.min(235, 108 + dtPrev * 0.36));
-          flowAngle += arcTurnSign * (0.46 + (i % 3) * 0.08);
+          // ARC_SWEEP: Curvatura vectorial organica guiada por el contorno melodico real
+          const stepPx = Math.max(106, Math.min(205, 92 + dtPrev * 0.30));
+          flowAngle += arcTurnSign * (0.42 + (i % 3) * 0.07);
           let nx = flowX + (Math.cos(flowAngle) * stepPx) / refW;
-          let ny = flowY + (Math.sin(flowAngle) * stepPx * 0.82) / refH;
+          let ny = flowY + (Math.sin(flowAngle) * stepPx * 0.78) / refH + pitchBiasY * 0.32;
           if (nx < MIN_NORM_X + 0.04 || nx > MAX_NORM_X - 0.04) {
             flowAngle = Math.PI - flowAngle;
             arcTurnSign = -arcTurnSign;
@@ -22191,7 +22224,7 @@ class BeatstarEngine {
           const maxY = isWeave ? 0.48 : 0.68;
           if (ny < minY || ny > maxY) {
             flowAngle = -flowAngle;
-            ny = flowY + (Math.sin(flowAngle) * stepPx * 0.78) / refH;
+            ny = flowY + (Math.sin(flowAngle) * stepPx * 0.74) / refH;
           }
           candX = nx;
           candY = ny;
@@ -22201,16 +22234,17 @@ class BeatstarEngine {
         const holdDur = Number.isFinite(n.duration_ms) && n.duration_ms > 0
           ? n.duration_ms
           : (Number.isFinite(n.holdDuration) ? (n.holdDuration > 50 ? n.holdDuration : n.holdDuration * 1000) : 0);
-        const maxPossibleDur = Math.max(0, nextT - tMs - (nextN && nextN._osuPhaseGroup === 'mania' ? 230 : 155));
+        const maxPossibleDur = Math.max(0, nextT - tMs - (nextN && nextN._osuPhaseGroup === 'mania' ? 250 : 175));
 
-        // 1. SUPERNOVA GIGANTE ('nova'): Explota en mini-orbes coleccionables en clímax musicales
-        const novaCooldownMs = isImpossible ? 3200 : (isExtremeOsu ? 3700 : 4500);
+        // 1. SUPERNOVA GIGANTE ('nova'): Reservada para climax reales (Tiempo 1 de Estribillo / Acentos fuertes)
+        const novaCooldownMs = isImpossible ? 3800 : (isExtremeOsu ? 4400 : 5200);
+        const isMusicalNovaCue = Boolean(n._isDownbeat || n._isAccent || n._sectionType === 'chorus' || comboNum >= 3 || dtPrev >= 420);
         const wantNova = (
-          dtNext >= 340 &&
-          dtPrev >= 145 &&
+          dtNext >= 370 &&
+          dtPrev >= 175 &&
           (tMs - lastNovaTimeMs >= novaCooldownMs) &&
-          (comboNum >= 3 || dtPrev >= 360) &&
-          !(n.type === 'hold' && holdDur >= 280)
+          isMusicalNovaCue &&
+          !(n.type === 'hold' && holdDur >= 260)
         );
 
         if (wantNova) {
@@ -22225,7 +22259,7 @@ class BeatstarEngine {
             nearbyManiaLane
           );
           n._osuRole = 'nova';
-          n._osuMiniOrbCount = isEasyOsu ? 3 : (isHardOsu ? 5 : 4);
+          n._osuMiniOrbCount = isEasyOsu ? 3 : (isHardOsu ? 4 : 4);
           n._osuNormX = novaPos.x;
           n._osuNormY = novaPos.y;
           n.end_timestamp_ms = tMs;
@@ -22240,16 +22274,16 @@ class BeatstarEngine {
           continue;
         }
 
-        // 2. SLIDER MULTI-FORMA REAL ('slider'): Ondas sinusoidales, infinitos, espirales, lazos, rayos zig-zag y más
+        // 2. SLIDER MULTI-FORMA REAL ('slider'): Prioriza sostenidos acusticos reales (holds) y cierres de frase
         const wantSlider = (
           (n.type === 'hold' && holdDur >= 210) ||
-          (dtNext >= 390 && dtPrev >= 165 && (motifStep % 3 === 1 || comboNum === 3))
+          (dtNext >= 460 && dtPrev >= 190 && (n._isPhraseEnd || motifStep % 4 === 1))
         );
 
-        if (wantSlider && maxPossibleDur >= 260) {
+        if (wantSlider && maxPossibleDur >= 270) {
           const desiredDur = (n.type === 'hold' && holdDur >= 210)
-            ? Math.min(Math.max(holdDur, 320), 1650)
-            : Math.min(Math.max(320, Math.round(dtNext * 0.76)), 1500);
+            ? Math.min(Math.max(holdDur, 320), 1550)
+            : Math.min(Math.max(320, Math.round(dtNext * 0.72)), 1400);
           const sliderDur = Math.min(desiredDur, maxPossibleDur);
           const startPos = resolveCleanPosition(candX, candY, tMs, tMs + sliderDur, n._osuApproachMs, 120, isWeave, nearbyManiaLane);
 
@@ -22280,19 +22314,20 @@ class BeatstarEngine {
           continue;
         }
 
-        // 3. SWIPE DIRECCIONAL REAL ('swipe') O CÍRCULO DE FLOW ('stream' / 'circle')
+        // 3. SWIPE DIRECCIONAL REAL ('swipe') O CIRCULO DE FLOW ('stream' / 'circle')
         const chosenPos = resolveCleanPosition(candX, candY, tMs, tMs, n._osuApproachMs, 116, isWeave, nearbyManiaLane);
-        const swipeCooldownMs = isEasyOsu ? 3200 : (isHardOsu ? 1250 : 1850);
+        const swipeCooldownMs = isEasyOsu ? 3600 : (isHardOsu ? 1750 : 2300);
+        const isMusicalSwipeCue = Boolean(n.type === 'swipe' || n._isPhraseEnd || (n._isAccent && dtNext >= 340) || (dtNext >= 410 && comboNum === 2));
         const wantSwipe = (
-          dtNext >= 205 &&
-          dtPrev >= 140 &&
+          dtNext >= 250 &&
+          dtPrev >= 165 &&
           (tMs - lastSwipeTimeMs >= swipeCooldownMs) &&
-          ((motifStep % 4 === 2) || (dtNext >= 360 && comboNum === 2))
+          isMusicalSwipeCue
         );
 
         if (wantSwipe) {
           n._osuRole = 'swipe';
-          n._osuSwipeAngle = chosenPos.x < 0.50 ? 0 : Math.PI; // Refinado abajo hacia el siguiente círculo real
+          n._osuSwipeAngle = chosenPos.x < 0.50 ? 0 : Math.PI;
           lastSwipeTimeMs = tMs;
         } else {
           const isFastStream = (dtPrev <= 215 || dtNext <= 215);
@@ -22809,9 +22844,9 @@ class BeatstarEngine {
       const w = this.width || 360;
       const h = this.height || 640;
       const hitY = Number.isFinite(this.hitLineY) ? this.hitLineY : (h * 0.82);
-      const circleR = Math.max(32, Math.min(45, w * 0.098));
-      const HIT_WINDOW_EARLY = 220;
-      const HIT_WINDOW_LATE = 240;
+      const circleR = Math.max(33, Math.min(46, w * 0.100));
+      const HIT_WINDOW_EARLY = 235;
+      const HIT_WINDOW_LATE = 255;
 
       const startIdx = Math.max(0, (this.firstActiveNoteIndex || 0) - 2);
       const nLen = this.notes.length;
@@ -34497,17 +34532,17 @@ Object.assign(BeatstarEngine.prototype, {
         const t = n.timestamp_ms ?? 0;
         const prevT = prevAcceptedPulsoNote ? (prevAcceptedPulsoNote.timestamp_ms ?? -9999) : -9999;
         const gapPrev = t - prevT;
-        if (gapPrev < 95 && n.type !== 'hold') {
+        if (gapPrev < 125 && n.type !== 'hold') {
           n._dropDuplicateCollapsed = true;
           continue;
         }
 
         const nps = n._osuPhraseNps || 2.5;
-        let approachMs = Math.round(1080 - Math.min(340, Math.max(0, (nps - 1.8) * 95)));
-        if (gapPrev < 230) {
-          approachMs = Math.min(approachMs, 760);
+        let approachMs = Math.round(1120 - Math.min(300, Math.max(0, (nps - 1.8) * 84)));
+        if (gapPrev < 245) {
+          approachMs = Math.min(approachMs, 810);
         }
-        n._osuApproachMs = Math.max(720, Math.min(1080, approachMs));
+        n._osuApproachMs = Math.max(780, Math.min(1120, approachMs));
         prevAcceptedPulsoNote = n;
       }
 
