@@ -1460,12 +1460,16 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
   });
 });
 
+const CURRENT_APK_VERSION_CODE = 111;
+const CURRENT_APK_VERSION_NAME = '10.11.0';
+const CANONICAL_APK_FILENAME = `PianoCommunity-v${CURRENT_APK_VERSION_NAME}.apk`;
+
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 110,
-    version_name: '10.10.0',
-    release_notes: 'Piano Community v10.10.0: Optimizacion integral de rendimiento con analisis DSP en Web Worker, pre-analisis silencioso y cache en memoria para partidas instantaneas, selector de modos LED acelerado con visibilidad selectiva, pre-horneado de graficos sin tirones al arrancar y WebView Android prioritario a 120Hz.',
-    download_url: '/download/apk?v=110.0',
+    version_code: CURRENT_APK_VERSION_CODE,
+    version_name: CURRENT_APK_VERSION_NAME,
+    release_notes: 'Piano Community v10.11.0: Empaquetado Android compacto (~25MB) con firma unificada verificada, solucion definitiva al conflicto de paquetes y descarga directa acelerada desde CDN sin versiones antiguas.',
+    download_url: `/download/apk?v=${CURRENT_APK_VERSION_CODE}.0`,
   });
 });
 
@@ -1769,54 +1773,104 @@ function isCompleteZipApk(filePath, fileSize) {
   }
 }
 
-let cachedGithubApkProbe = { checkedAt: 0, validUrl: null, remoteSize: 0, expectedSize: 0 };
+function readExpectedApkMeta() {
+  try {
+    const metaPath = path.join(STATIC_DIR, 'apk_meta.json');
+    if (!fs.existsSync(metaPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    if (parsed && typeof parsed === 'object') return parsed;
+  } catch (_) {}
+  return null;
+}
+
+let cachedGithubApkProbe = { checkedAt: 0, validUrl: null, remoteSize: 0, expectedSize: 0, versionName: '' };
 
 async function getVerifiedGithubCdnApkUrl(expectedLocalSize) {
   const now = Date.now();
   if (
-    now - cachedGithubApkProbe.checkedAt < 300000 &&
-    cachedGithubApkProbe.expectedSize === expectedLocalSize
+    now - cachedGithubApkProbe.checkedAt < 90000 &&
+    cachedGithubApkProbe.expectedSize === expectedLocalSize &&
+    cachedGithubApkProbe.versionName === CURRENT_APK_VERSION_NAME
   ) {
-    if (cachedGithubApkProbe.validUrl && Math.abs(cachedGithubApkProbe.remoteSize - expectedLocalSize) <= 1024) {
-      return cachedGithubApkProbe.validUrl;
-    }
-    return null;
+    return cachedGithubApkProbe.validUrl;
   }
 
-  const candidateUrls = [
-    `https://github.com/${GITHUB_REPO}/releases/latest/download/PianoCommunity.apk`,
-    `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/app/static/PianoCommunity.apk`,
-  ];
+  const rawBranchUrl = `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/app/static/PianoCommunity.apk`;
+  const releaseLatestUrl = `https://github.com/${GITHUB_REPO}/releases/latest/download/PianoCommunity.apk`;
 
-  for (const remoteUrl of candidateUrls) {
-    try {
-      const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 2800);
-      const headRes = await fetch(remoteUrl, { method: 'HEAD', redirect: 'follow', signal: ctrl.signal });
-      clearTimeout(tid);
-      const cl = parseInt(headRes.headers.get('content-length') || '0', 10);
-      if (headRes.ok && cl > 10000000 && Math.abs(cl - expectedLocalSize) <= 1024) {
-        cachedGithubApkProbe = { checkedAt: now, validUrl: remoteUrl, remoteSize: cl, expectedSize: expectedLocalSize };
-        return remoteUrl;
+  // 1. Verificar GitHub Release latest por version exacta en el titulo (cero trafico Render)
+  try {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 3200);
+    const relRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+      headers: { 'User-Agent': 'PianoCommunity-Server', 'Accept': 'application/vnd.github+json' },
+      signal: ctrl.signal
+    });
+    clearTimeout(tid);
+    if (relRes.ok) {
+      const relData = await relRes.json();
+      const relTitle = String(relData?.name || '');
+      const apkAsset = Array.isArray(relData?.assets)
+        ? relData.assets.find((a) => String(a?.name || '').toLowerCase() === 'pianocommunity.apk')
+        : null;
+      const assetSize = Number(apkAsset?.size || 0);
+      const versionMatches = relTitle.includes(`v${CURRENT_APK_VERSION_NAME}`) || relTitle.includes(CURRENT_APK_VERSION_NAME);
+      const sizeMatches = expectedLocalSize > 10000000 && Math.abs(assetSize - expectedLocalSize) <= 1024;
+      if (assetSize > 10000000 && (versionMatches || sizeMatches)) {
+        cachedGithubApkProbe = {
+          checkedAt: now,
+          validUrl: releaseLatestUrl,
+          remoteSize: assetSize,
+          expectedSize: expectedLocalSize,
+          versionName: CURRENT_APK_VERSION_NAME
+        };
+        return releaseLatestUrl;
       }
-    } catch (_) {}
+    }
+  } catch (_) {}
+
+  // 2. Verificar raw.githubusercontent.com en la rama actual si coincide exactamente en bytes con el APK recien compilado
+  if (expectedLocalSize > 10000000) {
+    for (const remoteUrl of [rawBranchUrl, releaseLatestUrl]) {
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 3200);
+        const headRes = await fetch(remoteUrl, { method: 'HEAD', redirect: 'follow', signal: ctrl.signal });
+        clearTimeout(tid);
+        const cl = parseInt(headRes.headers.get('content-length') || '0', 10);
+        if (headRes.ok && cl > 10000000 && Math.abs(cl - expectedLocalSize) <= 1024) {
+          cachedGithubApkProbe = {
+            checkedAt: now,
+            validUrl: remoteUrl,
+            remoteSize: cl,
+            expectedSize: expectedLocalSize,
+            versionName: CURRENT_APK_VERSION_NAME
+          };
+          return remoteUrl;
+        }
+      } catch (_) {}
+    }
   }
 
-  cachedGithubApkProbe = { checkedAt: now, validUrl: null, remoteSize: 0, expectedSize: expectedLocalSize };
+  cachedGithubApkProbe = {
+    checkedAt: now,
+    validUrl: null,
+    remoteSize: 0,
+    expectedSize: expectedLocalSize,
+    versionName: CURRENT_APK_VERSION_NAME
+  };
   return null;
 }
 
 app.all(['/download/apk', '/api/v1/app/download_apk', '/PianoCommunity.apk', '/static/PianoCommunity.apk', '/downloads/PianoCommunity.apk', '/HyperRhythm.apk'], async (req, res) => {
+  const expectedMeta = readExpectedApkMeta();
+  const expectedVersionCode = Number(expectedMeta?.version_code || 0);
+  const expectedSize = Number(expectedMeta?.size_bytes || 0);
+
+  // NUNCA incluir app-debug.apk ni .build-outputs (tienen debug.keystore y provocan "conflicto con el paquete")
   const apkCandidates = [
     path.join(STATIC_DIR, 'PianoCommunity.apk'),
-    path.join(__dirname, 'PianoCommunity.apk'),
-    path.join(STATIC_DIR, 'downloads', 'PianoCommunity.apk'),
     path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk'),
-    path.join(__dirname, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'),
-    path.join(__dirname, '.build-outputs', 'app-debug.apk'),
-    path.join(__dirname, 'android', 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk'),
-    path.join(__dirname, 'android', 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'),
-    path.join(__dirname, 'downloads', 'PianoCommunity.apk'),
   ];
   const validApks = [];
   for (const apkPath of apkCandidates) {
@@ -1824,14 +1878,39 @@ app.all(['/download/apk', '/api/v1/app/download_apk', '/PianoCommunity.apk', '/s
       if (fs.existsSync(apkPath)) {
         const stat = fs.statSync(apkPath);
         if (stat.isFile() && isCompleteZipApk(apkPath, stat.size)) {
-          validApks.push({ apkPath, stat });
+          const matchesExpectedMeta =
+            expectedVersionCode >= CURRENT_APK_VERSION_CODE &&
+            expectedSize > 10000000 &&
+            Math.abs(stat.size - expectedSize) <= 1024;
+          validApks.push({ apkPath, stat, matchesExpectedMeta });
         }
       }
     } catch (_) {}
   }
 
+  // En Render, SIEMPRE priorizar GitHub CDN (0 bytes de trafico Render) y jamas servir un APK local desactualizado
+  if (process.env.RENDER && !req.query.force_render_apk && !req.query.local) {
+    const trustedExpectedSize =
+      expectedVersionCode >= CURRENT_APK_VERSION_CODE && expectedSize > 10000000
+        ? expectedSize
+        : (validApks.find((a) => a.matchesExpectedMeta)?.stat?.size || 0);
+    const verifiedCdnUrl = await getVerifiedGithubCdnApkUrl(trustedExpectedSize);
+    if (verifiedCdnUrl) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      return res.redirect(302, verifiedCdnUrl);
+    }
+    // Si el APK en disco de Render no coincide con apk_meta.json, redirigir a GitHub Releases en lugar de servir un binario viejo
+    if (!validApks.some((a) => a.matchesExpectedMeta)) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      return res.redirect(302, `https://github.com/${GITHUB_REPO}/releases/latest/download/PianoCommunity.apk`);
+    }
+  }
+
   if (validApks.length > 0) {
     validApks.sort((a, b) => {
+      if (a.matchesExpectedMeta !== b.matchesExpectedMeta) {
+        return a.matchesExpectedMeta ? -1 : 1;
+      }
       if (Math.abs(b.stat.mtimeMs - a.stat.mtimeMs) > 1000) {
         return b.stat.mtimeMs - a.stat.mtimeMs;
       }
@@ -1839,23 +1918,14 @@ app.all(['/download/apk', '/api/v1/app/download_apk', '/PianoCommunity.apk', '/s
     });
     const { apkPath, stat } = validApks[0];
 
-    // En Render, redirigir a GitHub CDN cuando este verificado y accesible para ahorrar cuota Render
-    if (process.env.RENDER && !req.query.force_render_apk && !req.query.local) {
-      const verifiedCdnUrl = await getVerifiedGithubCdnApkUrl(stat.size);
-      if (verifiedCdnUrl) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-        return res.redirect(302, verifiedCdnUrl);
-      }
-    }
-
-    const etag = `"apk-${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
+    const etag = `"apk-${CURRENT_APK_VERSION_CODE}-${stat.size.toString(16)}-${Math.floor(stat.mtimeMs).toString(16)}"`;
 
     if (!req.query.t && !req.query.v && req.headers['if-none-match'] === etag) {
       return res.status(304).end();
     }
 
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader('Content-Disposition', 'attachment; filename="PianoCommunity.apk"');
+    res.setHeader('Content-Disposition', `attachment; filename="${CANONICAL_APK_FILENAME}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('ETag', etag);
     res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Length, Accept-Ranges, ETag');
@@ -1873,7 +1943,7 @@ app.all(['/download/apk', '/api/v1/app/download_apk', '/PianoCommunity.apk', '/s
       cacheControl: false,
       headers: {
         'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Disposition': 'attachment; filename="PianoCommunity.apk"',
+        'Content-Disposition': `attachment; filename="${CANONICAL_APK_FILENAME}"`,
         'Cache-Control': 'no-store, no-cache, must-revalidate',
         'X-Content-Type-Options': 'nosniff'
       }

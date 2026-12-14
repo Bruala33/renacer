@@ -32,11 +32,14 @@ async function ensureTranscriberLoaded(preferredModel = 'Xenova/whisper-tiny') {
 
       let mod = null;
       let localImportErr = null;
+      let usingLocalRuntime = false;
       if (isLocalApkOrDev) {
         try {
           mod = await import(localTransformersUrl);
+          usingLocalRuntime = true;
         } catch (e1) {
           localImportErr = e1;
+          usingLocalRuntime = false;
           mod = await import(cdnTransformersUrl);
         }
       } else {
@@ -46,12 +49,10 @@ async function ensureTranscriberLoaded(preferredModel = 'Xenova/whisper-tiny') {
       }
 
       const { pipeline, env } = mod;
-      if (isLocalApkOrDev) {
+      if (usingLocalRuntime) {
         env.allowLocalModels = true;
         env.localModelPath = new URL('./assets/models/', baseRoot).href;
         env.allowRemoteModels = true;
-        // Los archivos ONNX locales ya residen en disco/APK; evitar CacheStorage previene
-        // errores de cuota/seguridad en Android WebView y ahorra RAM en dispositivos móviles.
         env.useBrowserCache = false;
         env.useFSCache = false;
       } else {
@@ -62,7 +63,7 @@ async function ensureTranscriberLoaded(preferredModel = 'Xenova/whisper-tiny') {
       }
 
       if (env.backends && env.backends.onnx && env.backends.onnx.wasm) {
-        env.backends.onnx.wasm.wasmPaths = isLocalApkOrDev
+        env.backends.onnx.wasm.wasmPaths = usingLocalRuntime
           ? new URL('./assets/vendor/transformers/', baseRoot).href
           : cdnTransformersBase;
         env.backends.onnx.wasm.numThreads = 1;
@@ -84,7 +85,7 @@ async function ensureTranscriberLoaded(preferredModel = 'Xenova/whisper-tiny') {
           });
           const pipe = await pipeline('automatic-speech-recognition', modelId, {
             quantized: true,
-            local_files_only: isLocalApkOrDev && modelId === 'Xenova/whisper-tiny'
+            local_files_only: usingLocalRuntime && modelId === 'Xenova/whisper-tiny'
           });
           transcriberInstance = pipe;
           loadedModelId = modelId;
