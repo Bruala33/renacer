@@ -1462,10 +1462,10 @@ app.get(['/health', '/api/v1/health', '/healthz'], (req, res) => {
 
 app.get(['/api/version', '/api/v1/version'], (req, res) => {
   res.json({
-    version_code: 109,
-    version_name: '10.9.0',
-    release_notes: 'Piano Community v10.9.0: Nuevo Motor Maestro DSP v10 con separacion armonico-percusiva, analisis de croma, contornos melodicos, estructura por frases y motivos repetidos con tacto humano, junto con una calibracion mas fluida y musical en todos los niveles y en Modo Pulso.',
-    download_url: '/download/apk?v=109.0',
+    version_code: 110,
+    version_name: '10.10.0',
+    release_notes: 'Piano Community v10.10.0: Optimizacion integral de rendimiento con analisis DSP en Web Worker, pre-analisis silencioso y cache en memoria para partidas instantaneas, selector de modos LED acelerado con visibilidad selectiva, pre-horneado de graficos sin tirones al arrancar y WebView Android prioritario a 120Hz.',
+    download_url: '/download/apk?v=110.0',
   });
 });
 

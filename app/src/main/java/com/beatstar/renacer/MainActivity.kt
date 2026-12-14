@@ -117,6 +117,13 @@ class MainActivity : AppCompatActivity() {
             "Cache-Control" to "no-store, no-cache, must-revalidate"
         )
 
+        private val STATIC_ASSET_HEADERS = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Access-Control-Allow-Methods" to "GET, HEAD, OPTIONS",
+            "Access-Control-Allow-Headers" to "*",
+            "Cache-Control" to "public, max-age=86400"
+        )
+
         fun guessMimeType(path: String): String {
             val clean = path.lowercase(Locale.ROOT)
             return when {
@@ -200,7 +207,8 @@ class MainActivity : AppCompatActivity() {
                     val inputStream: InputStream = context.assets.open(assetPath)
                     val mime = guessMimeType(assetPath)
                     val encoding = if (mime.startsWith("text/") || mime == "application/json" || mime == "application/javascript") "UTF-8" else null
-                    return WebResourceResponse(mime, encoding, 200, "OK", CORS_HEADERS, inputStream)
+                    val headers = if (mime == "text/html" || mime == "application/json") CORS_HEADERS else STATIC_ASSET_HEADERS
+                    return WebResourceResponse(mime, encoding, 200, "OK", headers, inputStream)
                 } catch (_: Exception) {
                     // Try next candidate
                 }
@@ -331,7 +339,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         cleanupWebViewVariationsSeed(this)
         super.onCreate(savedInstanceState)
-        val currentAssetEpoch = "v131.0"
+        val currentAssetEpoch = "v132.0"
         val epochChanged = purgeStaleWebViewAssetsIfNeeded(currentAssetEpoch)
         ensureWebViewCacheDirectories()
 
@@ -405,6 +413,9 @@ class MainActivity : AppCompatActivity() {
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             isSoundEffectsEnabled = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
         }
 
         webView.settings.apply {
@@ -421,6 +432,9 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             useWideViewPort = true
             cacheMode = WebSettings.LOAD_DEFAULT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                offscreenPreRaster = true
+            }
             @Suppress("DEPRECATION")
             setRenderPriority(WebSettings.RenderPriority.HIGH)
             javaScriptCanOpenWindowsAutomatically = true
@@ -582,7 +596,7 @@ class MainActivity : AppCompatActivity() {
                 .putString("asset_epoch", currentAssetEpoch)
                 .apply()
         }
-        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=129.0")
+        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html?v=132.0")
         hideSystemUI()
     }
 
@@ -887,7 +901,7 @@ class MainActivity : AppCompatActivity() {
                     pInfo.versionCode
                 }
             } catch (e: Exception) {
-                107
+                110
             }
         }
 

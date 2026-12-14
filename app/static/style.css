@@ -1,5 +1,5 @@
 /* Acoustic Grand Piano Premium Aesthetic & Conical Perspective Theme */
-@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800;900&family=Playfair+Display:ital,wght@0,600;0,700;0,900;1,400&family=Outfit:wght@300;400;600;700;900&family=JetBrains+Mono:wght@500;700;800&display=swap');
+/* Fonts loaded asynchronously via <link> in index.html to avoid render-blocking CSS @import */
 
 html, body {
   width: 100%;
@@ -229,9 +229,9 @@ body {
   font-weight: 800;
   color: #e5b869;
   letter-spacing: 0.05em;
-  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.95), 0 0 35px rgba(229, 184, 105, 0.5);
-  filter: drop-shadow(0 0 16px rgba(197, 160, 89, 0.35));
-  animation: countdownConcertPop 0.66s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.92), 0 0 24px rgba(229, 184, 105, 0.45);
+  will-change: transform, opacity;
+  transform: translateZ(0);
 }
 
 .start-countdown-number.countdown-pulse {
@@ -5167,9 +5167,9 @@ body.gameplay-active #npVideoclipIframeBox {
   position: fixed;
   inset: 0;
   z-index: 9850;
-  background: rgba(5, 3, 8, 0.82);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(5, 3, 8, 0.92);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   display: none;
   align-items: flex-end;
   justify-content: center;
@@ -5441,9 +5441,9 @@ body.gameplay-active #npVideoclipIframeBox {
   position: fixed;
   inset: 0;
   z-index: 9920;
-  background: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(4, 4, 7, 0.92);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   display: none;
   align-items: center;
   justify-content: center;
@@ -6224,15 +6224,16 @@ body.gameplay-active #npVideoclipIframeBox {
   justify-content: space-between;
   z-index: 9400;
   background: rgba(20, 19, 18, 0.98);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 14px;
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.88);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.85);
   overflow: hidden;
+  contain: layout style;
   cursor: pointer;
   touch-action: none;
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s ease;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
 }
 
 .spotify-mini-player.swiping-down {
@@ -6859,8 +6860,7 @@ body.gameplay-active #npVideoclipIframeBox {
   color: #f6dfa0;
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(14, 11, 7, 0.68);
-  backdrop-filter: blur(6px);
+  background: rgba(14, 11, 7, 0.88);
   border: 1px solid rgba(243, 215, 145, 0.32);
   max-width: 78px;
   overflow: hidden;
@@ -6873,8 +6873,7 @@ body.gameplay-active #npVideoclipIframeBox {
   height: 26px;
   border-radius: 50%;
   border: 1px solid rgba(246, 223, 160, 0.5);
-  background: rgba(16, 13, 8, 0.78);
-  backdrop-filter: blur(6px);
+  background: rgba(16, 13, 8, 0.9);
   color: #f6dfa0;
   display: flex;
   align-items: center;
@@ -7051,8 +7050,7 @@ body.gameplay-active #npVideoclipIframeBox {
   height: 30px;
   border-radius: 50%;
   border: 1px solid rgba(255, 245, 214, 0.34);
-  background: rgba(12, 10, 8, 0.62);
-  backdrop-filter: blur(8px);
+  background: rgba(12, 10, 8, 0.88);
   color: #f6dfa0;
   display: flex;
   align-items: center;
@@ -7543,7 +7541,6 @@ body.gameplay-active #npVideoclipIframeBox {
   font-size: 11px;
   font-weight: 800;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(8px);
   cursor: pointer;
   transition: opacity 0.18s ease, transform 0.18s ease;
 }
@@ -8158,9 +8155,8 @@ body.gameplay-active #npVideoclipIframeBox {
   text-transform: uppercase;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.42);
+  background: rgba(0, 0, 0, 0.72);
   color: #ffffff;
-  backdrop-filter: blur(4px);
   z-index: 2;
 }
 
@@ -8313,14 +8309,13 @@ body.gameplay-active #npVideoclipIframeBox {
   gap: 5px;
   padding: 5px 10px;
   border-radius: 999px;
-  background: rgba(10, 10, 16, 0.76);
-  backdrop-filter: blur(10px);
+  background: rgba(10, 10, 16, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #f4f4f5;
   font-size: 11px;
   font-weight: 800;
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition: transform 0.14s ease, background-color 0.14s ease;
 }
 
 .crate-videoclip-pill-btn.active {
@@ -8334,8 +8329,7 @@ body.gameplay-active #npVideoclipIframeBox {
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: rgba(10, 10, 16, 0.76);
-  backdrop-filter: blur(10px);
+  background: rgba(10, 10, 16, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #ffffff;
   display: inline-flex;
@@ -8352,8 +8346,7 @@ body.gameplay-active #npVideoclipIframeBox {
   position: fixed;
   inset: 0;
   z-index: 10850;
-  background: rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(8px);
+  background: rgba(0, 0, 0, 0.86);
   display: none !important;
   align-items: flex-end;
   justify-content: center;
@@ -8719,9 +8712,9 @@ body.gameplay-active #npVideoclipIframeBox {
   position: fixed;
   inset: 0;
   z-index: 9960;
-  background: rgba(4, 4, 7, 0.78);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(4, 4, 7, 0.9);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   display: none;
   align-items: flex-end;
   justify-content: center;
@@ -9394,12 +9387,38 @@ a {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* v10.10.0 Ultra-Fluid UI & Gameplay Compositor Optimizations */
+.song-card,
+.library-track-item,
+.spotify-track-row,
+.playlist-track-row,
+.yt-match-card,
+.np-sleeve-card,
+.discover-track-card,
+.stats-rank-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 66px;
+  contain: layout style;
+}
 
+#gameModeSelectModal .gm-modal-box,
+.sp-suite-sheet,
+.tube-amp-modal-card,
+.yt-matcher-sheet {
+  contain: layout style;
+}
 
+.now-playing-modal-overlay,
+#searchScreen,
+#gameModeSelectModal {
+  overscroll-behavior-y: contain;
+}
 
-
-
-
-
-
-
+body.gameplay-active .np-turntable-vinyl,
+body.gameplay-active .vinyl-disc,
+body.gameplay-active .mini-player-loading-pill,
+body.gameplay-active .portal-soundwave,
+body.gameplay-active .eq-bar,
+body.gameplay-active .vu-bar {
+  animation-play-state: paused !important;
+}

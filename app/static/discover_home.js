@@ -13990,6 +13990,14 @@
             this.pendingUserSeekSec = null;
             this._upgradeFullAudioToLocalBlob(blob, targetSeek, this.isPlaying(), reqId).catch(() => {});
           }
+          // Pre-analizar silenciosamente en Web Worker (0 trafico Render, 0 lag UI) para arranque instantaneo al tocar Jugar al Piano
+          if (typeof window.preanalyzeTrackBlobInBackground === 'function') {
+            setTimeout(() => {
+              if (reqId === this._playRequestId && !window.isGameLoadingOrActive) {
+                window.preanalyzeTrackBlobInBackground(track, blob).catch(() => {});
+              }
+            }, 1600);
+          }
         }).catch(() => {});
       };
 
@@ -14006,6 +14014,13 @@
         if (startedFull) {
           if (this.karaokeService) {
             this.karaokeService.recalibrateForActualAudio(track, this.getTrackFullDurationSec(track), cachedFullBlob).catch(() => {});
+          }
+          if (typeof window.preanalyzeTrackBlobInBackground === 'function') {
+            setTimeout(() => {
+              if (reqId === this._playRequestId && !window.isGameLoadingOrActive) {
+                window.preanalyzeTrackBlobInBackground(track, cachedFullBlob).catch(() => {});
+              }
+            }, 1400);
           }
           this._updatePlayerMetadataUI(track);
           this._startListenTracker();
@@ -16731,7 +16746,7 @@
       cont.removeAttribute('data-vid-key');
       cont.innerHTML = `
         <div class="relative w-full h-full rounded-2xl overflow-hidden bg-black flex flex-col items-center justify-center">
-          <img src="${cover}" onerror="this.onerror=null; this.src='./app_logo.png';" class="w-full h-full object-cover opacity-40 blur-[2px]" alt="">
+          <img src="${cover}" onerror="this.onerror=null; this.src='./app_logo.png';" class="w-full h-full object-cover opacity-35" alt="">
           <div class="absolute inset-0 flex flex-col items-center justify-center p-4 text-center">
             <div class="text-xs font-bold text-amber-200">Sincronizando videoclip oficial...</div>
           </div>
@@ -16806,7 +16821,7 @@
       cont.setAttribute('data-vid-key', trackKey);
       cont.innerHTML = `
         <div class="relative w-full h-full rounded-2xl overflow-hidden bg-black flex flex-col items-center justify-center">
-          <img src="${cover}" onerror="this.onerror=null; this.src='./app_logo.png';" class="w-full h-full object-cover opacity-55 blur-[1px]" alt="">
+          <img src="${cover}" onerror="this.onerror=null; this.src='./app_logo.png';" class="w-full h-full object-cover opacity-45" alt="">
           <div class="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/70 flex flex-col items-center justify-center p-4 text-center">
             <img src="${cover}" onerror="this.onerror=null; this.src='./app_logo.png';" class="w-24 h-24 rounded-xl object-cover shadow-2xl border border-white/20 mb-2" alt="">
             <div class="text-xs font-extrabold text-white">${escapeHtmlSafe(track.title || '')}</div>

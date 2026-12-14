@@ -4,6 +4,10 @@
  * Fixed 3-lane remap with polyphonic collision avoidance and hold-tail clearance.
  */
 
+const _PARSERS_SCRIPT_URL = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src)
+  ? document.currentScript.src
+  : null;
+
 // ==========================================
 // 1. DETERMINISTIC 3-LANE REMAPPER & STRICT 2-FINGER COLLISION RESOLVER
 // ==========================================
@@ -3559,6 +3563,87 @@ class AudioAutoMapper {
     }
   }
 
+  static _dspWorker = null;
+  static _dspWorkerDisabled = false;
+  static _dspWorkerReqId = 0;
+  static _dspWorkerPending = new Map();
+
+  static _getDspWorker() {
+    if (this._dspWorkerDisabled) return null;
+    if (this._dspWorker) return this._dspWorker;
+    if (typeof Worker === 'undefined' || typeof window === 'undefined' || !_PARSERS_SCRIPT_URL) {
+      this._dspWorkerDisabled = true;
+      return null;
+    }
+    if (_PARSERS_SCRIPT_URL.startsWith('file:')) {
+      this._dspWorkerDisabled = true;
+      return null;
+    }
+    try {
+      const worker = new Worker(_PARSERS_SCRIPT_URL);
+      worker.onmessage = (ev) => {
+        const msg = ev && ev.data;
+        if (!msg || msg.id === undefined) return;
+        const entry = this._dspWorkerPending.get(msg.id);
+        if (!entry) return;
+        this._dspWorkerPending.delete(msg.id);
+        if (entry.timer) clearTimeout(entry.timer);
+        if (msg.ok) entry.resolve(msg.result);
+        else entry.reject(new Error(msg.error || 'DSP worker error'));
+      };
+      worker.onerror = () => {
+        this._dspWorkerDisabled = true;
+        try { worker.terminate(); } catch (_) {}
+        this._dspWorker = null;
+        for (const [id, entry] of this._dspWorkerPending.entries()) {
+          if (entry.timer) clearTimeout(entry.timer);
+          entry.reject(new Error('DSP worker error'));
+          this._dspWorkerPending.delete(id);
+        }
+      };
+      this._dspWorker = worker;
+      return worker;
+    } catch (_) {
+      this._dspWorkerDisabled = true;
+      return null;
+    }
+  }
+
+  static async analyzeAudioBufferAsync(audioBuffer, options = {}) {
+    const worker = this._getDspWorker();
+    if (!worker) {
+      return this.analyzeAudioBuffer(audioBuffer, options);
+    }
+    try {
+      const origSr = audioBuffer.sampleRate || 44100;
+      const numChannels = audioBuffer.numberOfChannels || 1;
+      const chL = audioBuffer.getChannelData(0).slice();
+      const chR = numChannels > 1 ? audioBuffer.getChannelData(1).slice() : null;
+      const transfer = chR ? [chL.buffer, chR.buffer] : [chL.buffer];
+      const id = ++this._dspWorkerReqId;
+      return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this._dspWorkerPending.delete(id);
+          reject(new Error('DSP worker timeout'));
+        }, 25000);
+        this._dspWorkerPending.set(id, { resolve, reject, timer });
+        worker.postMessage({
+          type: 'analyzePcm',
+          id,
+          sampleRate: origSr,
+          chL,
+          chR,
+          options: {
+            densityMode: options.densityMode || 'hard',
+            targetLanes: options.targetLanes === 4 ? 4 : 3
+          }
+        }, transfer);
+      });
+    } catch (_) {
+      return this.analyzeAudioBuffer(audioBuffer, options);
+    }
+  }
+
   static analyzeAudioBuffer(audioBuffer, options = {}) {
     const requestedDensity = options.densityMode || 'hard';
     const targetLanes = options.targetLanes === 4 ? 4 : 3;
@@ -5348,13 +5433,13 @@ class AudioAutoMapper {
     let finalAudioBuffer = extended.buffer;
     const finalAudioBlob = extended.blob;
     decodedBuffer = null;
-    const analysis = this.analyzeAudioBuffer(finalAudioBuffer, { densityMode: requestedDensity, targetLanes: 3 });
+    const analysis = await this.analyzeAudioBufferAsync(finalAudioBuffer, { densityMode: requestedDensity, targetLanes: 3 });
     finalAudioBuffer = null;
 
     try {
       const syncedLyrics = await Promise.race([
         lyricsTask,
-        new Promise(resolve => setTimeout(() => resolve(null), 380))
+        new Promise(resolve => setTimeout(() => resolve(null), 120))
       ]);
       if (syncedLyrics && syncedLyrics.length > 0) {
         for (const tKey of Object.keys(analysis.tierNotes || {})) {
@@ -5788,17 +5873,42 @@ class LrcLibLyricsHelper {
 }
 
 // Export to global window scope
-window.LaneRemapper = LaneRemapper;
-window.OsuManiaParser = OsuManiaParser;
-window.BeatSaberParser = BeatSaberParser;
-window.SongIniParser = SongIniParser;
-window.ArchiveHelper = ArchiveHelper;
-window.CloneHeroParser = CloneHeroParser;
-window.MidiChartParser = MidiChartParser;
-window.SngUnpacker = SngUnpacker;
-window.PackageUnpacker = PackageUnpacker;
-window.IndexedDBStorage = IndexedDBStorage;
-window.UltraStarParser = UltraStarParser;
-window.AudioAutoMapper = AudioAutoMapper;
-window.LrcLibLyricsHelper = LrcLibLyricsHelper;
+if (typeof window !== 'undefined') {
+  window.LaneRemapper = LaneRemapper;
+  window.OsuManiaParser = OsuManiaParser;
+  window.BeatSaberParser = BeatSaberParser;
+  window.SongIniParser = SongIniParser;
+  window.ArchiveHelper = ArchiveHelper;
+  window.CloneHeroParser = CloneHeroParser;
+  window.MidiChartParser = MidiChartParser;
+  window.SngUnpacker = SngUnpacker;
+  window.PackageUnpacker = PackageUnpacker;
+  window.IndexedDBStorage = IndexedDBStorage;
+  window.UltraStarParser = UltraStarParser;
+  window.AudioAutoMapper = AudioAutoMapper;
+  window.LrcLibLyricsHelper = LrcLibLyricsHelper;
+}
 
+// Dedicated Web Worker handler for zero-jank background DSP analysis
+if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
+  self.onmessage = function(ev) {
+    const msg = ev && ev.data;
+    if (!msg || msg.type !== 'analyzePcm') return;
+    try {
+      const chL = msg.chL;
+      const chR = msg.chR || null;
+      const sampleRate = msg.sampleRate || 44100;
+      const fakeAudioBuffer = {
+        sampleRate,
+        length: chL.length,
+        duration: chL.length / sampleRate,
+        numberOfChannels: chR ? 2 : 1,
+        getChannelData: (idx) => (idx === 1 && chR ? chR : chL)
+      };
+      const result = AudioAutoMapper.analyzeAudioBuffer(fakeAudioBuffer, msg.options || {});
+      self.postMessage({ id: msg.id, ok: true, result });
+    } catch (err) {
+      self.postMessage({ id: msg.id, ok: false, error: (err && err.message) ? err.message : String(err) });
+    }
+  };
+}

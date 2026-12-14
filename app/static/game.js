@@ -2512,6 +2512,11 @@ class BeatstarEngine {
   }
 
   initCanvasSize() {
+    const prevW = this.width;
+    const prevH = this.height;
+    const prevDpr = this.dpr;
+    const prevLanes = this.numLanes;
+
     const rect = (this.canvas && this.canvas.getBoundingClientRect) ? this.canvas.getBoundingClientRect() : { left: 0, top: 0, right: 360, bottom: 640, width: 360, height: 640 };
     const viewport = typeof document !== 'undefined' ? document.querySelector('.game-viewport') : null;
     const vpRect = (viewport && viewport.getBoundingClientRect) ? viewport.getBoundingClientRect() : null;
@@ -2569,8 +2574,26 @@ class BeatstarEngine {
     const budgetScale = rawBackingPixels > maxBackingPixels ? Math.sqrt(maxBackingPixels / rawBackingPixels) : 1.0;
     this.dpr = Math.max(1.0, Math.min(rawDpr, Math.round(rawDpr * budgetScale * 100) / 100));
 
-    this.canvas.width = Math.round(this.width * this.dpr);
-    this.canvas.height = Math.round(this.height * this.dpr);
+    const targetBackingW = Math.round(this.width * this.dpr);
+    const targetBackingH = Math.round(this.height * this.dpr);
+    const geometryUnchanged =
+      this.canvas.width === targetBackingW &&
+      this.canvas.height === targetBackingH &&
+      prevW === this.width &&
+      prevH === this.height &&
+      prevDpr === this.dpr &&
+      prevLanes === this.numLanes &&
+      Boolean(this._trackGrad && this._bgGrads && this._fontCache);
+
+    if (geometryUnchanged) {
+      if (this.ctx && typeof this.ctx.setTransform === 'function') {
+        this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      }
+      return;
+    }
+
+    this.canvas.width = targetBackingW;
+    this.canvas.height = targetBackingH;
     if (this.ctx) {
       if (typeof this.ctx.setTransform === 'function') {
         this.ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -3556,19 +3579,19 @@ class BeatstarEngine {
     this._mushBannerTimer = 0;
     if (isMushPrewarm) {
       this.initMushroomModeAssets();
-      this._mushBannerText = '🍄 ¡MODO SETAS ALUCINÓGENAS! 🍄';
+      this._mushBannerText = 'MODO SETAS ALUCINOGENAS';
       this._mushBannerTimer = 2.6;
     }
     if (isHighwayPrewarm) {
       this.initHighwayModeAssets();
       this._prepareHighwayTrafficChoreography();
-      this._hwBannerText = '🏎️ ¡AUTOPISTA ACTIVA: F1, TESLA ROADSTER Y TRENES! 🚂';
+      this._hwBannerText = 'AUTOPISTA ACTIVA: F1, TESLA ROADSTER Y TRENES';
       this._hwBannerTimer = 2.8;
     }
     if (isDogPrewarm) {
       this.initAnnoyingDogModeAssets();
       this._prepareAnnoyingDogChoreography();
-      this._dogBannerText = '🐶 ¡PERRO MOLESTO: CUIDADO CON LOS ZARPAZOS Y CHULETONES! 🥩';
+      this._dogBannerText = 'PERRO MOLESTO: CUIDADO CON LOS ZARPAZOS Y CHULETONES';
       this._dogBannerTimer = 3.0;
     }
     if (isRiverPrewarm) {
@@ -3659,12 +3682,25 @@ class BeatstarEngine {
       this.ui.onSongLoaded(beatmapData.metadata, this.activeSongPalette);
     }
 
+    // Pre-hornear sprites de línea de golpeo y pista antes del primer frame del contador (0ms de tirón en frame 1)
+    try {
+      if (!this._hitSprites && typeof this.buildHitLineSprites === 'function') {
+        this.buildHitLineSprites();
+      }
+      this._frameNow = performance.now();
+      this._frameGameTimeMs = -LEAD_IN_TIME;
+      if (this.ctx) {
+        this.render(this._frameNow);
+      }
+    } catch (_) {}
+
     // Configuración del margen de entrada Lead-In: Reloj corre desde -LEAD_IN_TIME hasta 0 anclado estrictamente al primer VSync frameNow
     this.isCountingDown = true;
     this.leadInDurationMs = LEAD_IN_TIME;
     this.leadInStartTime = 0;
     this._frameNow = 0;
     this._frameGameTimeMs = -LEAD_IN_TIME;
+    this._startupGraceFrames = 0;
     this.isRunning = true;
     this.isPaused = false;
     this.invulnerableUntil = 2400; // Protección post-arranque
@@ -31615,6 +31651,7 @@ class BeatstarEngine {
       this._displaySamples = 0;
       this._perfSlowFrames = 0;
       this._perfFastFrames = 0;
+      this._startupGraceFrames = 0;
       let lastTime = performance.now();
 
       const loop = (now) => {
@@ -31622,8 +31659,10 @@ class BeatstarEngine {
           this.animFrameId = null;
           return;
         }
+        this._startupGraceFrames = (this._startupGraceFrames || 0) + 1;
         const rawDtMs = now - lastTime;
-        const dt = Math.min(0.05, Math.max(0.001, rawDtMs / 1000));
+        const maxDtSec = this._startupGraceFrames <= 18 ? 0.025 : 0.05;
+        const dt = Math.min(maxDtSec, Math.max(0.001, rawDtMs / 1000));
         lastTime = now;
         this._frameNow = now;
         const workStart = performance.now();
@@ -31648,9 +31687,9 @@ class BeatstarEngine {
           }
         }
 
-        // Gobernador adaptativo ultra-rápido CPU+GPU: detecta caídas en 6 frames (~100ms) para mantener fluidez absoluta
+        // Gobernador adaptativo ultra-rápido CPU+GPU: ignora el pico único de arranque de AudioTrack
         const workMs = performance.now() - workStart;
-        if (rawDtMs > 4.0 && rawDtMs < 120.0) {
+        if (this._startupGraceFrames > 20 && rawDtMs > 4.0 && rawDtMs < 120.0) {
           if (this._displaySamples < 45) {
             this._displaySamples++;
             if (rawDtMs < this._displayFrameMs) {
@@ -31659,7 +31698,7 @@ class BeatstarEngine {
           }
           this._dtEmaMs = this._dtEmaMs * 0.85 + rawDtMs * 0.15;
         }
-        if (workMs >= 0 && workMs < 120) {
+        if (this._startupGraceFrames > 24 && workMs >= 0 && workMs < 120) {
           this._perfEmaMs = this._perfEmaMs * 0.85 + workMs * 0.15;
           const targetFrameBudget = Math.min(18.5, Math.max(8.33, this._displayFrameMs * 1.24));
           const isGpuStressed = this._dtEmaMs > (targetFrameBudget + 2.5) || rawDtMs > (targetFrameBudget + 7.0);
