@@ -9454,6 +9454,16 @@
         "accuracy": 2.338649148151436,
         "date": "2026-12-26 10:01:42"
       }
+    ],
+    "auto_dsp_the_weeknd_moth_to_a_flame_metu_Efvlh9lIQ_A": [
+      {
+        "name": "Jugador",
+        "score": 450,
+        "stars": 3.5,
+        "combo": 2,
+        "accuracy": 0.04918968197230949,
+        "date": "2026-12-26 23:38:34"
+      }
     ]
   },
   "global": [
@@ -9693,7 +9703,7 @@
     {
       "name": "Jugador",
       "player_name": "Jugador",
-      "total_score": 3356035,
+      "total_score": 3356485,
       "clefs": 25,
       "medals": {
         "silvers": 0,
@@ -10222,7 +10232,7 @@
     "players": [
       {
         "name": "Jugador",
-        "score": 2156874
+        "score": 2157324
       },
       {
         "name": "Libay",
@@ -21004,7 +21014,7 @@
           ],
           "_dnaCluster": "pop_latin"
         },
-        "updated_at": "2026-12-26T13:10:15.628Z"
+        "updated_at": "2026-12-26T23:35:37.499Z"
       },
       "settings": {
         "lang": "es",
@@ -21022,7 +21032,7 @@
         "last_claimed_week": "2026_W51",
         "my_ref_code": "rnc_aqs2lz"
       },
-      "updated_at": "2026-12-26T13:10:15.628Z"
+      "updated_at": "2026-12-26T23:35:37.499Z"
     },
     "Faztl 2 el renacer": {
       "player_name": "Faztl 2 el renacer",
@@ -21712,7 +21722,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.897Z"
+        "updated_at": "2026-12-26T23:38:34.589Z"
       },
       "settings": {
         "lang": "es",
@@ -21730,7 +21740,7 @@
         "last_claimed_week": "2026_W46",
         "my_ref_code": "rnc_u8e910"
       },
-      "updated_at": "2026-12-26T13:11:52.897Z"
+      "updated_at": "2026-12-26T23:38:34.589Z"
     },
     "Jocomomolo": {
       "player_name": "Jocomomolo",
@@ -22920,7 +22930,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.895Z"
+        "updated_at": "2026-12-26T23:38:34.511Z"
       },
       "settings": {
         "lang": "es",
@@ -22938,7 +22948,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": "rnc_jggnkf"
       },
-      "updated_at": "2026-12-26T13:11:52.895Z"
+      "updated_at": "2026-12-26T23:38:34.511Z"
     },
     "Rocky": {
       "player_name": "Rocky",
@@ -23978,7 +23988,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.894Z"
+        "updated_at": "2026-12-26T23:38:34.510Z"
       },
       "settings": {
         "lang": "es",
@@ -23996,7 +24006,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-26T13:11:52.894Z"
+      "updated_at": "2026-12-26T23:38:34.510Z"
     },
     "Mauricio": {
       "player_name": "Mauricio",
@@ -24854,7 +24864,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.892Z"
+        "updated_at": "2026-12-26T23:38:34.506Z"
       },
       "settings": {
         "lang": "es",
@@ -24872,7 +24882,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-26T13:11:52.892Z"
+      "updated_at": "2026-12-26T23:38:34.506Z"
     },
     "Libay": {
       "player_name": "Libay",
@@ -25625,7 +25635,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.893Z"
+        "updated_at": "2026-12-26T23:38:34.508Z"
       },
       "settings": {
         "lang": "es",
@@ -25634,7 +25644,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.893Z"
+      "updated_at": "2026-12-26T23:38:34.508Z"
     },
     "FAZTL": {
       "player_name": "FAZTL",
@@ -26044,7 +26054,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.896Z"
+        "updated_at": "2026-12-26T23:38:34.512Z"
       },
       "settings": {
         "lang": "es",
@@ -26053,7 +26063,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.896Z"
+      "updated_at": "2026-12-26T23:38:34.512Z"
     },
     "16k": {
       "player_name": "16k",
@@ -27333,7 +27343,7 @@
           }
         },
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.897Z"
+        "updated_at": "2026-12-26T23:38:34.590Z"
       },
       "settings": {
         "lang": "es",
@@ -27356,7 +27366,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": "rnc_c38u5o"
       },
-      "updated_at": "2026-12-26T13:11:52.897Z"
+      "updated_at": "2026-12-26T23:38:34.590Z"
     },
     "Chandler": {
       "player_name": "Chandler",
@@ -31166,7 +31176,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2026-12-26T13:11:52.923Z"
+        "updated_at": "2026-12-26T23:38:34.593Z"
       },
       "settings": {
         "lang": "es",
@@ -31184,7 +31194,7 @@
         "last_claimed_week": "2026_W51",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2026-12-26T13:11:52.923Z"
+      "updated_at": "2026-12-26T23:38:34.593Z"
     },
     "Niggerman": {
       "player_name": "Niggerman",
@@ -31412,7 +31422,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.921Z"
+        "updated_at": "2026-12-26T23:38:34.592Z"
       },
       "settings": {
         "lang": "es",
@@ -31421,7 +31431,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.921Z"
+      "updated_at": "2026-12-26T23:38:34.592Z"
     },
     "Laaleplo": {
       "player_name": "Laaleplo",
@@ -31642,7 +31652,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.920Z"
+        "updated_at": "2026-12-26T23:38:34.591Z"
       },
       "settings": {
         "lang": "es",
@@ -31651,7 +31661,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.920Z"
+      "updated_at": "2026-12-26T23:38:34.591Z"
     },
     "Dady cool": {
       "player_name": "Dady cool",
@@ -31837,7 +31847,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.897Z"
+        "updated_at": "2026-12-26T23:38:34.589Z"
       },
       "settings": {
         "lang": "es",
@@ -31846,7 +31856,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.897Z"
+      "updated_at": "2026-12-26T23:38:34.589Z"
     },
     "Azure": {
       "player_name": "Azure",
@@ -32032,7 +32042,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.924Z"
+        "updated_at": "2026-12-26T23:38:34.594Z"
       },
       "settings": {
         "lang": "es",
@@ -32041,7 +32051,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.924Z"
+      "updated_at": "2026-12-26T23:38:34.594Z"
     },
     "fer": {
       "player_name": "fer",
@@ -32462,7 +32472,7 @@
           "artist": "Romeo Santos",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-26T13:11:52.924Z"
+        "updated_at": "2026-12-26T23:38:34.594Z"
       },
       "settings": {
         "lang": "es",
@@ -32480,7 +32490,7 @@
         "last_claimed_week": "2026_W46",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-26T13:11:52.924Z"
+      "updated_at": "2026-12-26T23:38:34.594Z"
     },
     "Jajsjsjsa": {
       "player_name": "Jajsjsjsa",
@@ -32655,7 +32665,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.925Z"
+        "updated_at": "2026-12-26T23:38:34.595Z"
       },
       "settings": {
         "lang": "es",
@@ -32673,7 +32683,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-26T13:11:52.925Z"
+      "updated_at": "2026-12-26T23:38:34.595Z"
     },
     "aelec": {
       "player_name": "aelec",
@@ -32831,7 +32841,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.925Z"
+        "updated_at": "2026-12-26T23:38:34.596Z"
       },
       "settings": {
         "lang": "es",
@@ -32840,7 +32850,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.925Z"
+      "updated_at": "2026-12-26T23:38:34.596Z"
     },
     "Davi": {
       "player_name": "Davi",
@@ -32970,7 +32980,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.023Z"
+        "updated_at": "2026-12-26T23:38:34.690Z"
       },
       "settings": {
         "lang": "es",
@@ -32979,7 +32989,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.023Z"
+      "updated_at": "2026-12-26T23:38:34.690Z"
     },
     "Siro": {
       "player_name": "Siro",
@@ -33102,7 +33112,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.926Z"
+        "updated_at": "2026-12-26T23:38:34.597Z"
       },
       "settings": {
         "lang": "es",
@@ -33111,7 +33121,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.926Z"
+      "updated_at": "2026-12-26T23:38:34.597Z"
     },
     "Llois": {
       "player_name": "Llois",
@@ -33227,7 +33237,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.024Z"
+        "updated_at": "2026-12-26T23:38:34.691Z"
       },
       "settings": {
         "lang": "es",
@@ -33236,7 +33246,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.024Z"
+      "updated_at": "2026-12-26T23:38:34.691Z"
     },
     "Jaujayy": {
       "player_name": "Jaujayy",
@@ -33355,7 +33365,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.022Z"
+        "updated_at": "2026-12-26T23:38:34.602Z"
       },
       "settings": {
         "lang": "es",
@@ -33373,7 +33383,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": "rnc_be9ewj"
       },
-      "updated_at": "2026-12-26T13:11:53.022Z"
+      "updated_at": "2026-12-26T23:38:34.602Z"
     },
     "bubu": {
       "player_name": "bubu",
@@ -33482,7 +33492,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.922Z"
+        "updated_at": "2026-12-26T23:38:34.592Z"
       },
       "settings": {
         "lang": "es",
@@ -33491,7 +33501,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.922Z"
+      "updated_at": "2026-12-26T23:38:34.592Z"
     },
     "Llois1": {
       "player_name": "Llois1",
@@ -33600,7 +33610,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.927Z"
+        "updated_at": "2026-12-26T23:38:34.599Z"
       },
       "settings": {
         "lang": "es",
@@ -33609,7 +33619,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.927Z"
+      "updated_at": "2026-12-26T23:38:34.599Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -34121,7 +34131,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.020Z"
+        "updated_at": "2026-12-26T23:38:34.600Z"
       },
       "settings": {
         "lang": "es",
@@ -34139,7 +34149,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-26T13:11:53.020Z"
+      "updated_at": "2026-12-26T23:38:34.600Z"
     },
     "MasterPianist": {
       "player_name": "MasterPianist",
@@ -34234,7 +34244,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.021Z"
+        "updated_at": "2026-12-26T23:38:34.600Z"
       },
       "settings": {
         "lang": "es",
@@ -34243,7 +34253,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.021Z"
+      "updated_at": "2026-12-26T23:38:34.600Z"
     },
     "RhythmHero": {
       "player_name": "RhythmHero",
@@ -34338,7 +34348,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.021Z"
+        "updated_at": "2026-12-26T23:38:34.601Z"
       },
       "settings": {
         "lang": "es",
@@ -34347,7 +34357,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.021Z"
+      "updated_at": "2026-12-26T23:38:34.601Z"
     },
     "BeatMaster": {
       "player_name": "BeatMaster",
@@ -34442,7 +34452,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.021Z"
+        "updated_at": "2026-12-26T23:38:34.601Z"
       },
       "settings": {
         "lang": "es",
@@ -34451,7 +34461,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.021Z"
+      "updated_at": "2026-12-26T23:38:34.601Z"
     },
     "pelosombra40": {
       "player_name": "pelosombra40",
@@ -34546,7 +34556,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.022Z"
+        "updated_at": "2026-12-26T23:38:34.603Z"
       },
       "settings": {
         "lang": "es",
@@ -34555,7 +34565,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.022Z"
+      "updated_at": "2026-12-26T23:38:34.603Z"
     },
     "Lidia": {
       "player_name": "Lidia",
@@ -34650,7 +34660,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.632Z"
+        "updated_at": "2026-12-26T23:35:37.590Z"
       },
       "settings": {
         "lang": "es",
@@ -34659,7 +34669,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.633Z"
+      "updated_at": "2026-12-26T23:35:37.590Z"
     },
     "Fernando": {
       "player_name": "Fernando",
@@ -34754,7 +34764,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.633Z"
+        "updated_at": "2026-12-26T23:35:37.590Z"
       },
       "settings": {
         "lang": "es",
@@ -34763,7 +34773,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.633Z"
+      "updated_at": "2026-12-26T23:35:37.590Z"
     },
     "killer": {
       "player_name": "killer",
@@ -34858,7 +34868,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.633Z"
+        "updated_at": "2026-12-26T23:35:37.591Z"
       },
       "settings": {
         "lang": "es",
@@ -34867,7 +34877,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.633Z"
+      "updated_at": "2026-12-26T23:35:37.591Z"
     },
     "Jacques": {
       "player_name": "Jacques",
@@ -34962,7 +34972,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.927Z"
+        "updated_at": "2026-12-26T23:38:34.598Z"
       },
       "settings": {
         "lang": "es",
@@ -34971,7 +34981,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.927Z"
+      "updated_at": "2026-12-26T23:38:34.598Z"
     },
     "Mozart 2.0": {
       "player_name": "Mozart 2.0",
@@ -35066,7 +35076,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.633Z"
+        "updated_at": "2026-12-26T23:35:37.591Z"
       },
       "settings": {
         "lang": "es",
@@ -35075,7 +35085,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.633Z"
+      "updated_at": "2026-12-26T23:35:37.591Z"
     },
     "Layla": {
       "player_name": "Layla",
@@ -35163,7 +35173,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.022Z"
+        "updated_at": "2026-12-26T23:38:34.601Z"
       },
       "settings": {
         "lang": "es",
@@ -35172,7 +35182,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.022Z"
+      "updated_at": "2026-12-26T23:38:34.601Z"
     },
     "Elpianero": {
       "player_name": "Elpianero",
@@ -35260,7 +35270,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.022Z"
+        "updated_at": "2026-12-26T23:38:34.602Z"
       },
       "settings": {
         "lang": "es",
@@ -35269,7 +35279,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.022Z"
+      "updated_at": "2026-12-26T23:38:34.602Z"
     },
     "`pc": {
       "player_name": "`pc",
@@ -35357,7 +35367,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.022Z"
+        "updated_at": "2026-12-26T23:38:34.602Z"
       },
       "settings": {
         "lang": "es",
@@ -35366,7 +35376,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.022Z"
+      "updated_at": "2026-12-26T23:38:34.602Z"
     },
     "bori": {
       "player_name": "bori",
@@ -35454,7 +35464,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.022Z"
+        "updated_at": "2026-12-26T23:38:34.602Z"
       },
       "settings": {
         "lang": "es",
@@ -35463,7 +35473,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.022Z"
+      "updated_at": "2026-12-26T23:38:34.602Z"
     },
     "bobon": {
       "player_name": "bobon",
@@ -35544,7 +35554,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.925Z"
+        "updated_at": "2026-12-26T23:38:34.595Z"
       },
       "settings": {
         "lang": "es",
@@ -35553,7 +35563,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.925Z"
+      "updated_at": "2026-12-26T23:38:34.595Z"
     },
     "Darwin67": {
       "player_name": "Darwin67",
@@ -35634,7 +35644,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:52.927Z"
+        "updated_at": "2026-12-26T23:38:34.598Z"
       },
       "settings": {
         "lang": "es",
@@ -35643,7 +35653,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:52.927Z"
+      "updated_at": "2026-12-26T23:38:34.598Z"
     },
     "VAMP": {
       "player_name": "VAMP",
@@ -35724,7 +35734,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.023Z"
+        "updated_at": "2026-12-26T23:38:34.691Z"
       },
       "settings": {
         "lang": "es",
@@ -35733,7 +35743,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.023Z"
+      "updated_at": "2026-12-26T23:38:34.691Z"
     },
     "Pepelon": {
       "player_name": "Pepelon",
@@ -35824,7 +35834,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.024Z"
+        "updated_at": "2026-12-26T23:38:34.691Z"
       },
       "settings": {
         "lang": "es",
@@ -35842,7 +35852,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-26T13:11:53.024Z"
+      "updated_at": "2026-12-26T23:38:34.691Z"
     },
     "Seri": {
       "player_name": "Seri",
@@ -35916,7 +35926,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.026Z"
+        "updated_at": "2026-12-26T23:38:34.694Z"
       },
       "settings": {
         "lang": "es",
@@ -35925,7 +35935,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.026Z"
+      "updated_at": "2026-12-26T23:38:34.694Z"
     },
     "Ttuk": {
       "player_name": "Ttuk",
@@ -35992,7 +36002,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.024Z"
+        "updated_at": "2026-12-26T23:38:34.691Z"
       },
       "settings": {
         "lang": "es",
@@ -36001,7 +36011,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.024Z"
+      "updated_at": "2026-12-26T23:38:34.691Z"
     },
     "Ballsaxk": {
       "player_name": "Ballsaxk",
@@ -36068,7 +36078,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.025Z"
+        "updated_at": "2026-12-26T23:38:34.693Z"
       },
       "settings": {
         "lang": "es",
@@ -36077,7 +36087,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.025Z"
+      "updated_at": "2026-12-26T23:38:34.693Z"
     },
     "Papa": {
       "player_name": "Papa",
@@ -36144,7 +36154,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.026Z"
+        "updated_at": "2026-12-26T23:38:34.694Z"
       },
       "settings": {
         "lang": "es",
@@ -36153,7 +36163,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.026Z"
+      "updated_at": "2026-12-26T23:38:34.694Z"
     },
     "Pablito pop": {
       "player_name": "Pablito pop",
@@ -36220,7 +36230,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.633Z"
+        "updated_at": "2026-12-26T23:35:37.592Z"
       },
       "settings": {
         "lang": "es",
@@ -36229,7 +36239,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.633Z"
+      "updated_at": "2026-12-26T23:35:37.592Z"
     },
     "AAALLL": {
       "player_name": "AAALLL",
@@ -36509,7 +36519,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.592Z"
       },
       "settings": {
         "lang": "es",
@@ -36527,7 +36537,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.592Z"
     },
     "Goat": {
       "player_name": "Goat",
@@ -36627,7 +36637,7 @@
           }
         },
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.025Z"
+        "updated_at": "2026-12-26T23:38:34.692Z"
       },
       "settings": {
         "lang": "en",
@@ -36645,7 +36655,7 @@
         "last_claimed_week": "2026_W52",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-26T13:11:53.025Z"
+      "updated_at": "2026-12-26T23:38:34.692Z"
     },
     "Hola31m": {
       "player_name": "Hola31m",
@@ -36705,7 +36715,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.023Z"
+        "updated_at": "2026-12-26T23:38:34.689Z"
       },
       "settings": {
         "lang": "es",
@@ -36714,7 +36724,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.023Z"
+      "updated_at": "2026-12-26T23:38:34.689Z"
     },
     "Ubuntu": {
       "player_name": "Ubuntu",
@@ -36774,7 +36784,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.023Z"
+        "updated_at": "2026-12-26T23:38:34.690Z"
       },
       "settings": {
         "lang": "es",
@@ -36783,7 +36793,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.023Z"
+      "updated_at": "2026-12-26T23:38:34.690Z"
     },
     "holo": {
       "player_name": "holo",
@@ -36843,7 +36853,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.023Z"
+        "updated_at": "2026-12-26T23:38:34.690Z"
       },
       "settings": {
         "lang": "es",
@@ -36852,7 +36862,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.023Z"
+      "updated_at": "2026-12-26T23:38:34.690Z"
     },
     "Antoniobarfe": {
       "player_name": "Antoniobarfe",
@@ -36912,7 +36922,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.023Z"
+        "updated_at": "2026-12-26T23:38:34.691Z"
       },
       "settings": {
         "lang": "es",
@@ -36921,7 +36931,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.023Z"
+      "updated_at": "2026-12-26T23:38:34.691Z"
     },
     "U": {
       "player_name": "U",
@@ -36981,7 +36991,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.025Z"
+        "updated_at": "2026-12-26T23:38:34.692Z"
       },
       "settings": {
         "lang": "es",
@@ -36990,7 +37000,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.025Z"
+      "updated_at": "2026-12-26T23:38:34.692Z"
     },
     ".": {
       "player_name": ".",
@@ -37050,7 +37060,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.025Z"
+        "updated_at": "2026-12-26T23:38:34.693Z"
       },
       "settings": {
         "lang": "es",
@@ -37059,7 +37069,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.025Z"
+      "updated_at": "2026-12-26T23:38:34.693Z"
     },
     "Pirata": {
       "player_name": "Pirata",
@@ -37119,7 +37129,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.025Z"
+        "updated_at": "2026-12-26T23:38:34.694Z"
       },
       "settings": {
         "lang": "es",
@@ -37128,7 +37138,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.025Z"
+      "updated_at": "2026-12-26T23:38:34.694Z"
     },
     "Camaleon": {
       "player_name": "Camaleon",
@@ -37188,7 +37198,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.025Z"
+        "updated_at": "2026-12-26T23:38:34.694Z"
       },
       "settings": {
         "lang": "es",
@@ -37197,7 +37207,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.025Z"
+      "updated_at": "2026-12-26T23:38:34.694Z"
     },
     "3105M": {
       "player_name": "3105M",
@@ -37257,7 +37267,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:11:53.026Z"
+        "updated_at": "2026-12-26T23:38:34.694Z"
       },
       "settings": {
         "lang": "es",
@@ -37266,7 +37276,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:11:53.026Z"
+      "updated_at": "2026-12-26T23:38:34.694Z"
     },
     "Elpapu": {
       "player_name": "Elpapu",
@@ -37326,7 +37336,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "es",
@@ -37335,7 +37345,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     },
     "Ghapin": {
       "player_name": "Ghapin",
@@ -37395,7 +37405,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "es",
@@ -37404,7 +37414,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     },
     "PixToPix": {
       "player_name": "PixToPix",
@@ -37464,7 +37474,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "es",
@@ -37473,7 +37483,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     },
     "Mozart": {
       "player_name": "Mozart",
@@ -37533,7 +37543,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "es",
@@ -37542,7 +37552,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     },
     "Trnde": {
       "player_name": "Trnde",
@@ -37602,7 +37612,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "es",
@@ -37611,7 +37621,7 @@
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     },
     "Holaxdv4mo": {
       "player_name": "Holaxdv4mo",
@@ -37710,7 +37720,7 @@
           }
         },
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "es",
@@ -37728,7 +37738,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": "rnc_j3k804"
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     },
     "dfd": {
       "player_name": "dfd",
@@ -37780,7 +37790,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "es",
@@ -37798,7 +37808,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": "rnc_dxy9hd"
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     },
     "val": {
       "player_name": "val",
@@ -37850,7 +37860,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "es",
@@ -37868,7 +37878,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     },
     "Briam Gonzalez Gutie": {
       "player_name": "Briam Gonzalez Gutie",
@@ -37920,7 +37930,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "es",
@@ -37938,7 +37948,7 @@
         "last_claimed_week": "2026_W45",
         "my_ref_code": "rnc_wc0r09"
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     },
     "WolfyLikesPurple": {
       "player_name": "WolfyLikesPurple",
@@ -38017,7 +38027,7 @@
           }
         },
         "last_liked_track": null,
-        "updated_at": "2026-12-26T13:10:15.634Z"
+        "updated_at": "2026-12-26T23:35:37.593Z"
       },
       "settings": {
         "lang": "en",
@@ -38035,7 +38045,7 @@
         "last_claimed_week": "2026_W51",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-26T13:10:15.634Z"
+      "updated_at": "2026-12-26T23:35:37.593Z"
     }
   }
 }
