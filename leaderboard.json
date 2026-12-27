@@ -4,7 +4,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 8325,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 16,
         "accuracy": 0.5130607075615596,
         "date": "2026-12-27T22:09:47.405Z"
@@ -14,7 +14,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 8025,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 15,
         "accuracy": 0.3140224217878735,
         "date": "2026-12-27T22:09:47.405Z"
@@ -24,7 +24,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 39300,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 50,
         "accuracy": 5.32845230831808,
         "date": "2026-12-27T22:09:47.405Z"
@@ -54,7 +54,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 60300,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 74,
         "accuracy": 16.806020066889634,
         "date": "2026-12-27T22:09:47.405Z"
@@ -64,7 +64,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 42075,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 45,
         "accuracy": 2.719859336567644,
         "date": "2026-12-27T22:09:47.405Z"
@@ -74,7 +74,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 3600,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 13,
         "accuracy": 0.936768149882904,
         "date": "2026-12-27T22:09:47.405Z"
@@ -94,7 +94,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 104197,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 103,
         "accuracy": 10.156019271650148,
         "date": "2026-12-27T22:09:47.405Z"
@@ -104,7 +104,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 53100,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 59,
         "accuracy": 2.766057196436943,
         "date": "2026-12-27T22:09:47.405Z"
@@ -124,7 +124,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 108305,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 90,
         "accuracy": 11.670445288288715,
         "date": "2026-12-27T22:09:47.405Z"
@@ -134,7 +134,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 157725,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 121,
         "accuracy": 11.934533155264322,
         "date": "2026-12-27T22:09:47.405Z"
@@ -144,7 +144,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 10350,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 26,
         "accuracy": 1.5831788395528554,
         "date": "2026-12-27T22:09:47.405Z"
@@ -154,7 +154,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 21754,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 38,
         "accuracy": 2.9635220057243354,
         "date": "2026-12-27T22:09:47.405Z"
@@ -164,7 +164,7 @@
       {
         "name": "uwukawaiigatito",
         "score": 133025,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 104,
         "accuracy": 18.363752072436217,
         "date": "2026-12-27T22:09:47.405Z"
@@ -174,10 +174,40 @@
       {
         "name": "uwukawaiigatito",
         "score": 27450,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 38,
         "accuracy": 1.2389951726581523,
         "date": "2026-12-27T22:09:47.405Z"
+      }
+    ],
+    "dsp_1798414884286_6782": [
+      {
+        "name": "Jugador",
+        "score": 413788,
+        "stars": 1,
+        "combo": 138,
+        "accuracy": 37.383647025980494,
+        "date": "2026-12-27 23:47:10"
+      }
+    ],
+    "dsp_1798415245226_9550": [
+      {
+        "name": "Jugador",
+        "score": 129619,
+        "stars": 1,
+        "combo": 77,
+        "accuracy": 31.408625444042205,
+        "date": "2026-12-27 23:49:04"
+      }
+    ],
+    "dsp_1798415532954_5864": [
+      {
+        "name": "Jugador",
+        "score": 326771,
+        "stars": 1,
+        "combo": 110,
+        "accuracy": 36.94343918771488,
+        "date": "2026-12-27 23:54:18"
       }
     ]
   },
@@ -196,12 +226,32 @@
       "unlocked_modes": [],
       "effects_count": 1,
       "has_password": true
+    },
+    {
+      "name": "Jugador",
+      "player_name": "Jugador",
+      "total_score": 870178,
+      "clefs": 8,
+      "medals": {
+        "silvers": 0,
+        "golds": 0,
+        "platinums": 0
+      },
+      "songs_count": 0,
+      "unlocked_modes": [],
+      "effects_count": 1,
+      "has_password": false
     }
   ],
   "weekly": {
     "week_id": "2026-W52",
     "clean_v2": true,
-    "players": []
+    "players": [
+      {
+        "name": "Jugador",
+        "score": 870178
+      }
+    ]
   },
   "weekly_history": {},
   "daily_poker": {},
@@ -233,21 +283,21 @@
       "highscores": {
         "auto_dsp_toto_de_loca_metrika_akyroo": {
           "score": 8325,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 16,
           "medalTier": null,
           "accuracyPct": 0.5130607075615596
         },
         "osu_2327706": {
           "score": 8025,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 15,
           "medalTier": null,
           "accuracyPct": 0.3140224217878735
         },
         "auto_dsp_full_change0214": {
           "score": 39300,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 50,
           "medalTier": null,
           "accuracyPct": 5.32845230831808
@@ -268,21 +318,21 @@
         },
         "clonehero_759831": {
           "score": 60300,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 74,
           "medalTier": null,
           "accuracyPct": 16.806020066889634
         },
         "osu_2610896": {
           "score": 42075,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 45,
           "medalTier": null,
           "accuracyPct": 2.719859336567644
         },
         "auto_dsp_madmans_esprit": {
           "score": 3600,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 13,
           "medalTier": null,
           "accuracyPct": 0.936768149882904
@@ -296,14 +346,14 @@
         },
         "auto_dsp_touch_you_6SgD2vUy9Kg": {
           "score": 104197,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 103,
           "medalTier": null,
           "accuracyPct": 10.156019271650148
         },
         "auto_dsp_touch_you_yarichin_ZF_OA-LLzYg": {
           "score": 53100,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 59,
           "medalTier": null,
           "accuracyPct": 2.766057196436943
@@ -317,42 +367,42 @@
         },
         "osu_2647658": {
           "score": 108305,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 90,
           "medalTier": null,
           "accuracyPct": 11.670445288288715
         },
         "auto_dsp_the_gummy_bear_song_osito_gominola_w7w59Zp8bEM": {
           "score": 157725,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 121,
           "medalTier": null,
           "accuracyPct": 11.934533155264322
         },
         "auto_dsp_espanol_por_maydawa_rap_elsa_vs_blancanieves_xHKKIl84sBw": {
           "score": 10350,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 26,
           "medalTier": null,
           "accuracyPct": 1.5831788395528554
         },
         "auto_dsp_rap_elsa_vs_blancanieves_adaptacion_en_espan_1bEkulXH03c": {
           "score": 21754,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 38,
           "medalTier": null,
           "accuracyPct": 2.9635220057243354
         },
         "osu_2617642": {
           "score": 133025,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 104,
           "medalTier": null,
           "accuracyPct": 18.363752072436217
         },
         "auto_dsp_suicidol_madmans_esprit_BfnCBGyoh78": {
           "score": 27450,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 38,
           "medalTier": null,
           "accuracyPct": 1.2389951726581523
@@ -804,7 +854,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-27T22:09:47.408Z"
+        "updated_at": "2026-12-27T23:55:51.624Z"
       },
       "settings": {
         "lang": "es",
@@ -822,7 +872,7 @@
         "last_claimed_week": "2026_W52",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-27T22:09:47.408Z"
+      "updated_at": "2026-12-27T23:55:51.624Z"
     }
   }
 }
