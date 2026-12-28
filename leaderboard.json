@@ -63,11 +63,11 @@
     "osu_2610896": [
       {
         "name": "uwukawaiigatito",
-        "score": 230100,
-        "stars": 3.5,
-        "combo": 175,
-        "accuracy": 14.87438225417029,
-        "date": "2026-12-27T22:09:47.405Z"
+        "score": 315375,
+        "stars": 1,
+        "combo": 244,
+        "accuracy": 20.38682443897851,
+        "date": "2026-12-28 22:19:43"
       }
     ],
     "auto_dsp_madmans_esprit": [
@@ -83,11 +83,11 @@
     "osu_819709": [
       {
         "name": "uwukawaiigatito",
-        "score": 58811,
-        "stars": 5,
-        "combo": 67,
-        "accuracy": 93.13839770818927,
-        "date": "2026-12-27T22:09:47.405Z"
+        "score": 91128,
+        "stars": 2,
+        "combo": 80,
+        "accuracy": 43.3560910626353,
+        "date": "2026-12-28 22:18:13"
       }
     ],
     "auto_dsp_touch_you_6SgD2vUy9Kg": [
@@ -294,7 +294,7 @@
       {
         "name": "Niggerman",
         "score": 372075,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 219,
         "accuracy": 4.244742201002789,
         "date": "2026-12-28T14:58:10.510Z"
@@ -304,7 +304,7 @@
       {
         "name": "Niggerman",
         "score": 61500,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 57,
         "accuracy": 3.4346988355533217,
         "date": "2026-12-28T14:58:10.510Z"
@@ -334,7 +334,7 @@
       {
         "name": "Niggerman",
         "score": 67950,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 66,
         "accuracy": 11.920634363706537,
         "date": "2026-12-28T14:58:10.510Z"
@@ -394,7 +394,7 @@
       {
         "name": "Niggerman",
         "score": 41721,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 41,
         "accuracy": 3.0884723976246278,
         "date": "2026-12-28T14:58:10.510Z"
@@ -524,7 +524,7 @@
       {
         "name": "Niggerman",
         "score": 131850,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 91,
         "accuracy": 7.563242127000517,
         "date": "2026-12-28T14:58:10.511Z"
@@ -534,7 +534,7 @@
       {
         "name": "Niggerman",
         "score": 13214,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 20,
         "accuracy": 2.2181077764703314,
         "date": "2026-12-28T14:58:10.511Z"
@@ -558,6 +558,23 @@
       "has_password": false
     },
     {
+      "name": "uwukawaiigatito",
+      "player_name": "uwukawaiigatito",
+      "total_score": 3499427,
+      "clefs": 153,
+      "medals": {
+        "silvers": 0,
+        "golds": 0,
+        "platinums": 0
+      },
+      "songs_count": 20,
+      "unlocked_modes": [
+        "storm"
+      ],
+      "effects_count": 1,
+      "has_password": true
+    },
+    {
       "name": "Hermes",
       "player_name": "Hermes",
       "total_score": 3239114,
@@ -568,21 +585,6 @@
         "platinums": 0
       },
       "songs_count": 4,
-      "unlocked_modes": [],
-      "effects_count": 1,
-      "has_password": true
-    },
-    {
-      "name": "uwukawaiigatito",
-      "player_name": "uwukawaiigatito",
-      "total_score": 2420635,
-      "clefs": 1141,
-      "medals": {
-        "silvers": 0,
-        "golds": 0,
-        "platinums": 0
-      },
-      "songs_count": 20,
       "unlocked_modes": [],
       "effects_count": 1,
       "has_password": true
@@ -613,7 +615,7 @@
       },
       {
         "name": "uwukawaiigatito",
-        "score": 485102
+        "score": 1563894
       }
     ]
   },
@@ -668,14 +670,14 @@
         },
         "bs_2d943": {
           "score": 372075,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 219,
           "medalTier": null,
           "accuracyPct": 4.244742201002789
         },
         "bs_1afde": {
           "score": 61500,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 57,
           "medalTier": null,
           "accuracyPct": 3.4346988355533217
@@ -696,7 +698,7 @@
         },
         "osu_2329081": {
           "score": 67950,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 66,
           "medalTier": null,
           "accuracyPct": 11.920634363706537
@@ -738,7 +740,7 @@
         },
         "top_daddy_yankee_llamado_de_emergencia": {
           "score": 41721,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 41,
           "medalTier": null,
           "accuracyPct": 3.0884723976246278
@@ -829,14 +831,14 @@
         },
         "bs_1158b": {
           "score": 131850,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 91,
           "medalTier": null,
           "accuracyPct": 7.563242127000517
         },
         "osu_646149": {
           "score": 13214,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 20,
           "medalTier": null,
           "accuracyPct": 2.2181077764703314
@@ -869,14 +871,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-28T15:13:05.272Z"
+        "updated_at": "2026-12-28T22:27:58.907Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-28T15:13:05.272Z"
+      "updated_at": "2026-12-28T22:27:58.907Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -886,7 +888,7 @@
       "pin_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "password_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "wallet": {
-        "clefs": 1141,
+        "clefs": 153,
         "silvers": 0,
         "golds": 0,
         "platinums": 0
@@ -894,7 +896,8 @@
       "unlocked_modes": {
         "normal": true,
         "osu_hybrid": true,
-        "locura": true
+        "locura": true,
+        "storm": true
       },
       "unlocked_effects": [
         "solar_inferno"
@@ -944,11 +947,11 @@
           "accuracyPct": 16.806020066889634
         },
         "osu_2610896": {
-          "score": 230100,
+          "score": 315375,
           "stars": 3.5,
-          "maxCombo": 175,
-          "medalTier": null,
-          "accuracyPct": 14.87438225417029
+          "maxCombo": 244,
+          "medalTier": "gold",
+          "accuracyPct": 20.38682443897851
         },
         "auto_dsp_madmans_esprit": {
           "score": 3600,
@@ -958,10 +961,10 @@
           "accuracyPct": 0.936768149882904
         },
         "osu_819709": {
-          "score": 58811,
+          "score": 91128,
           "stars": 5,
-          "maxCombo": 67,
-          "medalTier": null,
+          "maxCombo": 80,
+          "medalTier": "gold",
           "accuracyPct": 93.13839770818927
         },
         "auto_dsp_touch_you_6SgD2vUy9Kg": {
@@ -1465,11 +1468,11 @@
           "v2Clean": true
         },
         "2026_W53": {
-          "score": 1231406,
-          "songsPlayed": 21,
-          "maxCombo": 175,
+          "score": 2310198,
+          "songsPlayed": 34,
+          "maxCombo": 244,
           "stars": 2,
-          "accuracyPct": 41.0115578385854,
+          "accuracyPct": 43.3560910626353,
           "medalTier": null,
           "v2Clean": true
         }
@@ -1497,7 +1500,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-28T15:13:05.272Z"
+        "updated_at": "2026-12-28T22:27:58.908Z"
       },
       "settings": {
         "lang": "es",
@@ -1515,7 +1518,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-28T15:13:05.272Z"
+      "updated_at": "2026-12-28T22:27:58.908Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -1778,7 +1781,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-28T15:13:05.271Z"
+        "updated_at": "2026-12-28T22:27:58.907Z"
       },
       "settings": {
         "lang": "es",
@@ -1796,7 +1799,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-28T15:13:05.271Z"
+      "updated_at": "2026-12-28T22:27:58.907Z"
     }
   }
 }
