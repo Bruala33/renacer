@@ -229,6 +229,46 @@
         "accuracy": 7.573070497234076,
         "date": "2026-12-28 03:25:26"
       }
+    ],
+    "top_gusttavo_lima_balada_boa": [
+      {
+        "name": "Hermes",
+        "score": 183822,
+        "stars": 1,
+        "combo": 121,
+        "accuracy": 23.218907376741683,
+        "date": "2026-12-28T08:38:58.568Z"
+      }
+    ],
+    "auto_dsp_heart_to_heart_mac_demarco_qBoQzo98EpQ": [
+      {
+        "name": "Hermes",
+        "score": 426619,
+        "stars": 2,
+        "combo": 151,
+        "accuracy": 49.18648757710267,
+        "date": "2026-12-28T08:42:35.659Z"
+      }
+    ],
+    "auto_dsp_swing_lynn_harmless__Paw8ZRSlqY": [
+      {
+        "name": "Hermes",
+        "score": 983743,
+        "stars": 4,
+        "combo": 285,
+        "accuracy": 85.0800341792821,
+        "date": "2026-12-28 08:48:39"
+      }
+    ],
+    "auto_dsp_dile_que_tu_me_quieres_uforia_debut_QVLvD5_6ld0": [
+      {
+        "name": "Hermes",
+        "score": 277393,
+        "stars": 3.5,
+        "combo": 99,
+        "accuracy": 11.800778768952872,
+        "date": "2026-12-28 08:52:40"
+      }
     ]
   },
   "global": [
@@ -243,6 +283,21 @@
         "platinums": 0
       },
       "songs_count": 20,
+      "unlocked_modes": [],
+      "effects_count": 1,
+      "has_password": true
+    },
+    {
+      "name": "Hermes",
+      "player_name": "Hermes",
+      "total_score": 2305104,
+      "clefs": 727,
+      "medals": {
+        "silvers": 0,
+        "golds": 0,
+        "platinums": 0
+      },
+      "songs_count": 4,
       "unlocked_modes": [],
       "effects_count": 1,
       "has_password": true
@@ -267,6 +322,10 @@
     "week_id": "2026-W53",
     "clean_v2": true,
     "players": [
+      {
+        "name": "Hermes",
+        "score": 1694663
+      },
       {
         "name": "uwukawaiigatito",
         "score": 485102
@@ -904,7 +963,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-28T07:54:44.124Z"
+        "updated_at": "2026-12-28T08:53:56.225Z"
       },
       "settings": {
         "lang": "es",
@@ -922,7 +981,288 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-28T07:54:44.124Z"
+      "updated_at": "2026-12-28T08:53:56.225Z"
+    },
+    "Hermes": {
+      "player_name": "Hermes",
+      "recovery_code": "RNC-5B7F3B",
+      "account_token": "tok_hermes_UXYLFDH5WTD629WE",
+      "has_password": true,
+      "pin_hash": "a1af5e5e395a58642e3096018516d551",
+      "password_hash": "a1af5e5e395a58642e3096018516d551",
+      "wallet": {
+        "clefs": 727,
+        "silvers": 0,
+        "golds": 0,
+        "platinums": 0
+      },
+      "unlocked_modes": {
+        "normal": true,
+        "osu_hybrid": true,
+        "locura": true
+      },
+      "unlocked_effects": [
+        "solar_inferno"
+      ],
+      "active_effect": "solar_inferno",
+      "highscores": {
+        "top_gusttavo_lima_balada_boa": {
+          "score": 183822,
+          "stars": 1,
+          "maxCombo": 121,
+          "medalTier": null,
+          "accuracyPct": 23.218907376741683
+        },
+        "auto_dsp_heart_to_heart_mac_demarco_qBoQzo98EpQ": {
+          "score": 426619,
+          "stars": 2,
+          "maxCombo": 151,
+          "medalTier": null,
+          "accuracyPct": 49.18648757710267
+        },
+        "auto_dsp_swing_lynn_harmless__Paw8ZRSlqY": {
+          "score": 983743,
+          "stars": 4,
+          "maxCombo": 285,
+          "medalTier": "gold",
+          "accuracyPct": 85.0800341792821
+        },
+        "auto_dsp_dile_que_tu_me_quieres_uforia_debut_QVLvD5_6ld0": {
+          "score": 277393,
+          "stars": 3.5,
+          "maxCombo": 99,
+          "medalTier": "gold",
+          "accuracyPct": 11.800778768952872
+        }
+      },
+      "favorites": [
+        "magic_yt__Paw8ZRSlqY"
+      ],
+      "favorite_records": [
+        {
+          "id": "magic_yt__Paw8ZRSlqY",
+          "title": "Swing Lynn (Official Audio)",
+          "artist": "Harmless",
+          "creator": "Catálogo",
+          "source": "magic_youtube",
+          "source_name": "Tecla Mágica",
+          "thumbnail": "https://i.ytimg.com/vi/_Paw8ZRSlqY/hq720.jpg?sqp=-oaymwE6CNAFEJQDSFXyq4qpAywIARUAAIhCGAFwAcABBvABAfgB_gmAAtAFigIMCAAQARhZIGEoZTAPuALzGA==&rs=AOn4CLAV_odzHzNumy6vrWI_0xx_RPAtYA",
+          "download_url": "",
+          "direct_download_url": "",
+          "fallback_download_url": "",
+          "difficulties": [
+            {
+              "id": "magic_yt__Paw8ZRSlqY_easy",
+              "name": "Fácil",
+              "stars": 1.9,
+              "label": "Fácil (1.9★)"
+            },
+            {
+              "id": "magic_yt__Paw8ZRSlqY_medium",
+              "name": "Media",
+              "stars": 3.1,
+              "label": "Media (3.1★)"
+            },
+            {
+              "id": "magic_yt__Paw8ZRSlqY_hard",
+              "name": "Difícil",
+              "stars": 4.6,
+              "label": "Difícil (4.6★)"
+            },
+            {
+              "id": "magic_yt__Paw8ZRSlqY_extreme",
+              "name": "Extrema",
+              "stars": 6.5,
+              "label": "Extrema (6.5★)"
+            },
+            {
+              "id": "magic_yt__Paw8ZRSlqY_impossible",
+              "name": "Imposible",
+              "stars": 8.7,
+              "label": "Imposible (8.7★)"
+            }
+          ],
+          "is_community": false,
+          "audio_url": "",
+          "addedAt": 1798447394351
+        }
+      ],
+      "playlists": [
+        {
+          "id": "pl_1798390106626",
+          "title": "Mi Selección de Gala",
+          "item_count": 0,
+          "tracks": [],
+          "source": "local",
+          "createdAt": 1798390106626
+        }
+      ],
+      "weekly_history": {
+        "2026_W52": {
+          "score": 183822,
+          "songsPlayed": 1,
+          "maxCombo": 121,
+          "stars": 1,
+          "accuracyPct": 23.218907376741683,
+          "medalTier": null,
+          "v2Clean": true
+        },
+        "2026_W53": {
+          "score": 1694663,
+          "songsPlayed": 4,
+          "maxCombo": 285,
+          "stars": 4,
+          "accuracyPct": 85.0800341792821,
+          "medalTier": null,
+          "v2Clean": true
+        }
+      },
+      "music_dna": {
+        "vector": [
+          0.5845,
+          0.5654,
+          0.6191,
+          0.6953,
+          0.4208,
+          0.3539,
+          0.5536,
+          0.4644
+        ],
+        "dials": {
+          "discovery": 35,
+          "energy": 60,
+          "era": 55,
+          "vocal": 55
+        },
+        "likes": [
+          "magic_yt__Paw8ZRSlqY"
+        ],
+        "dislikes": [
+          "top_la_sirenita_bajo_el_mar",
+          "top_sin_bandera_que_lloro",
+          "top_juanes_a_dios_le_pido",
+          "top_sin_bandera_mientes_tan_bien",
+          "top_ricardo_arjona_ft_gaby_moreno_fuiste_t",
+          "top_sin_bandera_te_vi_venir",
+          "top_camila_aljate_de_m",
+          "top_amaia_montero_cuatro_segundos",
+          "top_sin_bandera_entra_en_mi_vida",
+          "top_shakira_ojos_as",
+          "top_hombres_g_devulveme_a_mi_chica",
+          "top_enrique_iglesias_wisin__yandel_no_me_digas_que_no",
+          "top_david_bisbal_bulera",
+          "top_bon_jovi_como_yo_nadie_te_ha_amado",
+          "top_coldplay_clocks",
+          "top_belinda_bella_traicin",
+          "top_camila_coleccionista_de_canciones",
+          "top_shakira_ft_freshlyground_waka_waka_esto_es_frica",
+          "top_enanitos_verdes_mi_primer_da_sin_ti",
+          "top_camila_abrzame",
+          "top_estopa_cuando_amanece",
+          "top_cristian_castro_angel",
+          "top_carly_rae_jepsen_call_me_maybe",
+          "top_acdc_back_in_black_live",
+          "top_christina_aguilera_beautiful",
+          "top_shakira_las_de_la_intuicin",
+          "top_alejandro_sanz_aquello_que_me_diste",
+          "top_cecilia_la_incomparable_bao_de_mar_a_medianoche",
+          "top_camila_mientes",
+          "top_reik_sabes",
+          "top_rata_blanca_la_leyenda_del_hada_y_el_mago",
+          "top_paulina_rubio_ni_una_sola_palabra",
+          "top_dibujos_animados_bob_esponja",
+          "top_cher_believe"
+        ],
+        "session_bloom_ids": [
+          "top_la_sirenita_bajo_el_mar",
+          "top_sin_bandera_que_lloro",
+          "top_juanes_a_dios_le_pido",
+          "top_sin_bandera_mientes_tan_bien",
+          "top_ricardo_arjona_ft_gaby_moreno_fuiste_t",
+          "top_sin_bandera_te_vi_venir",
+          "top_camila_aljate_de_m",
+          "top_amaia_montero_cuatro_segundos",
+          "top_sin_bandera_entra_en_mi_vida",
+          "top_shakira_ojos_as",
+          "top_hombres_g_devulveme_a_mi_chica",
+          "top_enrique_iglesias_wisin__yandel_no_me_digas_que_no",
+          "top_david_bisbal_bulera",
+          "top_bon_jovi_como_yo_nadie_te_ha_amado",
+          "top_coldplay_clocks",
+          "top_belinda_bella_traicin",
+          "top_camila_coleccionista_de_canciones",
+          "top_shakira_ft_freshlyground_waka_waka_esto_es_frica",
+          "top_enanitos_verdes_mi_primer_da_sin_ti",
+          "top_camila_abrzame",
+          "top_estopa_cuando_amanece",
+          "top_cristian_castro_angel",
+          "top_carly_rae_jepsen_call_me_maybe",
+          "top_acdc_back_in_black_live",
+          "top_christina_aguilera_beautiful",
+          "top_shakira_las_de_la_intuicin",
+          "top_alejandro_sanz_aquello_que_me_diste",
+          "top_cecilia_la_incomparable_bao_de_mar_a_medianoche",
+          "top_camila_mientes",
+          "top_reik_sabes",
+          "top_rata_blanca_la_leyenda_del_hada_y_el_mago",
+          "top_paulina_rubio_ni_una_sola_palabra",
+          "top_dibujos_animados_bob_esponja",
+          "top_cher_believe",
+          "top_jos_luis_perales_un_velero_llamado_libertad",
+          "top_tarzn_hijo_de_hombre"
+        ],
+        "total_swipes": 34,
+        "bandit_arms": {
+          "rock": {
+            "pulls": 8,
+            "rewardSum": 1.9000000000000006
+          },
+          "electronic": {
+            "pulls": 2,
+            "rewardSum": 1.2
+          },
+          "pop_latin": {
+            "pulls": 31,
+            "rewardSum": 6.100000000000001
+          },
+          "classical_piano": {
+            "pulls": 2,
+            "rewardSum": 1.4
+          },
+          "retro_vegas": {
+            "pulls": 3,
+            "rewardSum": 1.4500000000000002
+          },
+          "virtuoso_mania": {
+            "pulls": 2,
+            "rewardSum": 1.2
+          }
+        },
+        "last_liked_track": {
+          "id": "auto_dsp_swing_lynn_harmless__Paw8ZRSlqY",
+          "title": "Swing Lynn",
+          "artist": "Harmless",
+          "thumbnail": "./app_logo.png"
+        },
+        "updated_at": "2026-12-28T08:53:56.225Z"
+      },
+      "settings": {
+        "lang": "es",
+        "note_speed": "1.0",
+        "offset": "275",
+        "audio_offset": "-31",
+        "key_style": "beatstar_large",
+        "bg_mode": "black",
+        "bg_opacity": "0.40",
+        "judge_colors": null,
+        "vegas_streak": 0,
+        "vegas_last_spin": "",
+        "gacha_pity": 1,
+        "claimed_promo_friends": [],
+        "last_claimed_week": "2026_W53",
+        "my_ref_code": ""
+      },
+      "updated_at": "2026-12-28T08:53:56.225Z"
     }
   }
 }
