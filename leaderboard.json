@@ -215,7 +215,7 @@
     {
       "name": "uwukawaiigatito",
       "player_name": "uwukawaiigatito",
-      "total_score": 1676514,
+      "total_score": 1678914,
       "clefs": 133,
       "medals": {
         "silvers": 0,
@@ -244,16 +244,23 @@
     }
   ],
   "weekly": {
-    "week_id": "2026-W52",
+    "week_id": "2026-W53",
     "clean_v2": true,
     "players": [
+      {
+        "name": "uwukawaiigatito",
+        "score": 2400
+      }
+    ]
+  },
+  "weekly_history": {
+    "2026-W52": [
       {
         "name": "Jugador",
         "score": 870178
       }
     ]
   },
-  "weekly_history": {},
   "daily_poker": {},
   "ear_arcade_daily": {},
   "referrals": {},
@@ -854,7 +861,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-27T23:55:51.624Z"
+        "updated_at": "2026-12-28T02:39:12.630Z"
       },
       "settings": {
         "lang": "es",
@@ -872,7 +879,7 @@
         "last_claimed_week": "2026_W52",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-27T23:55:51.624Z"
+      "updated_at": "2026-12-28T02:39:12.630Z"
     }
   }
 }
