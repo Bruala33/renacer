@@ -263,15 +263,30 @@
     "auto_dsp_dile_que_tu_me_quieres_uforia_debut_QVLvD5_6ld0": [
       {
         "name": "Hermes",
-        "score": 277393,
-        "stars": 3.5,
-        "combo": 99,
-        "accuracy": 11.800778768952872,
-        "date": "2026-12-28 08:52:40"
+        "score": 934010,
+        "stars": 3,
+        "combo": 611,
+        "accuracy": 70.91025317878,
+        "date": "2026-12-28 08:57:20"
       }
     ]
   },
   "global": [
+    {
+      "name": "Hermes",
+      "player_name": "Hermes",
+      "total_score": 3239114,
+      "clefs": 745,
+      "medals": {
+        "silvers": 0,
+        "golds": 0,
+        "platinums": 0
+      },
+      "songs_count": 4,
+      "unlocked_modes": [],
+      "effects_count": 1,
+      "has_password": true
+    },
     {
       "name": "uwukawaiigatito",
       "player_name": "uwukawaiigatito",
@@ -283,21 +298,6 @@
         "platinums": 0
       },
       "songs_count": 20,
-      "unlocked_modes": [],
-      "effects_count": 1,
-      "has_password": true
-    },
-    {
-      "name": "Hermes",
-      "player_name": "Hermes",
-      "total_score": 2305104,
-      "clefs": 727,
-      "medals": {
-        "silvers": 0,
-        "golds": 0,
-        "platinums": 0
-      },
-      "songs_count": 4,
       "unlocked_modes": [],
       "effects_count": 1,
       "has_password": true
@@ -324,7 +324,7 @@
     "players": [
       {
         "name": "Hermes",
-        "score": 1694663
+        "score": 2628673
       },
       {
         "name": "uwukawaiigatito",
@@ -963,7 +963,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-28T08:53:56.225Z"
+        "updated_at": "2026-12-28T09:09:47.583Z"
       },
       "settings": {
         "lang": "es",
@@ -981,7 +981,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-28T08:53:56.225Z"
+      "updated_at": "2026-12-28T09:09:47.583Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -991,7 +991,7 @@
       "pin_hash": "a1af5e5e395a58642e3096018516d551",
       "password_hash": "a1af5e5e395a58642e3096018516d551",
       "wallet": {
-        "clefs": 727,
+        "clefs": 745,
         "silvers": 0,
         "golds": 0,
         "platinums": 0
@@ -1028,11 +1028,11 @@
           "accuracyPct": 85.0800341792821
         },
         "auto_dsp_dile_que_tu_me_quieres_uforia_debut_QVLvD5_6ld0": {
-          "score": 277393,
+          "score": 934010,
           "stars": 3.5,
-          "maxCombo": 99,
+          "maxCombo": 611,
           "medalTier": "gold",
-          "accuracyPct": 11.800778768952872
+          "accuracyPct": 70.91025317878
         }
       },
       "favorites": [
@@ -1108,9 +1108,9 @@
           "v2Clean": true
         },
         "2026_W53": {
-          "score": 1694663,
-          "songsPlayed": 4,
-          "maxCombo": 285,
+          "score": 2628673,
+          "songsPlayed": 5,
+          "maxCombo": 611,
           "stars": 4,
           "accuracyPct": 85.0800341792821,
           "medalTier": null,
@@ -1244,7 +1244,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-28T08:53:56.225Z"
+        "updated_at": "2026-12-28T09:09:47.583Z"
       },
       "settings": {
         "lang": "es",
@@ -1262,7 +1262,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-28T08:53:56.225Z"
+      "updated_at": "2026-12-28T09:09:47.583Z"
     }
   }
 }
