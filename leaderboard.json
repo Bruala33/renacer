@@ -83,11 +83,11 @@
     "osu_819709": [
       {
         "name": "uwukawaiigatito",
-        "score": 91128,
-        "stars": 2,
-        "combo": 80,
-        "accuracy": 43.3560910626353,
-        "date": "2026-12-28 22:18:13"
+        "score": 148258,
+        "stars": 4,
+        "combo": 111,
+        "accuracy": 87.43173910479449,
+        "date": "2026-12-28 22:29:21"
       }
     ],
     "auto_dsp_touch_you_6SgD2vUy9Kg": [
@@ -163,11 +163,11 @@
     "osu_2617642": [
       {
         "name": "uwukawaiigatito",
-        "score": 133025,
-        "stars": 3.5,
-        "combo": 104,
-        "accuracy": 18.363752072436217,
-        "date": "2026-12-27T22:09:47.405Z"
+        "score": 277532,
+        "stars": 1,
+        "combo": 174,
+        "accuracy": 38.312564105749814,
+        "date": "2026-12-28 22:37:55"
       }
     ],
     "auto_dsp_suicidol_madmans_esprit_BfnCBGyoh78": [
@@ -539,6 +539,26 @@
         "accuracy": 2.2181077764703314,
         "date": "2026-12-28T14:58:10.511Z"
       }
+    ],
+    "auto_dsp_perfecta_metrika_d_basto_ckkXf2c3FFo": [
+      {
+        "name": "uwukawaiigatito",
+        "score": 86521,
+        "stars": 3.5,
+        "combo": 85,
+        "accuracy": 12.245836718402794,
+        "date": "2026-12-28 22:33:53"
+      }
+    ],
+    "auto_dsp_en_four_metrika_yeri_mua_d_basto_RcnjTCRXT40": [
+      {
+        "name": "uwukawaiigatito",
+        "score": 1125,
+        "stars": 3.5,
+        "combo": 6,
+        "accuracy": 0.15718173841605518,
+        "date": "2026-12-28 22:34:35"
+      }
     ]
   },
   "global": [
@@ -560,14 +580,14 @@
     {
       "name": "uwukawaiigatito",
       "player_name": "uwukawaiigatito",
-      "total_score": 3499427,
-      "clefs": 153,
+      "total_score": 4012863,
+      "clefs": 163,
       "medals": {
         "silvers": 0,
         "golds": 0,
         "platinums": 0
       },
-      "songs_count": 20,
+      "songs_count": 22,
       "unlocked_modes": [
         "storm"
       ],
@@ -615,7 +635,7 @@
       },
       {
         "name": "uwukawaiigatito",
-        "score": 1563894
+        "score": 2077330
       }
     ]
   },
@@ -631,255 +651,6 @@
   "ear_arcade_daily": {},
   "referrals": {},
   "player_profiles": {
-    "Niggerman": {
-      "player_name": "Niggerman",
-      "recovery_code": "RNC-03AC17",
-      "account_token": "",
-      "has_password": false,
-      "pin_hash": "",
-      "password_hash": "",
-      "wallet": {
-        "clefs": 107,
-        "silvers": 0,
-        "golds": 0,
-        "platinums": 0
-      },
-      "unlocked_modes": {
-        "normal": true,
-        "osu_hybrid": true,
-        "locura": true
-      },
-      "unlocked_effects": [
-        "solar_inferno"
-      ],
-      "active_effect": "solar_inferno",
-      "highscores": {
-        "osu_700218": {
-          "score": 140198,
-          "stars": 1,
-          "maxCombo": 108,
-          "medalTier": null,
-          "accuracyPct": 28.254788468979754
-        },
-        "bs_4ae40": {
-          "score": 197700,
-          "stars": 1,
-          "maxCombo": 139,
-          "medalTier": null,
-          "accuracyPct": 28.27112827112827
-        },
-        "bs_2d943": {
-          "score": 372075,
-          "stars": 3.5,
-          "maxCombo": 219,
-          "medalTier": null,
-          "accuracyPct": 4.244742201002789
-        },
-        "bs_1afde": {
-          "score": 61500,
-          "stars": 3.5,
-          "maxCombo": 57,
-          "medalTier": null,
-          "accuracyPct": 3.4346988355533217
-        },
-        "osu_353373": {
-          "score": 75265,
-          "stars": 1,
-          "maxCombo": 61,
-          "medalTier": null,
-          "accuracyPct": 33.460033786787584
-        },
-        "top_maldita_nerea_con_los_delinquentes_el_secreto_de_las_tortugas": {
-          "score": 377775,
-          "stars": 1,
-          "maxCombo": 107,
-          "medalTier": null,
-          "accuracyPct": 21.196461785771398
-        },
-        "osu_2329081": {
-          "score": 67950,
-          "stars": 3.5,
-          "maxCombo": 66,
-          "medalTier": null,
-          "accuracyPct": 11.920634363706537
-        },
-        "top_el_canto_del_loco_la_madre_de_jos": {
-          "score": 923418,
-          "stars": 3,
-          "maxCombo": 539,
-          "medalTier": null,
-          "accuracyPct": 63.68114532796806
-        },
-        "bs_53667": {
-          "score": 444032,
-          "stars": 3,
-          "maxCombo": 155,
-          "medalTier": null,
-          "accuracyPct": 68.423883145361
-        },
-        "osu_1738188": {
-          "score": 293014,
-          "stars": 4,
-          "maxCombo": 128,
-          "medalTier": null,
-          "accuracyPct": 75.75238169103294
-        },
-        "osu_21930": {
-          "score": 401032,
-          "stars": 3,
-          "maxCombo": 101,
-          "medalTier": null,
-          "accuracyPct": 63.13863729038779
-        },
-        "bs_2acd8": {
-          "score": 403950,
-          "stars": 3,
-          "maxCombo": 154,
-          "medalTier": null,
-          "accuracyPct": 72.74446245272826
-        },
-        "top_daddy_yankee_llamado_de_emergencia": {
-          "score": 41721,
-          "stars": 3.5,
-          "maxCombo": 41,
-          "medalTier": null,
-          "accuracyPct": 3.0884723976246278
-        },
-        "osu_2484025": {
-          "score": 751943,
-          "stars": 4,
-          "maxCombo": 312,
-          "medalTier": null,
-          "accuracyPct": 87.06550786659442
-        },
-        "osu_2282097": {
-          "score": 223330,
-          "stars": 5,
-          "maxCombo": 131,
-          "medalTier": null,
-          "accuracyPct": 90.1480198759168
-        },
-        "osu_1329102": {
-          "score": 339889,
-          "stars": 3,
-          "maxCombo": 119,
-          "medalTier": null,
-          "accuracyPct": 74.40798964953338
-        },
-        "osu_60978": {
-          "score": 18919,
-          "stars": 5,
-          "maxCombo": 23,
-          "medalTier": null,
-          "accuracyPct": 94.75608534508665
-        },
-        "osu_564335": {
-          "score": 99736,
-          "stars": 4,
-          "maxCombo": 77,
-          "medalTier": null,
-          "accuracyPct": 81.8622059523614
-        },
-        "osu_106099": {
-          "score": 62781,
-          "stars": 4,
-          "maxCombo": 55,
-          "medalTier": null,
-          "accuracyPct": 89.20543351615562
-        },
-        "osu_368809": {
-          "score": 602346,
-          "stars": 3,
-          "maxCombo": 195,
-          "medalTier": null,
-          "accuracyPct": 72.28536558144893
-        },
-        "osu_1479939": {
-          "score": 814468,
-          "stars": 4,
-          "maxCombo": 435,
-          "medalTier": null,
-          "accuracyPct": 88.07106516649816
-        },
-        "top_daddy_yankee_lo_que_paso_paso": {
-          "score": 959155,
-          "stars": 3,
-          "maxCombo": 263,
-          "medalTier": null,
-          "accuracyPct": 74.31548216290513
-        },
-        "top_extremoduro_jesucristo_garcia": {
-          "score": 1322898,
-          "stars": 4,
-          "maxCombo": 325,
-          "medalTier": null,
-          "accuracyPct": 79.76184159753039
-        },
-        "top_extremoduro_so_payaso": {
-          "score": 1086055,
-          "stars": 3,
-          "maxCombo": 249,
-          "medalTier": null,
-          "accuracyPct": 68.26228486055652
-        },
-        "osu_1771715": {
-          "score": 481969,
-          "stars": 5,
-          "maxCombo": 245,
-          "medalTier": "gold",
-          "accuracyPct": 94.46760552337832
-        },
-        "bs_1158b": {
-          "score": 131850,
-          "stars": 3.5,
-          "maxCombo": 91,
-          "medalTier": null,
-          "accuracyPct": 7.563242127000517
-        },
-        "osu_646149": {
-          "score": 13214,
-          "stars": 3.5,
-          "maxCombo": 20,
-          "medalTier": null,
-          "accuracyPct": 2.2181077764703314
-        }
-      },
-      "favorites": [],
-      "favorite_records": [],
-      "playlists": [],
-      "weekly_history": {},
-      "music_dna": {
-        "vector": [
-          0.55,
-          0.6,
-          0.65,
-          0.65,
-          0.5,
-          0.45,
-          0.55,
-          0.55
-        ],
-        "dials": {
-          "discovery": 35,
-          "energy": 60,
-          "era": 55,
-          "vocal": 50
-        },
-        "likes": [],
-        "dislikes": [],
-        "session_bloom_ids": [],
-        "total_swipes": 0,
-        "bandit_arms": {},
-        "last_liked_track": null,
-        "updated_at": "2026-12-28T22:27:58.907Z"
-      },
-      "settings": {
-        "vegas_streak": 0,
-        "gacha_pity": 0,
-        "claimed_promo_friends": []
-      },
-      "updated_at": "2026-12-28T22:27:58.907Z"
-    },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
       "recovery_code": "RNC-0EC6FE",
@@ -888,7 +659,7 @@
       "pin_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "password_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "wallet": {
-        "clefs": 153,
+        "clefs": 163,
         "silvers": 0,
         "golds": 0,
         "platinums": 0
@@ -961,9 +732,9 @@
           "accuracyPct": 0.936768149882904
         },
         "osu_819709": {
-          "score": 91128,
+          "score": 148258,
           "stars": 5,
-          "maxCombo": 80,
+          "maxCombo": 111,
           "medalTier": "gold",
           "accuracyPct": 93.13839770818927
         },
@@ -1017,11 +788,11 @@
           "accuracyPct": 2.9635220057243354
         },
         "osu_2617642": {
-          "score": 133025,
+          "score": 277532,
           "stars": 3.5,
-          "maxCombo": 104,
-          "medalTier": null,
-          "accuracyPct": 18.363752072436217
+          "maxCombo": 174,
+          "medalTier": "gold",
+          "accuracyPct": 38.312564105749814
         },
         "auto_dsp_suicidol_madmans_esprit_BfnCBGyoh78": {
           "score": 27450,
@@ -1043,6 +814,20 @@
           "maxCombo": 90,
           "medalTier": "gold",
           "accuracyPct": 7.573070497234076
+        },
+        "auto_dsp_perfecta_metrika_d_basto_ckkXf2c3FFo": {
+          "score": 86521,
+          "stars": 3.5,
+          "maxCombo": 85,
+          "medalTier": "gold",
+          "accuracyPct": 12.245836718402794
+        },
+        "auto_dsp_en_four_metrika_yeri_mua_d_basto_RcnjTCRXT40": {
+          "score": 1125,
+          "stars": 3.5,
+          "maxCombo": 6,
+          "medalTier": "gold",
+          "accuracyPct": 0.15718173841605518
         }
       },
       "favorites": [],
@@ -1468,11 +1253,11 @@
           "v2Clean": true
         },
         "2026_W53": {
-          "score": 2310198,
-          "songsPlayed": 34,
+          "score": 2896951,
+          "songsPlayed": 39,
           "maxCombo": 244,
-          "stars": 2,
-          "accuracyPct": 43.3560910626353,
+          "stars": 4,
+          "accuracyPct": 87.43173910479449,
           "medalTier": null,
           "v2Clean": true
         }
@@ -1500,7 +1285,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-28T22:27:58.908Z"
+        "updated_at": "2026-12-28T22:43:52.801Z"
       },
       "settings": {
         "lang": "es",
@@ -1518,7 +1303,256 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-28T22:27:58.908Z"
+      "updated_at": "2026-12-28T22:43:52.801Z"
+    },
+    "Niggerman": {
+      "player_name": "Niggerman",
+      "recovery_code": "RNC-03AC17",
+      "account_token": "",
+      "has_password": false,
+      "pin_hash": "",
+      "password_hash": "",
+      "wallet": {
+        "clefs": 107,
+        "silvers": 0,
+        "golds": 0,
+        "platinums": 0
+      },
+      "unlocked_modes": {
+        "normal": true,
+        "osu_hybrid": true,
+        "locura": true
+      },
+      "unlocked_effects": [
+        "solar_inferno"
+      ],
+      "active_effect": "solar_inferno",
+      "highscores": {
+        "osu_700218": {
+          "score": 140198,
+          "stars": 1,
+          "maxCombo": 108,
+          "medalTier": null,
+          "accuracyPct": 28.254788468979754
+        },
+        "bs_4ae40": {
+          "score": 197700,
+          "stars": 1,
+          "maxCombo": 139,
+          "medalTier": null,
+          "accuracyPct": 28.27112827112827
+        },
+        "bs_2d943": {
+          "score": 372075,
+          "stars": 3.5,
+          "maxCombo": 219,
+          "medalTier": null,
+          "accuracyPct": 4.244742201002789
+        },
+        "bs_1afde": {
+          "score": 61500,
+          "stars": 3.5,
+          "maxCombo": 57,
+          "medalTier": null,
+          "accuracyPct": 3.4346988355533217
+        },
+        "osu_353373": {
+          "score": 75265,
+          "stars": 1,
+          "maxCombo": 61,
+          "medalTier": null,
+          "accuracyPct": 33.460033786787584
+        },
+        "top_maldita_nerea_con_los_delinquentes_el_secreto_de_las_tortugas": {
+          "score": 377775,
+          "stars": 1,
+          "maxCombo": 107,
+          "medalTier": null,
+          "accuracyPct": 21.196461785771398
+        },
+        "osu_2329081": {
+          "score": 67950,
+          "stars": 3.5,
+          "maxCombo": 66,
+          "medalTier": null,
+          "accuracyPct": 11.920634363706537
+        },
+        "top_el_canto_del_loco_la_madre_de_jos": {
+          "score": 923418,
+          "stars": 3,
+          "maxCombo": 539,
+          "medalTier": null,
+          "accuracyPct": 63.68114532796806
+        },
+        "bs_53667": {
+          "score": 444032,
+          "stars": 3,
+          "maxCombo": 155,
+          "medalTier": null,
+          "accuracyPct": 68.423883145361
+        },
+        "osu_1738188": {
+          "score": 293014,
+          "stars": 4,
+          "maxCombo": 128,
+          "medalTier": null,
+          "accuracyPct": 75.75238169103294
+        },
+        "osu_21930": {
+          "score": 401032,
+          "stars": 3,
+          "maxCombo": 101,
+          "medalTier": null,
+          "accuracyPct": 63.13863729038779
+        },
+        "bs_2acd8": {
+          "score": 403950,
+          "stars": 3,
+          "maxCombo": 154,
+          "medalTier": null,
+          "accuracyPct": 72.74446245272826
+        },
+        "top_daddy_yankee_llamado_de_emergencia": {
+          "score": 41721,
+          "stars": 3.5,
+          "maxCombo": 41,
+          "medalTier": null,
+          "accuracyPct": 3.0884723976246278
+        },
+        "osu_2484025": {
+          "score": 751943,
+          "stars": 4,
+          "maxCombo": 312,
+          "medalTier": null,
+          "accuracyPct": 87.06550786659442
+        },
+        "osu_2282097": {
+          "score": 223330,
+          "stars": 5,
+          "maxCombo": 131,
+          "medalTier": null,
+          "accuracyPct": 90.1480198759168
+        },
+        "osu_1329102": {
+          "score": 339889,
+          "stars": 3,
+          "maxCombo": 119,
+          "medalTier": null,
+          "accuracyPct": 74.40798964953338
+        },
+        "osu_60978": {
+          "score": 18919,
+          "stars": 5,
+          "maxCombo": 23,
+          "medalTier": null,
+          "accuracyPct": 94.75608534508665
+        },
+        "osu_564335": {
+          "score": 99736,
+          "stars": 4,
+          "maxCombo": 77,
+          "medalTier": null,
+          "accuracyPct": 81.8622059523614
+        },
+        "osu_106099": {
+          "score": 62781,
+          "stars": 4,
+          "maxCombo": 55,
+          "medalTier": null,
+          "accuracyPct": 89.20543351615562
+        },
+        "osu_368809": {
+          "score": 602346,
+          "stars": 3,
+          "maxCombo": 195,
+          "medalTier": null,
+          "accuracyPct": 72.28536558144893
+        },
+        "osu_1479939": {
+          "score": 814468,
+          "stars": 4,
+          "maxCombo": 435,
+          "medalTier": null,
+          "accuracyPct": 88.07106516649816
+        },
+        "top_daddy_yankee_lo_que_paso_paso": {
+          "score": 959155,
+          "stars": 3,
+          "maxCombo": 263,
+          "medalTier": null,
+          "accuracyPct": 74.31548216290513
+        },
+        "top_extremoduro_jesucristo_garcia": {
+          "score": 1322898,
+          "stars": 4,
+          "maxCombo": 325,
+          "medalTier": null,
+          "accuracyPct": 79.76184159753039
+        },
+        "top_extremoduro_so_payaso": {
+          "score": 1086055,
+          "stars": 3,
+          "maxCombo": 249,
+          "medalTier": null,
+          "accuracyPct": 68.26228486055652
+        },
+        "osu_1771715": {
+          "score": 481969,
+          "stars": 5,
+          "maxCombo": 245,
+          "medalTier": "gold",
+          "accuracyPct": 94.46760552337832
+        },
+        "bs_1158b": {
+          "score": 131850,
+          "stars": 3.5,
+          "maxCombo": 91,
+          "medalTier": null,
+          "accuracyPct": 7.563242127000517
+        },
+        "osu_646149": {
+          "score": 13214,
+          "stars": 3.5,
+          "maxCombo": 20,
+          "medalTier": null,
+          "accuracyPct": 2.2181077764703314
+        }
+      },
+      "favorites": [],
+      "favorite_records": [],
+      "playlists": [],
+      "weekly_history": {},
+      "music_dna": {
+        "vector": [
+          0.55,
+          0.6,
+          0.65,
+          0.65,
+          0.5,
+          0.45,
+          0.55,
+          0.55
+        ],
+        "dials": {
+          "discovery": 35,
+          "energy": 60,
+          "era": 55,
+          "vocal": 50
+        },
+        "likes": [],
+        "dislikes": [],
+        "session_bloom_ids": [],
+        "total_swipes": 0,
+        "bandit_arms": {},
+        "last_liked_track": null,
+        "updated_at": "2026-12-28T22:43:52.801Z"
+      },
+      "settings": {
+        "vegas_streak": 0,
+        "gacha_pity": 0,
+        "claimed_promo_friends": []
+      },
+      "updated_at": "2026-12-28T22:43:52.801Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -1781,7 +1815,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-28T22:27:58.907Z"
+        "updated_at": "2026-12-28T22:43:52.801Z"
       },
       "settings": {
         "lang": "es",
@@ -1799,7 +1833,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-28T22:27:58.907Z"
+      "updated_at": "2026-12-28T22:43:52.801Z"
     }
   }
 }
