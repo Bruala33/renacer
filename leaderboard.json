@@ -13,10 +13,10 @@
     "osu_2327706": [
       {
         "name": "uwukawaiigatito",
-        "score": 8025,
+        "score": 69750,
         "stars": 3.5,
-        "combo": 15,
-        "accuracy": 0.3140224217878735,
+        "combo": 92,
+        "accuracy": 5.8292591199699135,
         "date": "2026-12-27T22:09:47.405Z"
       }
     ],
@@ -63,10 +63,10 @@
     "osu_2610896": [
       {
         "name": "uwukawaiigatito",
-        "score": 42075,
+        "score": 230100,
         "stars": 3.5,
-        "combo": 45,
-        "accuracy": 2.719859336567644,
+        "combo": 175,
+        "accuracy": 14.87438225417029,
         "date": "2026-12-27T22:09:47.405Z"
       }
     ],
@@ -83,9 +83,9 @@
     "osu_819709": [
       {
         "name": "uwukawaiigatito",
-        "score": 47142,
+        "score": 58811,
         "stars": 5,
-        "combo": 48,
+        "combo": 67,
         "accuracy": 93.13839770818927,
         "date": "2026-12-27T22:09:47.405Z"
       }
@@ -215,8 +215,8 @@
     {
       "name": "uwukawaiigatito",
       "player_name": "uwukawaiigatito",
-      "total_score": 1678914,
-      "clefs": 133,
+      "total_score": 1937933,
+      "clefs": 1142,
       "medals": {
         "silvers": 0,
         "golds": 0,
@@ -273,7 +273,7 @@
       "pin_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "password_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "wallet": {
-        "clefs": 133,
+        "clefs": 1142,
         "silvers": 0,
         "golds": 0,
         "platinums": 0
@@ -296,11 +296,11 @@
           "accuracyPct": 0.5130607075615596
         },
         "osu_2327706": {
-          "score": 8025,
+          "score": 69750,
           "stars": 3.5,
-          "maxCombo": 15,
+          "maxCombo": 92,
           "medalTier": null,
-          "accuracyPct": 0.3140224217878735
+          "accuracyPct": 5.8292591199699135
         },
         "auto_dsp_full_change0214": {
           "score": 39300,
@@ -331,11 +331,11 @@
           "accuracyPct": 16.806020066889634
         },
         "osu_2610896": {
-          "score": 42075,
+          "score": 230100,
           "stars": 3.5,
-          "maxCombo": 45,
+          "maxCombo": 175,
           "medalTier": null,
-          "accuracyPct": 2.719859336567644
+          "accuracyPct": 14.87438225417029
         },
         "auto_dsp_madmans_esprit": {
           "score": 3600,
@@ -345,9 +345,9 @@
           "accuracyPct": 0.936768149882904
         },
         "osu_819709": {
-          "score": 47142,
+          "score": 58811,
           "stars": 5,
-          "maxCombo": 48,
+          "maxCombo": 67,
           "medalTier": null,
           "accuracyPct": 93.13839770818927
         },
@@ -836,6 +836,15 @@
           "accuracyPct": 93.13839770818927,
           "medalTier": null,
           "v2Clean": true
+        },
+        "2026_W53": {
+          "score": 748704,
+          "songsPlayed": 13,
+          "maxCombo": 175,
+          "stars": 2,
+          "accuracyPct": 41.0115578385854,
+          "medalTier": null,
+          "v2Clean": true
         }
       },
       "music_dna": {
@@ -861,7 +870,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-28T02:39:12.630Z"
+        "updated_at": "2026-12-28T02:54:57.513Z"
       },
       "settings": {
         "lang": "es",
@@ -876,10 +885,10 @@
         "vegas_last_spin": "",
         "gacha_pity": 0,
         "claimed_promo_friends": [],
-        "last_claimed_week": "2026_W52",
+        "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-28T02:39:12.630Z"
+      "updated_at": "2026-12-28T02:54:57.513Z"
     }
   }
 }
