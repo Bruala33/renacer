@@ -209,20 +209,40 @@
         "accuracy": 36.94343918771488,
         "date": "2026-12-27 23:54:18"
       }
+    ],
+    "auto_dsp_to_all_of_you_syd_matters_AoHFCLxTkE4": [
+      {
+        "name": "uwukawaiigatito",
+        "score": 122301,
+        "stars": 3.5,
+        "combo": 100,
+        "accuracy": 7.746433376150555,
+        "date": "2026-12-28 03:22:20"
+      }
+    ],
+    "top_one_direction_one_way_or_another_teenage_kicks": [
+      {
+        "name": "uwukawaiigatito",
+        "score": 76650,
+        "stars": 3.5,
+        "combo": 90,
+        "accuracy": 7.573070497234076,
+        "date": "2026-12-28 03:25:26"
+      }
     ]
   },
   "global": [
     {
       "name": "uwukawaiigatito",
       "player_name": "uwukawaiigatito",
-      "total_score": 1937933,
-      "clefs": 1142,
+      "total_score": 2368060,
+      "clefs": 1141,
       "medals": {
         "silvers": 0,
         "golds": 0,
         "platinums": 0
       },
-      "songs_count": 18,
+      "songs_count": 20,
       "unlocked_modes": [],
       "effects_count": 1,
       "has_password": true
@@ -249,7 +269,7 @@
     "players": [
       {
         "name": "uwukawaiigatito",
-        "score": 2400
+        "score": 432527
       }
     ]
   },
@@ -273,7 +293,7 @@
       "pin_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "password_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "wallet": {
-        "clefs": 1142,
+        "clefs": 1141,
         "silvers": 0,
         "golds": 0,
         "platinums": 0
@@ -413,6 +433,20 @@
           "maxCombo": 38,
           "medalTier": null,
           "accuracyPct": 1.2389951726581523
+        },
+        "auto_dsp_to_all_of_you_syd_matters_AoHFCLxTkE4": {
+          "score": 122301,
+          "stars": 3.5,
+          "maxCombo": 100,
+          "medalTier": "gold",
+          "accuracyPct": 7.746433376150555
+        },
+        "top_one_direction_one_way_or_another_teenage_kicks": {
+          "score": 76650,
+          "stars": 3.5,
+          "maxCombo": 90,
+          "medalTier": "gold",
+          "accuracyPct": 7.573070497234076
         }
       },
       "favorites": [],
@@ -838,8 +872,8 @@
           "v2Clean": true
         },
         "2026_W53": {
-          "score": 748704,
-          "songsPlayed": 13,
+          "score": 1178831,
+          "songsPlayed": 20,
           "maxCombo": 175,
           "stars": 2,
           "accuracyPct": 41.0115578385854,
@@ -870,7 +904,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-28T02:54:57.513Z"
+        "updated_at": "2026-12-28T03:31:13.152Z"
       },
       "settings": {
         "lang": "es",
@@ -888,7 +922,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-28T02:54:57.513Z"
+      "updated_at": "2026-12-28T03:31:13.152Z"
     }
   }
 }
