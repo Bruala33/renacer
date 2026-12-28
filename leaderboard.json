@@ -235,7 +235,7 @@
     {
       "name": "uwukawaiigatito",
       "player_name": "uwukawaiigatito",
-      "total_score": 2368060,
+      "total_score": 2420635,
       "clefs": 1141,
       "medals": {
         "silvers": 0,
@@ -269,7 +269,7 @@
     "players": [
       {
         "name": "uwukawaiigatito",
-        "score": 432527
+        "score": 485102
       }
     ]
   },
@@ -872,8 +872,8 @@
           "v2Clean": true
         },
         "2026_W53": {
-          "score": 1178831,
-          "songsPlayed": 20,
+          "score": 1231406,
+          "songsPlayed": 21,
           "maxCombo": 175,
           "stars": 2,
           "accuracyPct": 41.0115578385854,
@@ -904,7 +904,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-28T03:31:13.152Z"
+        "updated_at": "2026-12-28T07:54:44.124Z"
       },
       "settings": {
         "lang": "es",
@@ -922,7 +922,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-28T03:31:13.152Z"
+      "updated_at": "2026-12-28T07:54:44.124Z"
     }
   }
 }
