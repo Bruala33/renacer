@@ -123,11 +123,11 @@
     "osu_2647658": [
       {
         "name": "uwukawaiigatito",
-        "score": 108305,
-        "stars": 3.5,
-        "combo": 90,
-        "accuracy": 11.670445288288715,
-        "date": "2026-12-27T22:09:47.405Z"
+        "score": 1175385,
+        "stars": 4,
+        "combo": 384,
+        "accuracy": 79.29884996984258,
+        "date": "2026-12-29 03:02:11"
       }
     ],
     "auto_dsp_the_gummy_bear_song_osito_gominola_w7w59Zp8bEM": [
@@ -590,8 +590,8 @@
     {
       "name": "uwukawaiigatito",
       "player_name": "uwukawaiigatito",
-      "total_score": 4012863,
-      "clefs": 163,
+      "total_score": 5378361,
+      "clefs": 217,
       "medals": {
         "silvers": 0,
         "golds": 0,
@@ -640,12 +640,12 @@
     "clean_v2": true,
     "players": [
       {
-        "name": "Hermes",
-        "score": 2628673
+        "name": "uwukawaiigatito",
+        "score": 3442828
       },
       {
-        "name": "uwukawaiigatito",
-        "score": 2077330
+        "name": "Hermes",
+        "score": 2628673
       },
       {
         "name": "Niggerman",
@@ -912,14 +912,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T01:32:30.579Z"
+        "updated_at": "2026-12-29T03:06:30.675Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-29T01:32:30.579Z"
+      "updated_at": "2026-12-29T03:06:30.675Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -929,7 +929,7 @@
       "pin_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "password_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "wallet": {
-        "clefs": 163,
+        "clefs": 217,
         "silvers": 0,
         "golds": 0,
         "platinums": 0
@@ -1030,11 +1030,11 @@
           "accuracyPct": 78.59041652556722
         },
         "osu_2647658": {
-          "score": 108305,
-          "stars": 3.5,
-          "maxCombo": 90,
-          "medalTier": null,
-          "accuracyPct": 11.670445288288715
+          "score": 1175385,
+          "stars": 4,
+          "maxCombo": 384,
+          "medalTier": "gold",
+          "accuracyPct": 79.29884996984258
         },
         "auto_dsp_the_gummy_bear_song_osito_gominola_w7w59Zp8bEM": {
           "score": 157725,
@@ -1523,9 +1523,9 @@
           "v2Clean": true
         },
         "2026_W53": {
-          "score": 2896951,
-          "songsPlayed": 39,
-          "maxCombo": 244,
+          "score": 4262449,
+          "songsPlayed": 43,
+          "maxCombo": 384,
           "stars": 4,
           "accuracyPct": 87.43173910479449,
           "medalTier": null,
@@ -1555,7 +1555,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T01:32:30.579Z"
+        "updated_at": "2026-12-29T03:06:30.676Z"
       },
       "settings": {
         "lang": "es",
@@ -1573,7 +1573,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-29T01:32:30.579Z"
+      "updated_at": "2026-12-29T03:06:30.676Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -1836,7 +1836,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-29T01:32:30.580Z"
+        "updated_at": "2026-12-29T03:06:30.676Z"
       },
       "settings": {
         "lang": "es",
@@ -1854,7 +1854,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-29T01:32:30.580Z"
+      "updated_at": "2026-12-29T03:06:30.676Z"
     }
   }
 }
