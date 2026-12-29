@@ -912,14 +912,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T00:10:11.463Z"
+        "updated_at": "2026-12-29T01:32:30.579Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-29T00:10:11.463Z"
+      "updated_at": "2026-12-29T01:32:30.579Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -1555,7 +1555,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T00:10:11.463Z"
+        "updated_at": "2026-12-29T01:32:30.579Z"
       },
       "settings": {
         "lang": "es",
@@ -1573,7 +1573,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-29T00:10:11.463Z"
+      "updated_at": "2026-12-29T01:32:30.579Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -1836,7 +1836,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-29T00:10:11.463Z"
+        "updated_at": "2026-12-29T01:32:30.580Z"
       },
       "settings": {
         "lang": "es",
@@ -1854,7 +1854,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-29T00:10:11.463Z"
+      "updated_at": "2026-12-29T01:32:30.580Z"
     }
   }
 }
