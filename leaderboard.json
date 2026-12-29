@@ -579,6 +579,116 @@
         "accuracy": 0.38583979471019403,
         "date": "2026-12-29 13:11:14"
       }
+    ],
+    "auto_dsp_mi_sueno_pacodf": [
+      {
+        "name": "Chandler",
+        "score": 108422,
+        "stars": 0,
+        "combo": 86,
+        "accuracy": 7.028992600958057,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "top_chayanne_torero": [
+      {
+        "name": "Chandler",
+        "score": 600,
+        "stars": 0,
+        "combo": 1,
+        "accuracy": 0.03299985150066825,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "auto_dsp_un_beso_y_una_flor_nino_bravo": [
+      {
+        "name": "Chandler",
+        "score": 1464811,
+        "stars": 2,
+        "combo": 696,
+        "accuracy": 52.86103512735198,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "auto_dsp_bajo_el_islam_ultimoscruzados": [
+      {
+        "name": "Chandler",
+        "score": 133932,
+        "stars": 0,
+        "combo": 98,
+        "accuracy": 8.58025296409263,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "auto_dsp_mi_piacciono_le_nere_tonypitony_DpKunYNCUto": [
+      {
+        "name": "Chandler",
+        "score": 1335116,
+        "stars": 4,
+        "combo": 327,
+        "accuracy": 76.38356665961062,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "auto_dsp_la_vida_es_un_carnaval_celia_cruz_t8pjh1URlXs": [
+      {
+        "name": "Chandler",
+        "score": 2270834,
+        "stars": 2,
+        "combo": 374,
+        "accuracy": 56.055926724536945,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "auto_dsp_bar_mitzvah_heuss_l_enfoire_9QefJLAA_9k": [
+      {
+        "name": "Chandler",
+        "score": 936761,
+        "stars": 3,
+        "combo": 236,
+        "accuracy": 70.02726302955277,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "auto_dsp_better_off_alone_alice_deejay_Ck0LO6b6OQc": [
+      {
+        "name": "Chandler",
+        "score": 2312223,
+        "stars": 3,
+        "combo": 740,
+        "accuracy": 70.91131573499759,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "auto_dsp_super_max_f1_fans_max_verstappen_pitstop_boy_43HCYSXZ9GI": [
+      {
+        "name": "Chandler",
+        "score": 172800,
+        "stars": 0,
+        "combo": 114,
+        "accuracy": 16.576732139002807,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "auto_dsp_la_banda_criminal_ultimoscruzados_CG0dwupaiFM": [
+      {
+        "name": "Chandler",
+        "score": 616674,
+        "stars": 2,
+        "combo": 320,
+        "accuracy": 49.21285637332163,
+        "date": "2026-12-29T14:58:44.715Z"
+      }
+    ],
+    "auto_dsp_impuestos_ultimoscruzados_QGR1FMta87c": [
+      {
+        "name": "Chandler",
+        "score": 1182903,
+        "stars": 5,
+        "combo": 558,
+        "accuracy": 98.70710624275596,
+        "date": "2026-12-29T14:58:44.804Z"
+      }
     ]
   },
   "global": [
@@ -596,6 +706,21 @@
       "unlocked_modes": [],
       "effects_count": 1,
       "has_password": false
+    },
+    {
+      "name": "Chandler",
+      "player_name": "Chandler",
+      "total_score": 10535076,
+      "clefs": 2929,
+      "medals": {
+        "silvers": 1,
+        "golds": 1,
+        "platinums": 1
+      },
+      "songs_count": 11,
+      "unlocked_modes": [],
+      "effects_count": 10,
+      "has_password": true
     },
     {
       "name": "uwukawaiigatito",
@@ -679,6 +804,3834 @@
   "ear_arcade_daily": {},
   "referrals": {},
   "player_profiles": {
+    "Chandler": {
+      "player_name": "Chandler",
+      "recovery_code": "RNC-BA3706",
+      "account_token": "tok_chandler_CEDZGKNTH9DDLEEF",
+      "has_password": true,
+      "pin_hash": "d4d91881465955632d497ff4c3a18fb8",
+      "password_hash": "d4d91881465955632d497ff4c3a18fb8",
+      "wallet": {
+        "clefs": 2929,
+        "silvers": 1,
+        "golds": 1,
+        "platinums": 1
+      },
+      "unlocked_modes": {
+        "normal": true,
+        "osu_hybrid": true,
+        "locura": true
+      },
+      "unlocked_effects": [
+        "solar_inferno",
+        "supernova_burst",
+        "dragon_fire",
+        "deep_cosmos",
+        "grand_fireworks",
+        "zeus_lightning",
+        "cyber_neon",
+        "asteroid_impact",
+        "cryo_blizzard",
+        "black_hole"
+      ],
+      "active_effect": "deep_cosmos",
+      "highscores": {
+        "auto_dsp_mi_sueno_pacodf": {
+          "score": 108422,
+          "stars": 3,
+          "maxCombo": 86,
+          "medalTier": null,
+          "accuracyPct": 7.028992600958057
+        },
+        "top_chayanne_torero": {
+          "score": 600,
+          "stars": 3,
+          "maxCombo": 1,
+          "medalTier": null,
+          "accuracyPct": 0.03299985150066825
+        },
+        "auto_dsp_un_beso_y_una_flor_nino_bravo": {
+          "score": 1464811,
+          "stars": 2,
+          "maxCombo": 696,
+          "medalTier": null,
+          "accuracyPct": 52.86103512735198
+        },
+        "auto_dsp_bajo_el_islam_ultimoscruzados": {
+          "score": 133932,
+          "stars": 3,
+          "maxCombo": 98,
+          "medalTier": null,
+          "accuracyPct": 8.58025296409263
+        },
+        "auto_dsp_mi_piacciono_le_nere_tonypitony_DpKunYNCUto": {
+          "score": 1335116,
+          "stars": 4,
+          "maxCombo": 327,
+          "medalTier": null,
+          "accuracyPct": 76.38356665961062
+        },
+        "auto_dsp_la_vida_es_un_carnaval_celia_cruz_t8pjh1URlXs": {
+          "score": 2270834,
+          "stars": 2,
+          "maxCombo": 374,
+          "medalTier": null,
+          "accuracyPct": 56.055926724536945
+        },
+        "auto_dsp_bar_mitzvah_heuss_l_enfoire_9QefJLAA_9k": {
+          "score": 936761,
+          "stars": 3,
+          "maxCombo": 236,
+          "medalTier": null,
+          "accuracyPct": 70.02726302955277
+        },
+        "auto_dsp_better_off_alone_alice_deejay_Ck0LO6b6OQc": {
+          "score": 2312223,
+          "stars": 3,
+          "maxCombo": 740,
+          "medalTier": null,
+          "accuracyPct": 70.91131573499759
+        },
+        "auto_dsp_super_max_f1_fans_max_verstappen_pitstop_boy_43HCYSXZ9GI": {
+          "score": 172800,
+          "stars": 3,
+          "maxCombo": 114,
+          "medalTier": null,
+          "accuracyPct": 16.576732139002807
+        },
+        "auto_dsp_la_banda_criminal_ultimoscruzados_CG0dwupaiFM": {
+          "score": 616674,
+          "stars": 2,
+          "maxCombo": 320,
+          "medalTier": null,
+          "accuracyPct": 49.21285637332163
+        },
+        "auto_dsp_impuestos_ultimoscruzados_QGR1FMta87c": {
+          "score": 1182903,
+          "stars": 5,
+          "maxCombo": 558,
+          "medalTier": "platinum",
+          "accuracyPct": 98.70710624275596
+        }
+      },
+      "favorites": [
+        "magic_yt_8i2peB3MEpA"
+      ],
+      "favorite_records": [
+        {
+          "id": "magic_yt_8i2peB3MEpA",
+          "title": "Por culpa de Vox",
+          "artist": "Perreo Sanxe",
+          "creator": "Catálogo",
+          "source": "magic_youtube",
+          "source_name": "Tecla Mágica",
+          "thumbnail": "https://i.ytimg.com/vi/8i2peB3MEpA/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBNXoAJLYNtyuwVRHlJ4ozYF63GQw",
+          "download_url": "",
+          "direct_download_url": "",
+          "fallback_download_url": "",
+          "difficulties": [
+            {
+              "id": "magic_yt_8i2peB3MEpA_easy",
+              "name": "Fácil",
+              "stars": 2,
+              "label": "Fácil (2.0★)"
+            },
+            {
+              "id": "magic_yt_8i2peB3MEpA_medium",
+              "name": "Media",
+              "stars": 3.3,
+              "label": "Media (3.3★)"
+            },
+            {
+              "id": "magic_yt_8i2peB3MEpA_hard",
+              "name": "Difícil",
+              "stars": 4.8,
+              "label": "Difícil (4.8★)"
+            },
+            {
+              "id": "magic_yt_8i2peB3MEpA_extreme",
+              "name": "Extrema",
+              "stars": 6.7,
+              "label": "Extrema (6.7★)"
+            },
+            {
+              "id": "magic_yt_8i2peB3MEpA_impossible",
+              "name": "Imposible",
+              "stars": 8.9,
+              "label": "Imposible (8.9★)"
+            }
+          ],
+          "is_community": false,
+          "audio_url": "",
+          "addedAt": 1796155320391
+        }
+      ],
+      "playlists": [
+        {
+          "id": "pl_1796155010294",
+          "title": "Anatop at",
+          "item_count": 8,
+          "tracks": [
+            {
+              "id": "magic_yt_pgC0YqYhVnU",
+              "title": "Anotop AT",
+              "artist": "Feijoo Doble O",
+              "thumbnail": "https://i.ytimg.com/vi/pgC0YqYhVnU/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAXlW5owajr7BYZPHyt6EjBAjsL5w",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "magic_yt_7J0xFQqAMHI",
+              "title": "Estrella del Islam [MANO FIRME]",
+              "artist": "Perreo Sanxe",
+              "thumbnail": "https://i.ytimg.com/vi/7J0xFQqAMHI/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLChcIB0UWnE40TLvqJ3QH_jl8rEDw",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "magic_yt_YeWmWUjIZKg",
+              "title": "SOCIALISMO [MANO FIRME]",
+              "artist": "Perreo Sanxe",
+              "thumbnail": "https://i.ytimg.com/vi/YeWmWUjIZKg/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBw5R6-sRCaTPjVb5j7OGV6-fp3CQ",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "magic_yt_8i2peB3MEpA",
+              "title": "Por culpa de Vox",
+              "artist": "Perreo Sanxe",
+              "thumbnail": "https://i.ytimg.com/vi/8i2peB3MEpA/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBNXoAJLYNtyuwVRHlJ4ozYF63GQw",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "magic_yt_QGR1FMta87c",
+              "title": "Impuestos",
+              "artist": "Perreo Sanxe",
+              "thumbnail": "https://i.ytimg.com/vi/QGR1FMta87c/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLCxSfERXtYKvFjq5fBaVIxtw2Mprw",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "magic_yt_kU-Z94uTPuo",
+              "title": "Por la boca muere el rey [MANO FIRME]",
+              "artist": "Perreo Sanxe",
+              "thumbnail": "https://i.ytimg.com/vi/kU-Z94uTPuo/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAJlhiT6fBsl1XjT2Pr6UuFefh04w",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "magic_yt_EKm7jpvGqRA",
+              "title": "BAJO EL ISLAM [MANO FIRME]",
+              "artist": "Perreo Sanxe",
+              "thumbnail": "https://i.ytimg.com/vi/EKm7jpvGqRA/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLC0paIbOwmYjnR-itYx3e1UUf0DMg",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "magic_yt_XL4GeI4K1Xs",
+              "title": "Joderte bien la vida",
+              "artist": "Perreo Sanxe",
+              "thumbnail": "https://i.ytimg.com/vi/XL4GeI4K1Xs/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLBn-SQD8bjp7nW9b_-5056BVoq01g",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            }
+          ],
+          "source": "custom",
+          "createdAt": 1796155010294
+        },
+        {
+          "id": "yt_PLBjrW6NCxai0aX7PKVIXsWf8N1Genpq-d",
+          "title": "TODAS LAS CANCIONES",
+          "item_count": 32,
+          "tracks": [
+            {
+              "id": "2LLB9xSBFNU",
+              "title": "Perreo Sanxe - Tanto mendigo (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/2LLB9xSBFNU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "PLY3XAyVcTQ",
+              "title": "Perreo Sanxe - ALVISE VA A SANGRAR (PARTE 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/PLY3XAyVcTQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "cpYJniQ61lo",
+              "title": "DON JOSÉ - 11M",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/cpYJniQ61lo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Cm3ixsAJzc8",
+              "title": "MENORES - ERREJÓN FT. EL MONEDAS FT. P. CHURCHES - MENORES",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/Cm3ixsAJzc8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "RYYnXrTBFq4",
+              "title": "Perreo Sanxe - El secreto de las ayudas",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/RYYnXrTBFq4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "QGR1FMta87c",
+              "title": "Perreo Sanxe - Impuestos",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/QGR1FMta87c/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "vknh-VUoOrA",
+              "title": "Perreo Sanxe - Fosas (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/vknh-VUoOrA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "XL4GeI4K1Xs",
+              "title": "Perreo Sanxe - Joderte bien la vida",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/XL4GeI4K1Xs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "FYln_zbGfU4",
+              "title": "Perreo Sanxe - Cosas de gobernar (Despedida a Torrijón)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/FYln_zbGfU4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "WCZDhl1YxTc",
+              "title": "ÍÑIGO TORRIJÓN - ESNIFANDO VIDA",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/WCZDhl1YxTc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "CG0dwupaiFM",
+              "title": "Perreo Sanxe - La Banda Criminal (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/CG0dwupaiFM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "wsu79Ll0mgA",
+              "title": "ABBA-SCAL - MI VIDA (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/wsu79Ll0mgA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "yUBMGi3nyNU",
+              "title": "Transporte público, ¿Lo pillas? - parodia",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/yUBMGi3nyNU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "mmELyTiDEAw",
+              "title": "Perreo Sanxe ft. DON JOSÉ - EMPRESAS [MANO FIRME]",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/mmELyTiDEAw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "LK1x66yyYwg",
+              "title": "Perreo Sanxe - La Calle Ferraz (Parte 1) (colaboración ft. @Bytepuls3)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/LK1x66yyYwg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "xkaG_bvYWNQ",
+              "title": "Íñigo Torrijón - Voy a ser ganador! (Parte 1) (Cancelación especial del presi)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/xkaG_bvYWNQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "8i2peB3MEpA",
+              "title": "Perreo Sanxe - Por culpa de Vox",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/8i2peB3MEpA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "6B8W4K2I194",
+              "title": "Daddy Monkee - LA COCA DE JOSÉ (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/6B8W4K2I194/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "kwG8PIdLUlM",
+              "title": "Perreo Sanxe ft. DON JOSÉ - Soldadito Farlopero (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/kwG8PIdLUlM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "6UehB0yR9M4",
+              "title": "Yoli Poppins - Mami Salvaje (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/6UehB0yR9M4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "y4BjwkITtNA",
+              "title": "Patxi Lopes - Mendigo o Portavoz (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/y4BjwkITtNA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "UY29ZBXOCMU",
+              "title": "Perreo Sanxe - Hijo de Hombre (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/UY29ZBXOCMU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "a4YfyblzE7g",
+              "title": "Don Frijol ft. Perreo Sanxe - MIÉNTEME",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/a4YfyblzE7g/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "BUyD_G1trA0",
+              "title": "La Chikichusa - Esta soy yo (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/BUyD_G1trA0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "KzifZf1jCR0",
+              "title": "Peibol Churches ft. Irene Montera - SUPERMERCADO (Parte 1)",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/KzifZf1jCR0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "oAlJ3gP1Z6Q",
+              "title": "Perreo Sanxe ft. Vergoña Gomes (Aka El Bello Y La Bego) - Hay algo nuevo",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/oAlJ3gP1Z6Q/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "7J0xFQqAMHI",
+              "title": "Perreo Sanxe - Estrella del Islam [MANO FIRME]",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/7J0xFQqAMHI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "kNzzZRdSgHA",
+              "title": "Perreo Sanxe - Uno más uno [MANO FIRME]",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/kNzzZRdSgHA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "jMgOWiuVQ0s",
+              "title": "Perreo Sanxe - Mascarillas [MANO FIRME]",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/jMgOWiuVQ0s/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "EKm7jpvGqRA",
+              "title": "Perreo Sanxe - BAJO EL ISLAM [MANO FIRME]",
+              "artist": "Ultimoscruzados",
+              "thumbnail": "https://i.ytimg.com/vi/EKm7jpvGqRA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "magic_yt_pgC0YqYhVnU",
+              "title": "Anotop AT",
+              "artist": "Feijoo Doble O",
+              "thumbnail": "https://i.ytimg.com/vi/pgC0YqYhVnU/hq720.jpg?sqp=-oaymwEcCNAFEJQDSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLAXlW5owajr7BYZPHyt6EjBAjsL5w",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "magic_yt_L-61Ue0Tgz8",
+              "title": "Feijoo Doble O (original)",
+              "artist": "Anotop AT",
+              "thumbnail": "https://i.ytimg.com/vi/L-61Ue0Tgz8/hqdefault.jpg?sqp=-oaymwE2COADEI4CSFXyq4qpAygIARUAAIhCGAFwAcABBvABAfgBxgaAAuADigIMCAAQARhPIFIoZTAP&rs=AOn4CLBIVCRNkMxNDciUxRXLLnNtC80IEg",
+              "source": "magic_youtube",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            }
+          ],
+          "source": "youtube",
+          "createdAt": 1796155467322
+        },
+        {
+          "id": "yt_PLPE-TjPwtO1_8G631dLrOSR-_MEeoCcED",
+          "title": "Rally",
+          "item_count": 167,
+          "tracks": [
+            {
+              "id": "D_QLxj8jCF0",
+              "title": "Seven Nation Army",
+              "artist": "The White Stripes",
+              "thumbnail": "https://i.ytimg.com/vi/D_QLxj8jCF0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "fsxVo6WqI8w",
+              "title": "Ladilla Rusa - KITT y los coches del pasado (feat. Joan Colomo & Los Ganglios) (VIDEOCLIP oficial)",
+              "artist": "Ladilla Rusa",
+              "thumbnail": "https://i.ytimg.com/vi/fsxVo6WqI8w/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "t7pLT70PmPU",
+              "title": "MY NAME IS ALLIGATOR.. MY NAME IS CROCODILO...[FULL SONG]",
+              "artist": "ZerPyx",
+              "thumbnail": "https://i.ytimg.com/vi/t7pLT70PmPU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "WK5Xe1SK0r8",
+              "title": "Human Fly",
+              "artist": "The Cramps",
+              "thumbnail": "https://i.ytimg.com/vi/WK5Xe1SK0r8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "g5P4b5rNfRc",
+              "title": "ARNON ft. Killua - Te Molla (Lyrics)",
+              "artist": "xooxo",
+              "thumbnail": "https://i.ytimg.com/vi/g5P4b5rNfRc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "77zog6Up_Yg",
+              "title": "Barbie Girl",
+              "artist": "Aqua",
+              "thumbnail": "https://i.ytimg.com/vi/77zog6Up_Yg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "bpGJqJ53oEc",
+              "title": "The Business",
+              "artist": "Tiësto",
+              "thumbnail": "https://i.ytimg.com/vi/bpGJqJ53oEc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "iwBIdjb_vI8",
+              "title": "Los Inyecto En España (feat. elxokas)",
+              "artist": "Jaimillo",
+              "thumbnail": "https://i.ytimg.com/vi/iwBIdjb_vI8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "uWoLkOQreNY",
+              "title": "Pikete Espacial",
+              "artist": "cecilioge",
+              "thumbnail": "https://i.ytimg.com/vi/uWoLkOQreNY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "RPyG8YJBjp4",
+              "title": "Mentirosa",
+              "artist": "Grupo Rafaga",
+              "thumbnail": "https://i.ytimg.com/vi/RPyG8YJBjp4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Atgl-FD0LPA",
+              "title": "El Nano",
+              "artist": "Melendi",
+              "thumbnail": "https://i.ytimg.com/vi/Atgl-FD0LPA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "UjqXKgk5b18",
+              "title": "Residente, Dillon Francis - Sexo (Official Video) ft. iLe",
+              "artist": "Residente",
+              "thumbnail": "https://i.ytimg.com/vi/UjqXKgk5b18/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "hLHZVWjMnqM",
+              "title": "Mi Sueño",
+              "artist": "Pacodf - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/hLHZVWjMnqM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "eJsAp01mKC0",
+              "title": "CHEKI",
+              "artist": "Los Diozes - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/eJsAp01mKC0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "DpKunYNCUto",
+              "title": "MI PIACCIONO LE NERE",
+              "artist": "TonyPitony",
+              "thumbnail": "https://i.ytimg.com/vi/DpKunYNCUto/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "rY0WxgSXdEE",
+              "title": "Queen - Another One Bites the Dust (Official Video Remastered)",
+              "artist": "Queen Official",
+              "thumbnail": "https://i.ytimg.com/vi/rY0WxgSXdEE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "BGRjgrxIYi8",
+              "title": "Can't Take My Eyes Off You",
+              "artist": "BOYS TOWN GANG - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/BGRjgrxIYi8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "peLRPSCeppI",
+              "title": "Moth To A Flame",
+              "artist": "Swedish House Mafia",
+              "thumbnail": "https://i.ytimg.com/vi/peLRPSCeppI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "G9nSEkDx_o4",
+              "title": "El Cant dels Maulets",
+              "artist": "Obrint Pas",
+              "thumbnail": "https://i.ytimg.com/vi/G9nSEkDx_o4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "_wzDmQQz2NU",
+              "title": "Búscate un hombre que te quiera",
+              "artist": "El Arrebato",
+              "thumbnail": "https://i.ytimg.com/vi/_wzDmQQz2NU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "3u0AZ0M0YPU",
+              "title": "Sabes Una Cosa",
+              "artist": "OficialLuisMiguel",
+              "thumbnail": "https://i.ytimg.com/vi/3u0AZ0M0YPU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "eRGnfGhdBxc",
+              "title": "Bonito",
+              "artist": "Jarabe de Palo (Oficial)",
+              "thumbnail": "https://i.ytimg.com/vi/eRGnfGhdBxc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Psy1h-mDd_E",
+              "title": "Lágrimas de Amor",
+              "artist": "Camela",
+              "thumbnail": "https://i.ytimg.com/vi/Psy1h-mDd_E/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "P-IHYOpI3gc",
+              "title": "Rhythm Is a Dancer (7\" Edit)",
+              "artist": "SNAP!",
+              "thumbnail": "https://i.ytimg.com/vi/P-IHYOpI3gc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "X6ENY1ekGUg",
+              "title": "Devuelveme La Vida",
+              "artist": "Bustamante",
+              "thumbnail": "https://i.ytimg.com/vi/X6ENY1ekGUg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "9QefJLAA_9k",
+              "title": "Bar-Mitzvah",
+              "artist": "Heuss L'Enfoiré",
+              "thumbnail": "https://i.ytimg.com/vi/9QefJLAA_9k/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "2FXe0SeuHGg",
+              "title": "Pedrito Pica Piedras",
+              "artist": "EL JINCHO LA GENTE FUERTE",
+              "thumbnail": "https://i.ytimg.com/vi/2FXe0SeuHGg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "_PIIJuw-Evs",
+              "title": "Cuando zarpa el amor",
+              "artist": "Camela",
+              "thumbnail": "https://i.ytimg.com/vi/_PIIJuw-Evs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "jrI9zLeuizE",
+              "title": "Sarà perché ti amo",
+              "artist": "Ricchi e Poveri Official",
+              "thumbnail": "https://i.ytimg.com/vi/jrI9zLeuizE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "oz0Oz5tBOg8",
+              "title": "MONTERO (Call Me By Your Name)",
+              "artist": "Lil Nas X",
+              "thumbnail": "https://i.ytimg.com/vi/oz0Oz5tBOg8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "jPe0bX_GtBo",
+              "title": "INDUSTRY BABY",
+              "artist": "Lil Nas X",
+              "thumbnail": "https://i.ytimg.com/vi/jPe0bX_GtBo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "lygg5Ju0nNU",
+              "title": "We No Speak Americano (Original Mix)",
+              "artist": "Yolanda Becool",
+              "thumbnail": "https://i.ytimg.com/vi/lygg5Ju0nNU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "LECvZ1GUweY",
+              "title": "La Gozadera",
+              "artist": "Gente De Zona",
+              "thumbnail": "https://i.ytimg.com/vi/LECvZ1GUweY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "HN6ACmknaiw",
+              "title": "La Dueña del Swing",
+              "artist": "Los Hermanos Rosario",
+              "thumbnail": "https://i.ytimg.com/vi/HN6ACmknaiw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "lHNMxIUR5pY",
+              "title": "Lobo hombre en París (Versión EP)",
+              "artist": "La Unión",
+              "thumbnail": "https://i.ytimg.com/vi/lHNMxIUR5pY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "NNiTxUEnmKI",
+              "title": "The Final Countdown",
+              "artist": "Europe",
+              "thumbnail": "https://i.ytimg.com/vi/NNiTxUEnmKI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "t8pjh1URlXs",
+              "title": "La Vida Es Un Carnaval",
+              "artist": "Celia Cruz",
+              "thumbnail": "https://i.ytimg.com/vi/t8pjh1URlXs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "2gsmZ-UZAA4",
+              "title": "Un Beso Y Una Flor (Remastered 2016)",
+              "artist": "Nino Bravo Oficial",
+              "thumbnail": "https://i.ytimg.com/vi/2gsmZ-UZAA4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "fEy_NhQN9-Y",
+              "title": "Salomé",
+              "artist": "Chayanne",
+              "thumbnail": "https://i.ytimg.com/vi/fEy_NhQN9-Y/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "DOpkjrg5JOw",
+              "title": "Escándalo",
+              "artist": "RAPHAEL",
+              "thumbnail": "https://i.ytimg.com/vi/DOpkjrg5JOw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "AqLzUdtir_s",
+              "title": "Moustache",
+              "artist": "Twin Twin - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/AqLzUdtir_s/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Qbx3KuZWyo0",
+              "title": "Aquí No Hay Playa",
+              "artist": "The Refrescos - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/Qbx3KuZWyo0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Gxk9OcrdMkk",
+              "title": "Un Velero Llamado Libertad",
+              "artist": "Jose Luis Perales Oficial",
+              "thumbnail": "https://i.ytimg.com/vi/Gxk9OcrdMkk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "VWG3npfEoHo",
+              "title": "I Heard It Through The Grapevine (Single Version)",
+              "artist": "Marvin Gaye",
+              "thumbnail": "https://i.ytimg.com/vi/VWG3npfEoHo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "f37dgOF3I6o",
+              "title": "Sera Porque Te Amo",
+              "artist": "Ricchi e Poveri Official",
+              "thumbnail": "https://i.ytimg.com/vi/f37dgOF3I6o/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "jkBTAfk5OF8",
+              "title": "El Gato Volador",
+              "artist": "cracker jack - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/jkBTAfk5OF8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "6kL0OqgGyQg",
+              "title": "Holding Out For A Hero",
+              "artist": "Bonnie Tyler",
+              "thumbnail": "https://i.ytimg.com/vi/6kL0OqgGyQg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "__1vc2me7yk",
+              "title": "Moskau",
+              "artist": "Dschinghis Khan",
+              "thumbnail": "https://i.ytimg.com/vi/__1vc2me7yk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "b5EZp76Oxhw",
+              "title": "Brother Louie",
+              "artist": "Modern Talking Offiziell",
+              "thumbnail": "https://i.ytimg.com/vi/b5EZp76Oxhw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Y2_hKPShcpY",
+              "title": "Rasputin",
+              "artist": "Majestic",
+              "thumbnail": "https://i.ytimg.com/vi/Y2_hKPShcpY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "wXInjHHdAas",
+              "title": "Carabirubi",
+              "artist": "El Fary",
+              "thumbnail": "https://i.ytimg.com/vi/wXInjHHdAas/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "bFk5pCNgY3I",
+              "title": "Enrique y Ana - Súper disco chino (Retrato en vivo, 1981)",
+              "artist": "Canal Nostalgia",
+              "thumbnail": "https://i.ytimg.com/vi/bFk5pCNgY3I/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "MhzjE9hZhrE",
+              "title": "Taki Taki",
+              "artist": "DJ Snake",
+              "thumbnail": "https://i.ytimg.com/vi/MhzjE9hZhrE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "YIOR6ZGNGKw",
+              "title": "Comerranas (En Directo)",
+              "artist": "Seguridad Social - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/YIOR6ZGNGKw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "0_Txg5fRRkU",
+              "title": "Chiquilla",
+              "artist": "Seguridad Social - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/0_Txg5fRRkU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "As9b3wXQXNI",
+              "title": "Quiero tener tu presencia",
+              "artist": "Seguridad Social - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/As9b3wXQXNI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "rx6yp1QnC-8",
+              "title": "La Vaca",
+              "artist": "Mala Fe",
+              "thumbnail": "https://i.ytimg.com/vi/rx6yp1QnC-8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "kiLhFwlUVYs",
+              "title": "Melina",
+              "artist": "Camilo Sesto",
+              "thumbnail": "https://i.ytimg.com/vi/kiLhFwlUVYs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "29j07fkzoBg",
+              "title": "Vivir Así Es Morir de Amor",
+              "artist": "Camilo Sesto",
+              "thumbnail": "https://i.ytimg.com/vi/29j07fkzoBg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "i5_asj1BGFs",
+              "title": "Sweet Dreams (Are Made of This)",
+              "artist": "Eurythmics",
+              "thumbnail": "https://i.ytimg.com/vi/i5_asj1BGFs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "5t3GGG5pSkQ",
+              "title": "Mari Carmen",
+              "artist": "La Pegatina",
+              "thumbnail": "https://i.ytimg.com/vi/5t3GGG5pSkQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "htzljEZv7P4",
+              "title": "Cien gaviotas",
+              "artist": "Duncan Dhu",
+              "thumbnail": "https://i.ytimg.com/vi/htzljEZv7P4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "myW8YuosTq4",
+              "title": "Para No Verte Más",
+              "artist": "La Mosca Oficial",
+              "thumbnail": "https://i.ytimg.com/vi/myW8YuosTq4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "SHYUkAthMN0",
+              "title": "La Cucaracha",
+              "artist": "The Mariachis - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/SHYUkAthMN0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "WCQuf90qf9U",
+              "title": "La Bomba",
+              "artist": "King Africa - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/WCQuf90qf9U/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "7fwUH0oRmkQ",
+              "title": "La Camisa Negra",
+              "artist": "Juanes",
+              "thumbnail": "https://i.ytimg.com/vi/7fwUH0oRmkQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "sOS-0OO3THI",
+              "title": "𝙏𝙄𝙉 𝙏𝘼𝙉 - 𝙀𝙡 𝙋𝙖𝙣𝙖𝙙𝙚𝙧𝙤 (𝙡𝙚𝙩𝙧𝙖) 🍞",
+              "artist": "🍒𝘿𝙖𝙣𝙩𝙭 🍒",
+              "thumbnail": "https://i.ytimg.com/vi/sOS-0OO3THI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "CGms1r5hqdA",
+              "title": "Mexican Hat Dance (Jarabe Tapatio)",
+              "artist": "The Mariachis - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/CGms1r5hqdA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Qmb8P8Yy3pQ",
+              "title": "Que se mueran los feos",
+              "artist": "Los Sirex - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/Qmb8P8Yy3pQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "AW_mCLeNkrI",
+              "title": "Down Under (feat. Colin Hay)",
+              "artist": "Luude",
+              "thumbnail": "https://i.ytimg.com/vi/AW_mCLeNkrI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "VcNFJE6k2_Q",
+              "title": "Take My Breath (Single Version)",
+              "artist": "The Weeknd",
+              "thumbnail": "https://i.ytimg.com/vi/VcNFJE6k2_Q/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "ltrMfT4Qz5Y",
+              "title": "Kenny Loggins - Footloose (Official Video)",
+              "artist": "Kenny Loggins",
+              "thumbnail": "https://i.ytimg.com/vi/ltrMfT4Qz5Y/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "UUD2qCazRY4",
+              "title": "Abusadora",
+              "artist": "Oro Solido",
+              "thumbnail": "https://i.ytimg.com/vi/UUD2qCazRY4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "ssOtmdQatGQ",
+              "title": "Kulikitaka",
+              "artist": "Toño Rosario",
+              "thumbnail": "https://i.ytimg.com/vi/ssOtmdQatGQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "M4RPilz6WlY",
+              "title": "For Elise",
+              "artist": "Saint Motel",
+              "thumbnail": "https://i.ytimg.com/vi/M4RPilz6WlY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "iQEpTa3VqLU",
+              "title": "Daddy Cool",
+              "artist": "Boney M.",
+              "thumbnail": "https://i.ytimg.com/vi/iQEpTa3VqLU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "gpRxyIPqVDw",
+              "title": "Sacrifice",
+              "artist": "The Weeknd",
+              "thumbnail": "https://i.ytimg.com/vi/gpRxyIPqVDw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "GJLcuCsuFYI",
+              "title": "Tranquilísimo",
+              "artist": "ISRAEL B",
+              "thumbnail": "https://i.ytimg.com/vi/GJLcuCsuFYI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "YFQC3_fC6i4",
+              "title": "La flaca",
+              "artist": "Jarabe de Palo (Oficial)",
+              "thumbnail": "https://i.ytimg.com/vi/YFQC3_fC6i4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "24Ur9iVgz1o",
+              "title": "La Madre de Jose",
+              "artist": "El Canto del Loco",
+              "thumbnail": "https://i.ytimg.com/vi/24Ur9iVgz1o/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "dDnaSdkXSuI",
+              "title": "Devuélveme a mi chica",
+              "artist": "Hombres G",
+              "thumbnail": "https://i.ytimg.com/vi/dDnaSdkXSuI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "2ElM5Q2ydfo",
+              "title": "La taberna del Buda",
+              "artist": "Café Quijano",
+              "thumbnail": "https://i.ytimg.com/vi/2ElM5Q2ydfo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "RmHmeTAsVkU",
+              "title": "La Lola",
+              "artist": "Café Quijano",
+              "thumbnail": "https://i.ytimg.com/vi/RmHmeTAsVkU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "6n-hB8sJGpQ",
+              "title": "Chiki Chiki",
+              "artist": "Chikilicuatre - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/6n-hB8sJGpQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "T8gzgj6W7UA",
+              "title": "Tu Calorro",
+              "artist": "Estopa",
+              "thumbnail": "https://i.ytimg.com/vi/T8gzgj6W7UA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "QguqESND8pk",
+              "title": "Como Camarón",
+              "artist": "Estopa",
+              "thumbnail": "https://i.ytimg.com/vi/QguqESND8pk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "6LOuvYpwYvU",
+              "title": "Apatrullando la Ciudad",
+              "artist": "El Fary",
+              "thumbnail": "https://i.ytimg.com/vi/6LOuvYpwYvU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "vswWty0yfFg",
+              "title": "Ataque Preventivo de la URSS",
+              "artist": "Polansky y El Ardor - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/vswWty0yfFg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "tYclh6A0G9g",
+              "title": "Bailando por Ahi",
+              "artist": "JuanMagan",
+              "thumbnail": "https://i.ytimg.com/vi/tYclh6A0G9g/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "k4rfWBAhNdY",
+              "title": "La Mujer del Pelotero",
+              "artist": "Baby Lores",
+              "thumbnail": "https://i.ytimg.com/vi/k4rfWBAhNdY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "NruQh0QDTTM",
+              "title": "Be My Lover",
+              "artist": "La Bouche",
+              "thumbnail": "https://i.ytimg.com/vi/NruQh0QDTTM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "79XCNh-Rcs8",
+              "title": "4K",
+              "artist": "ElAlfaElJefeTV",
+              "thumbnail": "https://i.ytimg.com/vi/79XCNh-Rcs8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Q-bQ-_ggx1I",
+              "title": "La Chica Del Bikini Azul",
+              "artist": "OficialLuisMiguel",
+              "thumbnail": "https://i.ytimg.com/vi/Q-bQ-_ggx1I/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "JR58lSdabw8",
+              "title": "Singapur",
+              "artist": "ElAlfaElJefeTV",
+              "thumbnail": "https://i.ytimg.com/vi/JR58lSdabw8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Eht9W25tDZo",
+              "title": "Scatman (ski-ba-bop-ba-dop-bop)",
+              "artist": "Scatman John Official YouTube Channel",
+              "thumbnail": "https://i.ytimg.com/vi/Eht9W25tDZo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "5mHzaIehRTE",
+              "title": "Lay All Your Love On Me",
+              "artist": "ABBA",
+              "thumbnail": "https://i.ytimg.com/vi/5mHzaIehRTE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "ltjio4AM2uw",
+              "title": "Let's Groove",
+              "artist": "Earth Wind & Fire",
+              "thumbnail": "https://i.ytimg.com/vi/ltjio4AM2uw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "c1ZCYY-4lAM",
+              "title": "Cheri Cheri Lady",
+              "artist": "Modern Talking Offiziell",
+              "thumbnail": "https://i.ytimg.com/vi/c1ZCYY-4lAM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "XzNWRmqibNE",
+              "title": "Smooth Criminal (2012 Remaster)",
+              "artist": "Michael Jackson",
+              "thumbnail": "https://i.ytimg.com/vi/XzNWRmqibNE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "W_dDNNEdIJg",
+              "title": "Stayin' Alive (From \"Saturday Night Fever\" Soundtrack)",
+              "artist": "beegees",
+              "thumbnail": "https://i.ytimg.com/vi/W_dDNNEdIJg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "dEOmR6b0IqM",
+              "title": "What Is Love (7\" Mix)",
+              "artist": "Haddaway Channel",
+              "thumbnail": "https://i.ytimg.com/vi/dEOmR6b0IqM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "XvDw0LXZCNI",
+              "title": "En algún lugar",
+              "artist": "Duncan Dhu",
+              "thumbnail": "https://i.ytimg.com/vi/XvDw0LXZCNI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "xDR2YZl8PFc",
+              "title": "Bulería",
+              "artist": "David Bisbal",
+              "thumbnail": "https://i.ytimg.com/vi/xDR2YZl8PFc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Ck0LO6b6OQc",
+              "title": "Better Off Alone",
+              "artist": "Alice Deejay",
+              "thumbnail": "https://i.ytimg.com/vi/Ck0LO6b6OQc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "79OxD7KNlYw",
+              "title": "Vivir Mi Vida",
+              "artist": "Marc Anthony",
+              "thumbnail": "https://i.ytimg.com/vi/79OxD7KNlYw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "t_M5BS6-H6s",
+              "title": "A Dios Le Pido",
+              "artist": "Juanes",
+              "thumbnail": "https://i.ytimg.com/vi/t_M5BS6-H6s/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "qm88-bWUP2g",
+              "title": "Ahora Te Puedes Marchar",
+              "artist": "OficialLuisMiguel",
+              "thumbnail": "https://i.ytimg.com/vi/qm88-bWUP2g/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "fs8VmUQzw-s",
+              "title": "No Soy Un Superman",
+              "artist": "Bustamante",
+              "thumbnail": "https://i.ytimg.com/vi/fs8VmUQzw-s/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "d-4hcL6S57s",
+              "title": "Caminando por la vida",
+              "artist": "Melendi",
+              "thumbnail": "https://i.ytimg.com/vi/d-4hcL6S57s/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "mT85tgDdG5A",
+              "title": "Vino Tinto",
+              "artist": "Estopa",
+              "thumbnail": "https://i.ytimg.com/vi/mT85tgDdG5A/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "TxcmdhjmnEE",
+              "title": "Old Town Road (Remix)",
+              "artist": "Lil Nas X",
+              "thumbnail": "https://i.ytimg.com/vi/TxcmdhjmnEE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "lYBUbBu4W08",
+              "title": "Never Gonna Give You Up",
+              "artist": "Rick Astley",
+              "thumbnail": "https://i.ytimg.com/vi/lYBUbBu4W08/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "KSMCybhA8ho",
+              "title": "Infinity 2008 (Klaas Vocal Edit)",
+              "artist": "Guru Josh Project - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/KSMCybhA8ho/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "kYnsdmcaPDk",
+              "title": "camela lágrimas de amor (lágrimas de amor 1994)",
+              "artist": "fandecamela",
+              "thumbnail": "https://i.ytimg.com/vi/kYnsdmcaPDk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "KIQhHnw9wkU",
+              "title": "Boney M - Rasputin (Single Version - 1992 Overdub Version) [HQ]",
+              "artist": "Aaron Evans' Music Archive",
+              "thumbnail": "https://i.ytimg.com/vi/KIQhHnw9wkU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "aZbQpz9FP4A",
+              "title": "EL CHOMBO  El Gato Volador",
+              "artist": "Gaston Alvarado",
+              "thumbnail": "https://i.ytimg.com/vi/aZbQpz9FP4A/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "kv2Qrgf0BeI",
+              "title": "Сто-Личный Она-Нас - Капибара - Capybara (Official audio)",
+              "artist": "Rhymes Music",
+              "thumbnail": "https://i.ytimg.com/vi/kv2Qrgf0BeI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Dx109NiOsH4",
+              "title": "Y.M.C.A.",
+              "artist": "The Minions - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/Dx109NiOsH4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "jofNR_WkoCE",
+              "title": "Ylvis - The Fox (What Does The Fox Say?) [Official music video HD]",
+              "artist": "TVNorge",
+              "thumbnail": "https://i.ytimg.com/vi/jofNR_WkoCE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "VOH_ohHlPK8",
+              "title": "Osito Gominola  yo soy tu gominola español",
+              "artist": "Ted Zetero Rock N Pop",
+              "thumbnail": "https://i.ytimg.com/vi/VOH_ohHlPK8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "NFSyl3pwa-A",
+              "title": "La Pegatina - Mari Carmen (videoclip oficial)",
+              "artist": "La Pegatina",
+              "thumbnail": "https://i.ytimg.com/vi/NFSyl3pwa-A/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "lJNtNOC81oA",
+              "title": "MI GRAN NOCHE de Raphael en la película DIGAN LO QUE DIGAN de Mario Camus",
+              "artist": "Tráilers Españoles",
+              "thumbnail": "https://i.ytimg.com/vi/lJNtNOC81oA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "GBw8-_INgrU",
+              "title": "El Canto del Loco - La Madre De Jose",
+              "artist": "El Canto del Loco",
+              "thumbnail": "https://i.ytimg.com/vi/GBw8-_INgrU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "AZkpKxMPFO0",
+              "title": "HOMBRES G - Voy A Pasármelo Bien (Videoclip)",
+              "artist": "Hombres G",
+              "thumbnail": "https://i.ytimg.com/vi/AZkpKxMPFO0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "gra-sIV1n4U",
+              "title": "David Bisbal - Ave María",
+              "artist": "David Bisbal",
+              "thumbnail": "https://i.ytimg.com/vi/gra-sIV1n4U/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "7Vn3UKk5Ykg",
+              "title": "Melendi - Sé lo que hicisteis (Videoclip Oficial)",
+              "artist": "Melendi",
+              "thumbnail": "https://i.ytimg.com/vi/7Vn3UKk5Ykg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "f41rIgQF-Mw",
+              "title": "Melendi - Barbie de extrarradio (Videoclip Oficial)",
+              "artist": "Melendi",
+              "thumbnail": "https://i.ytimg.com/vi/f41rIgQF-Mw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "lBztnahrOFw",
+              "title": "Ricky Martin - La Mordidita (Official Video) ft. Yotuel",
+              "artist": "Ricky Martin",
+              "thumbnail": "https://i.ytimg.com/vi/lBztnahrOFw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "GxQjx7FkmNA",
+              "title": "Fito & Fitipaldis - Soldadito marinero (Videoclip oficial)",
+              "artist": "Fito&Fitipaldis",
+              "thumbnail": "https://i.ytimg.com/vi/GxQjx7FkmNA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "n8F55puGHIs",
+              "title": "Ricky Martin - Livin' la Vida Loca (Official Video - Spanish)",
+              "artist": "Ricky Martin",
+              "thumbnail": "https://i.ytimg.com/vi/n8F55puGHIs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "wECwsE4yNSQ",
+              "title": "Estopa - La Raja de Tu Falda (Videoclip) (En Directo)",
+              "artist": "Estopa",
+              "thumbnail": "https://i.ytimg.com/vi/wECwsE4yNSQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "UpzDkJ6Ldk4",
+              "title": "Fernando Esteso - La Ramona",
+              "artist": "TarragonaMusic",
+              "thumbnail": "https://i.ytimg.com/vi/UpzDkJ6Ldk4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "ZjyH9s72plk",
+              "title": "Amador Rivas - Mandanga Style",
+              "artist": "ClubDeLQSA",
+              "thumbnail": "https://i.ytimg.com/vi/ZjyH9s72plk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "71sqkgaUncI",
+              "title": "Lucenzo And Don Omar Danza Kuduro",
+              "artist": "MagicRecordsPoland",
+              "thumbnail": "https://i.ytimg.com/vi/71sqkgaUncI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "fPO76Jlnz6c",
+              "title": "Coolio - Gangsta's Paradise (feat. L.V.) [Video Musical Oficial]",
+              "artist": "Tommy Boy",
+              "thumbnail": "https://i.ytimg.com/vi/fPO76Jlnz6c/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "r2g0pM3PMNQ",
+              "title": "Jarabe De Palo - La Flaca (Videoclip Oficial 4K)",
+              "artist": "Jarabe de Palo (Oficial)",
+              "thumbnail": "https://i.ytimg.com/vi/r2g0pM3PMNQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "iuJDhFRDx9M",
+              "title": "Tokyo Drift - Teriyaki Boyz [ MUSIC VIDEO ] HD",
+              "artist": "Master ZX",
+              "thumbnail": "https://i.ytimg.com/vi/iuJDhFRDx9M/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "fBrX8ym3dBM",
+              "title": "Maná - Clavado En Un Bar (Video Oficial)",
+              "artist": "OficialMana",
+              "thumbnail": "https://i.ytimg.com/vi/fBrX8ym3dBM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "zzIOxHIZEis",
+              "title": "Sufre mamón, devuélveme a mi chica - Hombres G (Videoclip)",
+              "artist": "DonMillonety",
+              "thumbnail": "https://i.ytimg.com/vi/zzIOxHIZEis/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "Y4Dn0daVEYA",
+              "title": "Apatrullando La Ciudad",
+              "artist": "El Fary",
+              "thumbnail": "https://i.ytimg.com/vi/Y4Dn0daVEYA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "oq9HlVE86OA",
+              "title": "Melendi - El Nano (Videoclip Oficial)",
+              "artist": "Melendi",
+              "thumbnail": "https://i.ytimg.com/vi/oq9HlVE86OA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "JmP89cIGJZM",
+              "title": "Estopa - Como Camaron (Videoclip)",
+              "artist": "Estopa",
+              "thumbnail": "https://i.ytimg.com/vi/JmP89cIGJZM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "nNK54e3fM-U",
+              "title": "Sade - Smooth Operator, Single Version (1994) with (lyrics)",
+              "artist": "hashbury09",
+              "thumbnail": "https://i.ytimg.com/vi/nNK54e3fM-U/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "GuZzuQvv7uc",
+              "title": "Chayanne - Torero",
+              "artist": "Chayanne",
+              "thumbnail": "https://i.ytimg.com/vi/GuZzuQvv7uc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "9jK-NcRmVcw",
+              "title": "Europe - The Final Countdown (Official Video)",
+              "artist": "Europe",
+              "thumbnail": "https://i.ytimg.com/vi/9jK-NcRmVcw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "ZhIsAZO5gl0",
+              "title": "Kiss - I Was Made For Lovin' You",
+              "artist": "KISS",
+              "thumbnail": "https://i.ytimg.com/vi/ZhIsAZO5gl0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "hyJ8-LFv2uw",
+              "title": "Manolo Escobar - El Porompompero (con letra - lyrics video)",
+              "artist": "Canciones para el Recuerdo",
+              "thumbnail": "https://i.ytimg.com/vi/hyJ8-LFv2uw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "8BP-P7HEXMk",
+              "title": "Ok",
+              "artist": "TOMMY CASH",
+              "thumbnail": "https://i.ytimg.com/vi/8BP-P7HEXMk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "FWU2d0AbcYo",
+              "title": "tetas - rickyedit (canción filtrada)",
+              "artist": "filtradagus",
+              "thumbnail": "https://i.ytimg.com/vi/FWU2d0AbcYo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "9bZkp7q19f0",
+              "title": "PSY - GANGNAM STYLE(강남스타일) M/V",
+              "artist": "officialpsy",
+              "thumbnail": "https://i.ytimg.com/vi/9bZkp7q19f0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "o6aJJ6Q5zhg",
+              "title": "TOMMY CASH - ESPRESSO MACCHIATO (Eurovision 2025 Winner)",
+              "artist": "TOMMY CASH",
+              "thumbnail": "https://i.ytimg.com/vi/o6aJJ6Q5zhg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "9sg-A-eS6Ig",
+              "title": "Enrique Iglesias - SUBEME LA RADIO (Official Video) ft. Descemer Bueno, Zion & Lennox",
+              "artist": "Enrique Iglesias",
+              "thumbnail": "https://i.ytimg.com/vi/9sg-A-eS6Ig/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "ECZ7p_YyRao",
+              "title": "ISRAEL B, C. TANGANA, LOWLIGHT - TRANQUILISIMO",
+              "artist": "ISRAEL B",
+              "thumbnail": "https://i.ytimg.com/vi/ECZ7p_YyRao/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "WPiEbYSF9kE",
+              "title": "Elvis Crespo - Suavemente",
+              "artist": "Elvis Crespo",
+              "thumbnail": "https://i.ytimg.com/vi/WPiEbYSF9kE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "NFkI-zxZlHo",
+              "title": "EL FARY -EL TORITO GUAPO",
+              "artist": "Julio pita souto",
+              "thumbnail": "https://i.ytimg.com/vi/NFkI-zxZlHo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "43HCYSXZ9GI",
+              "title": "Pitstop Boys - Super Max  F1 fans Max Verstappen (originele video)",
+              "artist": "Pitstop Boys",
+              "thumbnail": "https://i.ytimg.com/vi/43HCYSXZ9GI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "gT2wY0DjYGo",
+              "title": "Joost Klein - Europapa | Netherlands 🇳🇱 | Official Music Video | Eurovision 2024",
+              "artist": "Eurovision Song Contest",
+              "thumbnail": "https://i.ytimg.com/vi/gT2wY0DjYGo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "ZBJCgrrQhx4",
+              "title": "Pitstop Boys  - Super Max! Yo Hé, Yo Hó! (originele video)",
+              "artist": "Pitstop Boys",
+              "thumbnail": "https://i.ytimg.com/vi/ZBJCgrrQhx4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "334TJQjBVpA",
+              "title": "Miguel Bosé - Amante bandido - MTV Unplugged (Videoclip Oficial)",
+              "artist": "Miguel Bosé",
+              "thumbnail": "https://i.ytimg.com/vi/334TJQjBVpA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "0Y2PPxrBJt8",
+              "title": "Fernando Alonso",
+              "artist": "Carte Blanq",
+              "thumbnail": "https://i.ytimg.com/vi/0Y2PPxrBJt8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "E6pp2NDiido",
+              "title": "3. Renato al aparato-Gilipollas",
+              "artist": "Renato Al Aparato",
+              "thumbnail": "https://i.ytimg.com/vi/E6pp2NDiido/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "nYnLVWXmRm8",
+              "title": "La Oreja de Van Gogh - Rosas (Vídeo Oficial)",
+              "artist": "La Oreja de Van Gogh",
+              "thumbnail": "https://i.ytimg.com/vi/nYnLVWXmRm8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "NWMRx4G9zjo",
+              "title": "EL CUARTETO DE IBAI (Versión Oficial) ft. Lucas Requena & ortoPilot",
+              "artist": "Ibai",
+              "thumbnail": "https://i.ytimg.com/vi/NWMRx4G9zjo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "hXhODevCsmk",
+              "title": "NOS VAMOS A DROGAR - Remix",
+              "artist": "Jaimillo",
+              "thumbnail": "https://i.ytimg.com/vi/hXhODevCsmk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "CIOVyLSoDQc",
+              "title": "Chivi - El Abuelo Es Gay",
+              "artist": "José Córdoba - Chivi - Oficial",
+              "thumbnail": "https://i.ytimg.com/vi/CIOVyLSoDQc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "GUA6jvEWHHw",
+              "title": "Remix Xokas - Hijos de P (MSG with Xokas)",
+              "artist": "MSG_Bro",
+              "thumbnail": "https://i.ytimg.com/vi/GUA6jvEWHHw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            },
+            {
+              "id": "qBKj7_So4Y0",
+              "title": "ALIEN FUMETA",
+              "artist": "Venga Monjas",
+              "thumbnail": "https://i.ytimg.com/vi/qBKj7_So4Y0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 0
+            }
+          ],
+          "source": "youtube",
+          "createdAt": 1797193944742
+        },
+        {
+          "id": "yt_PLwR1545A9Prh_mbSLqAaE53R2hI_xzi3B",
+          "title": "Lana Del Rey all songs",
+          "item_count": 141,
+          "tracks": [
+            {
+              "id": "ubuN28MsRrg",
+              "title": "Brooklyn Baby",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/ubuN28MsRrg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 352
+            },
+            {
+              "id": "T9AfBnvZJ_M",
+              "title": "West Coast",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/T9AfBnvZJ_M/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 257
+            },
+            {
+              "id": "qycR5RkVa04",
+              "title": "Ultraviolence",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/qycR5RkVa04/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 252
+            },
+            {
+              "id": "jvm6DpqqbLk",
+              "title": "Sad Girl",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/jvm6DpqqbLk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 318
+            },
+            {
+              "id": "E4p3-IpaIzE",
+              "title": "Florida Kilos",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/E4p3-IpaIzE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 257
+            },
+            {
+              "id": "igC9mcrZlHo",
+              "title": "Shades Of Cool",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/igC9mcrZlHo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 343
+            },
+            {
+              "id": "efwkzobSviA",
+              "title": "Black Beauty",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/efwkzobSviA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 315
+            },
+            {
+              "id": "2CSWw2OVxio",
+              "title": "Pretty When You Cry",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/2CSWw2OVxio/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 235
+            },
+            {
+              "id": "DWuiC49Onfk",
+              "title": "Old Money",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/DWuiC49Onfk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 272
+            },
+            {
+              "id": "7KzPh_x5w14",
+              "title": "The Other Woman",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/7KzPh_x5w14/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 182
+            },
+            {
+              "id": "epvlvDzKfv8",
+              "title": "Cruel World",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/epvlvDzKfv8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 400
+            },
+            {
+              "id": "BnfumBZQKyQ",
+              "title": "Money Power Glory",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/BnfumBZQKyQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 271
+            },
+            {
+              "id": "TeUP_yGYbuY",
+              "title": "Fucked My Way Up To The Top",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/TeUP_yGYbuY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 213
+            },
+            {
+              "id": "fRHf1bAIbhs",
+              "title": "Guns And Roses",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/fRHf1bAIbhs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 271
+            },
+            {
+              "id": "vTzVyELoinM",
+              "title": "High By The Beach",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/vTzVyELoinM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 258
+            },
+            {
+              "id": "QbLGjeR9bvI",
+              "title": "Art Deco",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/QbLGjeR9bvI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 296
+            },
+            {
+              "id": "GVQON-muEFc",
+              "title": "Salvatore",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/GVQON-muEFc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 282
+            },
+            {
+              "id": "HUB63iL3icA",
+              "title": "Religion",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/HUB63iL3icA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 324
+            },
+            {
+              "id": "Bai4lu6SUjk",
+              "title": "Freak",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Bai4lu6SUjk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 296
+            },
+            {
+              "id": "BT2atmOqvPc",
+              "title": "God Knows I Tried",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/BT2atmOqvPc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 281
+            },
+            {
+              "id": "pkIYYpAjsjo",
+              "title": "24",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/pkIYYpAjsjo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 296
+            },
+            {
+              "id": "0WXCEssUwm8",
+              "title": "Music To Watch Boys To",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/0WXCEssUwm8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 291
+            },
+            {
+              "id": "BiKYRNoyzZ0",
+              "title": "The Blackest Day",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/BiKYRNoyzZ0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 366
+            },
+            {
+              "id": "EnbCJDFvT7M",
+              "title": "Swan Song",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/EnbCJDFvT7M/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 324
+            },
+            {
+              "id": "-ObNC0woeyc",
+              "title": "Terrence Loves You",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/-ObNC0woeyc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 291
+            },
+            {
+              "id": "tvHki0G32rs",
+              "title": "Honeymoon",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/tvHki0G32rs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 351
+            },
+            {
+              "id": "QbajAoqIsQg",
+              "title": "Burnt Norton (Interlude)",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/QbajAoqIsQg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 82
+            },
+            {
+              "id": "9bAl93PPj54",
+              "title": "Don't Let Me Be Misunderstood",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/9bAl93PPj54/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 182
+            },
+            {
+              "id": "nbcXvlEa7Wk",
+              "title": "Happiness is a butterfly",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/nbcXvlEa7Wk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 273
+            },
+            {
+              "id": "5NAlXos329A",
+              "title": "Doin' Time",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/5NAlXos329A/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 203
+            },
+            {
+              "id": "DCYmJDO2_IE",
+              "title": "Cinnamon Girl",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/DCYmJDO2_IE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 301
+            },
+            {
+              "id": "wPt0dGg4BKA",
+              "title": "Norman fucking Rockwell",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/wPt0dGg4BKA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 249
+            },
+            {
+              "id": "WU_EGJOQ69o",
+              "title": "How to disappear",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/WU_EGJOQ69o/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 229
+            },
+            {
+              "id": "Qi8AGQKQ24U",
+              "title": "Fuck it I love you",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Qi8AGQKQ24U/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 219
+            },
+            {
+              "id": "Izc3W3yOW0M",
+              "title": "Venice Bitch",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Izc3W3yOW0M/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 578
+            },
+            {
+              "id": "vK1YiArMDfg",
+              "title": "California",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/vK1YiArMDfg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 306
+            },
+            {
+              "id": "q1gZZdwtWJ0",
+              "title": "hope is a dangerous thing for a woman like me to have - but I have it",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/q1gZZdwtWJ0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 325
+            },
+            {
+              "id": "ocKrWwWeHLQ",
+              "title": "Bartender",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/ocKrWwWeHLQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 264
+            },
+            {
+              "id": "Ndo8r_Hg_lg",
+              "title": "The greatest",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Ndo8r_Hg_lg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 301
+            },
+            {
+              "id": "zKYYVrrs2oY",
+              "title": "The Next Best American Record",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/zKYYVrrs2oY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 350
+            },
+            {
+              "id": "5xx9gTEQaiQ",
+              "title": "Love song",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/5xx9gTEQaiQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 230
+            },
+            {
+              "id": "sgm3F5D1yz8",
+              "title": "Mariners Apartment Complex",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/sgm3F5D1yz8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 248
+            },
+            {
+              "id": "78bkjR4RWhY",
+              "title": "White Mustang",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/78bkjR4RWhY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 165
+            },
+            {
+              "id": "axRMZqUNVEw",
+              "title": "Get Free",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/axRMZqUNVEw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 335
+            },
+            {
+              "id": "uNuMH2i6wdI",
+              "title": "Cherry",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/uNuMH2i6wdI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 181
+            },
+            {
+              "id": "LCQ_1RyoD5Y",
+              "title": "Lust For Life",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/LCQ_1RyoD5Y/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 265
+            },
+            {
+              "id": "RB3Wjz_VzG4",
+              "title": "Love",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/RB3Wjz_VzG4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 273
+            },
+            {
+              "id": "3fR2qL7wy68",
+              "title": "Tomorrow Never Came",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/3fR2qL7wy68/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 308
+            },
+            {
+              "id": "p0FdAM9knDo",
+              "title": "Change",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/p0FdAM9knDo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 322
+            },
+            {
+              "id": "3-nW3luYvzc",
+              "title": "Heroin",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/3-nW3luYvzc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 356
+            },
+            {
+              "id": "Vs_sURGuYys",
+              "title": "Beautiful People Beautiful Problems",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Vs_sURGuYys/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 254
+            },
+            {
+              "id": "tuaSfBDoiQk",
+              "title": "When The World Was At War We Kept Dancing",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/tuaSfBDoiQk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 276
+            },
+            {
+              "id": "teSMNuuDnrs",
+              "title": "God Bless America - And All The Beautiful Women In It",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/teSMNuuDnrs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 277
+            },
+            {
+              "id": "k5m_5aLISyU",
+              "title": "Coachella - Woodstock In My Mind",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/k5m_5aLISyU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 259
+            },
+            {
+              "id": "jDj6orud0n8",
+              "title": "In My Feelings",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/jDj6orud0n8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 239
+            },
+            {
+              "id": "wZMiOemYyOY",
+              "title": "Groupie Love",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/wZMiOemYyOY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 265
+            },
+            {
+              "id": "ufujhThSpzI",
+              "title": "Summer Bummer",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/ufujhThSpzI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 261
+            },
+            {
+              "id": "Mcvz8DnuoGI",
+              "title": "13 Beaches",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Mcvz8DnuoGI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 296
+            },
+            {
+              "id": "1ZCisbqnh5U",
+              "title": "Blue Velvet",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/1ZCisbqnh5U/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 159
+            },
+            {
+              "id": "5hFCZ1tzWR0",
+              "title": "Body Electric",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/5hFCZ1tzWR0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 234
+            },
+            {
+              "id": "HSX8y4T7DZM",
+              "title": "Cola",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/HSX8y4T7DZM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 261
+            },
+            {
+              "id": "VCnlcpgk_hQ",
+              "title": "American",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/VCnlcpgk_hQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 249
+            },
+            {
+              "id": "Rzkt9t_e75o",
+              "title": "Gods & Monsters",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Rzkt9t_e75o/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 238
+            },
+            {
+              "id": "YHmGVp6zRLw",
+              "title": "Million Dollar Man",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/YHmGVp6zRLw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 231
+            },
+            {
+              "id": "mhr4YecSV_Y",
+              "title": "Video Games",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/mhr4YecSV_Y/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 282
+            },
+            {
+              "id": "1Q39LtBQOEo",
+              "title": "Carmen",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/1Q39LtBQOEo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 249
+            },
+            {
+              "id": "GpCnunV8hdk",
+              "title": "This Is What Makes Us Girls",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/GpCnunV8hdk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 239
+            },
+            {
+              "id": "j2YI4h9_9Uo",
+              "title": "Yayo",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/j2YI4h9_9Uo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 322
+            },
+            {
+              "id": "o7e4IfE0ScI",
+              "title": "Radio",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/o7e4IfE0ScI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 215
+            },
+            {
+              "id": "6yvjsZxgeZE",
+              "title": "National Anthem",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/6yvjsZxgeZE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 231
+            },
+            {
+              "id": "sEetXo3R-aM",
+              "title": "Diet Mountain Dew",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/sEetXo3R-aM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 223
+            },
+            {
+              "id": "k53aLj72MYE",
+              "title": "Off To The Races",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/k53aLj72MYE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 300
+            },
+            {
+              "id": "-bXWWqeo-hE",
+              "title": "Bel Air",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/-bXWWqeo-hE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 238
+            },
+            {
+              "id": "8dxofcoRZnI",
+              "title": "Without You",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/8dxofcoRZnI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 229
+            },
+            {
+              "id": "fRQg_9ulGuI",
+              "title": "Summertime Sadness",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/fRQg_9ulGuI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 265
+            },
+            {
+              "id": "dvSZQ4oMHGM",
+              "title": "Dark Paradise",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/dvSZQ4oMHGM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 244
+            },
+            {
+              "id": "SxY8lgXZB1c",
+              "title": "Lolita",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/SxY8lgXZB1c/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 220
+            },
+            {
+              "id": "w9v-WTHaDSw",
+              "title": "Burning Desire",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/w9v-WTHaDSw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 232
+            },
+            {
+              "id": "ueaJj5eVUVk",
+              "title": "Margaret",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/ueaJj5eVUVk/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 340
+            },
+            {
+              "id": "CkAne7LPGn8",
+              "title": "Fishtail",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/CkAne7LPGn8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 243
+            },
+            {
+              "id": "h4VZBxBBLZE",
+              "title": "Paris, Texas",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/h4VZBxBBLZE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 207
+            },
+            {
+              "id": "yp093Msi4NE",
+              "title": "Candy Necklace",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/yp093Msi4NE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 315
+            },
+            {
+              "id": "RNwOquJbtUw",
+              "title": "Sweet",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/RNwOquJbtUw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 216
+            },
+            {
+              "id": "3yJznDl8hPE",
+              "title": "A&W",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/3yJznDl8hPE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 434
+            },
+            {
+              "id": "v97sQcKuH5o",
+              "title": "The Grants",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/v97sQcKuH5o/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 296
+            },
+            {
+              "id": "6VOW1JIHqXw",
+              "title": "Did you know that there's a tunnel under Ocean Blvd",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/6VOW1JIHqXw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 286
+            },
+            {
+              "id": "CcWMVyO4_A4",
+              "title": "Kintsugi",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/CcWMVyO4_A4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 379
+            },
+            {
+              "id": "oGQ5UqObf2M",
+              "title": "Fingertips",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/oGQ5UqObf2M/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 349
+            },
+            {
+              "id": "92HmXTsTRQ8",
+              "title": "Grandfather please stand on the shoulders of my father while he's deep-sea fishing",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/92HmXTsTRQ8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 241
+            },
+            {
+              "id": "3CiVFAsgJXA",
+              "title": "Peppers",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/3CiVFAsgJXA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 249
+            },
+            {
+              "id": "iQ07jXaOpQ8",
+              "title": "Taco Truck x VB",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/iQ07jXaOpQ8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 354
+            },
+            {
+              "id": "Hv9RVBW36ck",
+              "title": "Jon Batiste Interlude",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Hv9RVBW36ck/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 214
+            },
+            {
+              "id": "3U58T-9ocq0",
+              "title": "Let The Light In",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/3U58T-9ocq0/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 279
+            },
+            {
+              "id": "gU_jcLfR0tU",
+              "title": "Judah Smith Interlude",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/gU_jcLfR0tU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 277
+            },
+            {
+              "id": "yVd_AFQ-vRM",
+              "title": "Blue Banisters",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/yVd_AFQ-vRM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 294
+            },
+            {
+              "id": "pB8Yrt2x9KA",
+              "title": "Dealer",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/pB8Yrt2x9KA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 275
+            },
+            {
+              "id": "GXGcjfUdHnU",
+              "title": "Nectar Of The Gods",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/GXGcjfUdHnU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 260
+            },
+            {
+              "id": "ua9DLzJeN_Y",
+              "title": "Text Book",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/ua9DLzJeN_Y/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 304
+            },
+            {
+              "id": "HszNCAMsxoM",
+              "title": "Arcadia",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/HszNCAMsxoM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 264
+            },
+            {
+              "id": "GDvzM-ufapA",
+              "title": "Black Bathing Suit",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/GDvzM-ufapA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 319
+            },
+            {
+              "id": "LxOUeR98fGA",
+              "title": "Thunder",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/LxOUeR98fGA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 260
+            },
+            {
+              "id": "OoDaN6CZ3WY",
+              "title": "Wildflower Wildfire",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/OoDaN6CZ3WY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 288
+            },
+            {
+              "id": "1qIwKdOJXp4",
+              "title": "Beautiful",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/1qIwKdOJXp4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 216
+            },
+            {
+              "id": "hMt-juf5uoA",
+              "title": "Sweet Carolina",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/hMt-juf5uoA/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 202
+            },
+            {
+              "id": "Tyz5ZoSqJ4M",
+              "title": "Cherry Blossom",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Tyz5ZoSqJ4M/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 198
+            },
+            {
+              "id": "dnT2vp4JdW4",
+              "title": "Living Legend",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/dnT2vp4JdW4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 242
+            },
+            {
+              "id": "GNPl8NZuEzo",
+              "title": "Violets for Roses",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/GNPl8NZuEzo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 256
+            },
+            {
+              "id": "54viaF9tEXM",
+              "title": "If You Lie Down With Me",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/54viaF9tEXM/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 266
+            },
+            {
+              "id": "L3ndWjWxGqQ",
+              "title": "Interlude - The Trio",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/L3ndWjWxGqQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 76
+            },
+            {
+              "id": "gCw1f1GmPaU",
+              "title": "Chemtrails Over The Country Club",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/gCw1f1GmPaU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 272
+            },
+            {
+              "id": "E-8ghIINFAQ",
+              "title": "Tulsa Jesus Freak",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/E-8ghIINFAQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 216
+            },
+            {
+              "id": "rl8DkIgYN50",
+              "title": "White Dress",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/rl8DkIgYN50/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 334
+            },
+            {
+              "id": "Dd_XGrM1Je4",
+              "title": "Dark But Just A Game",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Dd_XGrM1Je4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 236
+            },
+            {
+              "id": "9wkxyfyT-dQ",
+              "title": "Let Me Love You Like A Woman",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/9wkxyfyT-dQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 201
+            },
+            {
+              "id": "DwEkWQ_Kr2s",
+              "title": "Wild At Heart",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/DwEkWQ_Kr2s/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 247
+            },
+            {
+              "id": "k4VGVBA9UpY",
+              "title": "Not All Who Wander Are Lost",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/k4VGVBA9UpY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 246
+            },
+            {
+              "id": "OCB-f4_18s8",
+              "title": "Yosemite",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/OCB-f4_18s8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 307
+            },
+            {
+              "id": "LvBbGwRu0wI",
+              "title": "Dance Till We Die",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/LvBbGwRu0wI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 244
+            },
+            {
+              "id": "b9H0k9cejpc",
+              "title": "For Free",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/b9H0k9cejpc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 252
+            },
+            {
+              "id": "zXjdYForPH4",
+              "title": "Breaking Up Slowly",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/zXjdYForPH4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 178
+            },
+            {
+              "id": "f05T-DDQ6uQ",
+              "title": "Looking For America",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/f05T-DDQ6uQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 163
+            },
+            {
+              "id": "ryLQFxukzS8",
+              "title": "Blue Skies (From \"The New Look\" Soundtrack)",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/ryLQFxukzS8/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 201
+            },
+            {
+              "id": "lDpw8Gb9oXs",
+              "title": "Once Upon a Dream (From \"Maleficent\" / Pop Version)",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/lDpw8Gb9oXs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 204
+            },
+            {
+              "id": "muWEOXE5zeQ",
+              "title": "Lana Del Rey - Take Me Home, Country Roads (Official Audio)",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/muWEOXE5zeQ/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 167
+            },
+            {
+              "id": "MiAoetOXKcY",
+              "title": "Lana Del Rey - Say Yes To Heaven (Official Audio)",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/MiAoetOXKcY/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 210
+            },
+            {
+              "id": "GBxs3W_Y8MU",
+              "title": "Lana Del Rey - Watercolor Eyes, from “Euphoria” an HBO Original Series (Lyric Video)",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/GBxs3W_Y8MU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 221
+            },
+            {
+              "id": "CJzcmiAs1bc",
+              "title": "I Can Fly",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/CJzcmiAs1bc/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 349
+            },
+            {
+              "id": "oRrPuIdSZyo",
+              "title": "Season Of The Witch",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/oRrPuIdSZyo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 248
+            },
+            {
+              "id": "XMA2cgbbBKE",
+              "title": "Rob Grant, Lana Del Rey - Hollywood Bowl (Visualiser)",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/XMA2cgbbBKE/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 251
+            },
+            {
+              "id": "gYx9fnIT6M4",
+              "title": "Rob Grant, Lana Del Rey - Lost at Sea",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/gYx9fnIT6M4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 186
+            },
+            {
+              "id": "pqBx7oZB1eI",
+              "title": "Big Eyes",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/pqBx7oZB1eI/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 282
+            },
+            {
+              "id": "AQ8bBYt_8vU",
+              "title": "Tough",
+              "artist": "Quavo Huncho",
+              "thumbnail": "https://i.ytimg.com/vi/AQ8bBYt_8vU/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 189
+            },
+            {
+              "id": "EqFkraaM4Aw",
+              "title": "You'll Never Walk Alone",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/EqFkraaM4Aw/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 268
+            },
+            {
+              "id": "6FBXZMpG8Ss",
+              "title": "Dayglo Reflection",
+              "artist": "Bobby Womack",
+              "thumbnail": "https://i.ytimg.com/vi/6FBXZMpG8Ss/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 259
+            },
+            {
+              "id": "kbZoNHhfhHo",
+              "title": "The Abyss",
+              "artist": "The Weeknd",
+              "thumbnail": "https://i.ytimg.com/vi/kbZoNHhfhHo/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 283
+            },
+            {
+              "id": "W0lCBUlMxKg",
+              "title": "Henry, come on",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/W0lCBUlMxKg/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 312
+            },
+            {
+              "id": "SzXe0H0pr1s",
+              "title": "Lana Del Rey - Bluebird (Audio)",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/SzXe0H0pr1s/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 243
+            },
+            {
+              "id": "Y5eMaCRbYds",
+              "title": "White Feather Hawk Tail Deer Hunter",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/Y5eMaCRbYds/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 235
+            },
+            {
+              "id": "fA82c4YkAZ4",
+              "title": "Lana Del Rey - First Light (Lyric Video)",
+              "artist": "Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/fA82c4YkAZ4/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 210
+            },
+            {
+              "id": "nhR-Ka-aKUs",
+              "title": "Zach Bryan - Lies (feat. Lana Del Rey) (Official Audio)",
+              "artist": "Zach Bryan y Lana Del Rey",
+              "thumbnail": "https://i.ytimg.com/vi/nhR-Ka-aKUs/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 221
+            },
+            {
+              "id": "Zl5xZ_LLA1c",
+              "title": "Crazy For You",
+              "artist": "Release - Topic",
+              "thumbnail": "https://i.ytimg.com/vi/Zl5xZ_LLA1c/hqdefault.jpg",
+              "source": "",
+              "download_url": "",
+              "direct_download_url": "",
+              "duration_seconds": 224
+            }
+          ],
+          "source": "youtube",
+          "createdAt": 1796207546715
+        }
+      ],
+      "weekly_history": {
+        "2026_W49": {
+          "score": 1622536,
+          "songsPlayed": 5,
+          "maxCombo": 696,
+          "stars": 2,
+          "accuracyPct": 52.86103512735198,
+          "medalTier": null,
+          "v2Clean": true
+        },
+        "2026_W50": {
+          "score": 8299978,
+          "songsPlayed": 8,
+          "maxCombo": 740,
+          "stars": 4,
+          "accuracyPct": 76.38356665961062,
+          "medalTier": null,
+          "v2Clean": true
+        },
+        "2026_W51": {
+          "score": 1799577,
+          "songsPlayed": 2,
+          "maxCombo": 558,
+          "stars": 5,
+          "accuracyPct": 98.70710624275596,
+          "medalTier": "platinum",
+          "v2Clean": true
+        }
+      },
+      "music_dna": {
+        "vector": [
+          0.5155,
+          0.4393,
+          0.6658,
+          0.793,
+          0.2152,
+          0.1564,
+          0.3675,
+          0.1879
+        ],
+        "dials": {
+          "discovery": 35,
+          "energy": 60,
+          "era": 55,
+          "vocal": 55
+        },
+        "likes": [
+          "magic_yt_8i2peB3MEpA"
+        ],
+        "dislikes": [
+          "top_chayanne_torero",
+          "top_green_day_american_idiot",
+          "top_christina_aguilera_beautiful",
+          "top_ricardo_arjona_ft_gaby_moreno_fuiste_t",
+          "top_avril_lavigne_alice",
+          "top_belinda_bella_traicin",
+          "top_el_libro_de_la_selva_busca_lo_ms_vital"
+        ],
+        "session_bloom_ids": [
+          "top_chayanne_torero",
+          "top_green_day_american_idiot",
+          "top_enrique_iglesias_wisin__yandel_no_me_digas_que_no",
+          "top_abel_pintos_bailando_con_tu_sombra_aleli",
+          "top_alejandro_sanz_aquello_que_me_diste",
+          "top_estopa_cuando_amanece",
+          "top_avril_lavigne_complicated",
+          "top_pimpinela_olvdame_y_pega_la_vuelta",
+          "top_jesse__joy_la_de_la_mala_suerte",
+          "top_christina_aguilera_beautiful",
+          "top_ricardo_arjona_ft_gaby_moreno_fuiste_t",
+          "top_ax_bahia_beso_en_la_boca",
+          "top_luis_fonsi_aqu_estoy_yo",
+          "top_dragon_ball_z_luz_fuego_destruccin",
+          "top_avril_lavigne_alice",
+          "top_belinda_bella_traicin",
+          "top_el_libro_de_la_selva_busca_lo_ms_vital",
+          "top_coti_antes_que_ver_el_sol",
+          "top_man_labios_compartidos",
+          "top_andres_de_len_ahora_que",
+          "top_alejandro_arnais_mi_corazn_encantado"
+        ],
+        "total_swipes": 7,
+        "bandit_arms": {
+          "rock": {
+            "pulls": 5,
+            "rewardSum": 3.1
+          },
+          "electronic": {
+            "pulls": 3,
+            "rewardSum": 2.05
+          },
+          "pop_latin": {
+            "pulls": 59,
+            "rewardSum": 46.55000000000004
+          },
+          "classical_piano": {
+            "pulls": 2,
+            "rewardSum": 1.4
+          },
+          "retro_vegas": {
+            "pulls": 2,
+            "rewardSum": 1.35
+          },
+          "virtuoso_mania": {
+            "pulls": 2,
+            "rewardSum": 1.2
+          }
+        },
+        "last_liked_track": {
+          "id": "auto_dsp_mi_piacciono_le_nere_tonypitony_DpKunYNCUto",
+          "title": "MI PIACCIONO LE NERE",
+          "artist": "TonyPitony",
+          "thumbnail": "./app_logo.png",
+          "_dnaVector8D": [
+            0.563,
+            0.4522,
+            0.693,
+            0.8024,
+            0.1824,
+            0.1666,
+            0.1926,
+            0.1877
+          ],
+          "_dnaCluster": "pop_latin",
+          "_normTitle": "mi piacciono le nere",
+          "_normArtist": "tonypitony",
+          "_canonSig": "mi piacciono le nere__tonypitony"
+        },
+        "updated_at": "2026-12-29T15:13:43.008Z"
+      },
+      "settings": {
+        "lang": "es",
+        "note_speed": "1.0",
+        "offset": "0",
+        "audio_offset": "0",
+        "key_style": "beatstar_large",
+        "bg_mode": "black",
+        "bg_opacity": "0.40",
+        "judge_colors": null,
+        "vegas_streak": 0,
+        "vegas_last_spin": "",
+        "gacha_pity": 16,
+        "claimed_promo_friends": [],
+        "last_claimed_week": "2026_W53",
+        "my_ref_code": "rnc_rehai2"
+      },
+      "updated_at": "2026-12-29T15:13:43.008Z"
+    },
     "Niggerman": {
       "player_name": "Niggerman",
       "recovery_code": "RNC-03AC17",
@@ -926,14 +4879,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T13:19:18.372Z"
+        "updated_at": "2026-12-29T15:13:43.007Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-29T13:19:18.372Z"
+      "updated_at": "2026-12-29T15:13:43.007Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -1569,7 +5522,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T13:19:18.372Z"
+        "updated_at": "2026-12-29T15:13:43.007Z"
       },
       "settings": {
         "lang": "es",
@@ -1587,7 +5540,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-29T13:19:18.372Z"
+      "updated_at": "2026-12-29T15:13:43.007Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -1850,7 +5803,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-29T13:19:18.373Z"
+        "updated_at": "2026-12-29T15:13:43.007Z"
       },
       "settings": {
         "lang": "es",
@@ -1868,7 +5821,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-29T13:19:18.373Z"
+      "updated_at": "2026-12-29T15:13:43.007Z"
     }
   }
 }
