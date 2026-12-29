@@ -584,7 +584,7 @@
       {
         "name": "Chandler",
         "score": 108422,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 86,
         "accuracy": 7.028992600958057,
         "date": "2026-12-29T14:58:44.715Z"
@@ -594,7 +594,7 @@
       {
         "name": "Chandler",
         "score": 600,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 1,
         "accuracy": 0.03299985150066825,
         "date": "2026-12-29T14:58:44.715Z"
@@ -614,7 +614,7 @@
       {
         "name": "Chandler",
         "score": 133932,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 98,
         "accuracy": 8.58025296409263,
         "date": "2026-12-29T14:58:44.715Z"
@@ -664,7 +664,7 @@
       {
         "name": "Chandler",
         "score": 172800,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 114,
         "accuracy": 16.576732139002807,
         "date": "2026-12-29T14:58:44.715Z"
@@ -688,6 +688,46 @@
         "combo": 558,
         "accuracy": 98.70710624275596,
         "date": "2026-12-29T14:58:44.804Z"
+      }
+    ],
+    "top_oasis_wonderwall": [
+      {
+        "name": "Jugador",
+        "score": 93072,
+        "stars": 3.5,
+        "combo": 80,
+        "accuracy": 6.2360592865168805,
+        "date": "2026-12-29 20:59:21"
+      }
+    ],
+    "auto_dsp_el_jordan_23_el_nako_filtrv2_60_54-LXcIOWJI": [
+      {
+        "name": "Jugador",
+        "score": 27503,
+        "stars": 3.5,
+        "combo": 37,
+        "accuracy": 2.671924440390039,
+        "date": "2026-12-29 21:01:35"
+      }
+    ],
+    "auto_dsp_yo_soy_flaite_jordan_23_filtraachile_DoarGEbrUYE": [
+      {
+        "name": "Jugador",
+        "score": 81693,
+        "stars": 3.5,
+        "combo": 70,
+        "accuracy": 10.683641642309277,
+        "date": "2026-12-29 21:02:53"
+      }
+    ],
+    "auto_dsp_zumbale_primo_william_jahins_2hzr5Epe8D0": [
+      {
+        "name": "Jugador",
+        "score": 380132,
+        "stars": 1,
+        "combo": 130,
+        "accuracy": 25.46270774206124,
+        "date": "2026-12-29 21:06:29"
       }
     ]
   },
@@ -757,8 +797,8 @@
     {
       "name": "Jugador",
       "player_name": "Jugador",
-      "total_score": 875203,
-      "clefs": 8,
+      "total_score": 1457603,
+      "clefs": 11,
       "medals": {
         "silvers": 0,
         "golds": 0,
@@ -788,7 +828,7 @@
       },
       {
         "name": "Jugador",
-        "score": 5025
+        "score": 587425
       }
     ]
   },
@@ -838,14 +878,14 @@
       "highscores": {
         "auto_dsp_mi_sueno_pacodf": {
           "score": 108422,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 86,
           "medalTier": null,
           "accuracyPct": 7.028992600958057
         },
         "top_chayanne_torero": {
           "score": 600,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 1,
           "medalTier": null,
           "accuracyPct": 0.03299985150066825
@@ -859,7 +899,7 @@
         },
         "auto_dsp_bajo_el_islam_ultimoscruzados": {
           "score": 133932,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 98,
           "medalTier": null,
           "accuracyPct": 8.58025296409263
@@ -894,7 +934,7 @@
         },
         "auto_dsp_super_max_f1_fans_max_verstappen_pitstop_boy_43HCYSXZ9GI": {
           "score": 172800,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 114,
           "medalTier": null,
           "accuracyPct": 16.576732139002807
@@ -4612,7 +4652,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2026-12-29T15:13:43.008Z"
+        "updated_at": "2026-12-29T21:11:30.711Z"
       },
       "settings": {
         "lang": "es",
@@ -4630,7 +4670,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2026-12-29T15:13:43.008Z"
+      "updated_at": "2026-12-29T21:11:30.711Z"
     },
     "Niggerman": {
       "player_name": "Niggerman",
@@ -4879,14 +4919,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T15:13:43.007Z"
+        "updated_at": "2026-12-29T21:11:30.711Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-29T15:13:43.007Z"
+      "updated_at": "2026-12-29T21:11:30.711Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -5522,7 +5562,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T15:13:43.007Z"
+        "updated_at": "2026-12-29T21:11:30.711Z"
       },
       "settings": {
         "lang": "es",
@@ -5540,7 +5580,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-29T15:13:43.007Z"
+      "updated_at": "2026-12-29T21:11:30.711Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -5803,7 +5843,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-29T15:13:43.007Z"
+        "updated_at": "2026-12-29T21:11:30.712Z"
       },
       "settings": {
         "lang": "es",
@@ -5821,7 +5861,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-29T15:13:43.007Z"
+      "updated_at": "2026-12-29T21:11:30.712Z"
     }
   }
 }
