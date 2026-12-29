@@ -569,6 +569,16 @@
         "accuracy": 93.76794842643356,
         "date": "2026-12-29 00:03:19"
       }
+    ],
+    "auto_dsp_be_my_baby_the_ronettes_osu_2313599": [
+      {
+        "name": "Jugador",
+        "score": 5025,
+        "stars": 3.5,
+        "combo": 10,
+        "accuracy": 0.38583979471019403,
+        "date": "2026-12-29 13:11:14"
+      }
     ]
   },
   "global": [
@@ -622,7 +632,7 @@
     {
       "name": "Jugador",
       "player_name": "Jugador",
-      "total_score": 870178,
+      "total_score": 875203,
       "clefs": 8,
       "medals": {
         "silvers": 0,
@@ -650,6 +660,10 @@
       {
         "name": "Niggerman",
         "score": 1781486
+      },
+      {
+        "name": "Jugador",
+        "score": 5025
       }
     ]
   },
@@ -912,14 +926,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T03:06:30.675Z"
+        "updated_at": "2026-12-29T13:19:18.372Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-29T03:06:30.675Z"
+      "updated_at": "2026-12-29T13:19:18.372Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -1555,7 +1569,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-29T03:06:30.676Z"
+        "updated_at": "2026-12-29T13:19:18.372Z"
       },
       "settings": {
         "lang": "es",
@@ -1573,7 +1587,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-29T03:06:30.676Z"
+      "updated_at": "2026-12-29T13:19:18.372Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -1836,7 +1850,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-29T03:06:30.676Z"
+        "updated_at": "2026-12-29T13:19:18.373Z"
       },
       "settings": {
         "lang": "es",
@@ -1854,7 +1868,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-29T03:06:30.676Z"
+      "updated_at": "2026-12-29T13:19:18.373Z"
     }
   }
 }
