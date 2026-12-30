@@ -767,6 +767,26 @@
         "accuracy": 3.8139001364106426,
         "date": "2026-12-30 18:28:13"
       }
+    ],
+    "auto_dsp_years_john_dollar_alesso": [
+      {
+        "name": "Jugador",
+        "score": 900,
+        "stars": 3.5,
+        "combo": 3,
+        "accuracy": 0.043279717777769226,
+        "date": "2026-12-30 23:08:01"
+      }
+    ],
+    "auto_dsp_trespass_coat_niko_b_trespass_coat_feat_dext_osu_2401202": [
+      {
+        "name": "Jugador",
+        "score": 76002,
+        "stars": 3.5,
+        "combo": 94,
+        "accuracy": 4.189573198462026,
+        "date": "2026-12-30 23:14:27"
+      }
     ]
   },
   "global": [
@@ -835,7 +855,7 @@
     {
       "name": "Jugador",
       "player_name": "Jugador",
-      "total_score": 1518563,
+      "total_score": 1605534,
       "clefs": 11,
       "medals": {
         "silvers": 0,
@@ -866,7 +886,7 @@
       },
       {
         "name": "Jugador",
-        "score": 648385
+        "score": 735356
       }
     ]
   },
@@ -4697,7 +4717,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2026-12-30T20:32:41.600Z"
+        "updated_at": "2026-12-30T23:19:06.931Z"
       },
       "settings": {
         "lang": "es",
@@ -4715,7 +4735,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2026-12-30T20:32:41.600Z"
+      "updated_at": "2026-12-30T23:19:06.931Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -5358,7 +5378,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-30T20:32:41.601Z"
+        "updated_at": "2026-12-30T23:19:06.931Z"
       },
       "settings": {
         "lang": "es",
@@ -5376,7 +5396,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-30T20:32:41.601Z"
+      "updated_at": "2026-12-30T23:19:06.931Z"
     },
     "Niggerman": {
       "player_name": "Niggerman",
@@ -5625,14 +5645,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-30T20:32:41.600Z"
+        "updated_at": "2026-12-30T23:19:06.931Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-30T20:32:41.600Z"
+      "updated_at": "2026-12-30T23:19:06.931Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -5895,7 +5915,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-30T20:32:41.601Z"
+        "updated_at": "2026-12-30T23:19:06.931Z"
       },
       "settings": {
         "lang": "es",
@@ -5913,7 +5933,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-30T20:32:41.601Z"
+      "updated_at": "2026-12-30T23:19:06.931Z"
     }
   }
 }
