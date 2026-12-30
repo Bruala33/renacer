@@ -63,11 +63,11 @@
     "osu_2610896": [
       {
         "name": "uwukawaiigatito",
-        "score": 315375,
+        "score": 444300,
         "stars": 1,
-        "combo": 244,
-        "accuracy": 20.38682443897851,
-        "date": "2026-12-28 22:19:43"
+        "combo": 266,
+        "accuracy": 28.72093887669648,
+        "date": "2026-12-30 00:51:46"
       }
     ],
     "auto_dsp_madmans_esprit": [
@@ -775,8 +775,8 @@
     {
       "name": "uwukawaiigatito",
       "player_name": "uwukawaiigatito",
-      "total_score": 5700036,
-      "clefs": 217,
+      "total_score": 6366852,
+      "clefs": 222,
       "medals": {
         "silvers": 0,
         "golds": 0,
@@ -826,7 +826,7 @@
     "players": [
       {
         "name": "uwukawaiigatito",
-        "score": 3764503
+        "score": 4431319
       },
       {
         "name": "Hermes",
@@ -4662,7 +4662,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2026-12-30T00:29:29.919Z"
+        "updated_at": "2026-12-30T01:01:57.990Z"
       },
       "settings": {
         "lang": "es",
@@ -4680,7 +4680,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2026-12-30T00:29:29.919Z"
+      "updated_at": "2026-12-30T01:01:57.990Z"
     },
     "Niggerman": {
       "player_name": "Niggerman",
@@ -4929,14 +4929,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-30T00:29:29.919Z"
+        "updated_at": "2026-12-30T01:01:57.989Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-30T00:29:29.919Z"
+      "updated_at": "2026-12-30T01:01:57.989Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -4946,7 +4946,7 @@
       "pin_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "password_hash": "b21db10aee6a2f70d79fdc5d88bbb59f",
       "wallet": {
-        "clefs": 217,
+        "clefs": 222,
         "silvers": 0,
         "golds": 0,
         "platinums": 0
@@ -5005,11 +5005,11 @@
           "accuracyPct": 16.806020066889634
         },
         "osu_2610896": {
-          "score": 315375,
+          "score": 444300,
           "stars": 3.5,
-          "maxCombo": 244,
+          "maxCombo": 266,
           "medalTier": "gold",
-          "accuracyPct": 20.38682443897851
+          "accuracyPct": 28.72093887669648
         },
         "auto_dsp_madmans_esprit": {
           "score": 3600,
@@ -5540,11 +5540,11 @@
           "v2Clean": true
         },
         "2026_W53": {
-          "score": 4604299,
-          "songsPlayed": 46,
+          "score": 5271115,
+          "songsPlayed": 50,
           "maxCombo": 384,
           "stars": 4,
-          "accuracyPct": 87.43173910479449,
+          "accuracyPct": 87.90059722643993,
           "medalTier": null,
           "v2Clean": true
         }
@@ -5572,7 +5572,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-30T00:29:29.920Z"
+        "updated_at": "2026-12-30T01:01:57.990Z"
       },
       "settings": {
         "lang": "es",
@@ -5590,7 +5590,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-30T00:29:29.920Z"
+      "updated_at": "2026-12-30T01:01:57.990Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -5853,7 +5853,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-30T00:29:29.920Z"
+        "updated_at": "2026-12-30T01:01:57.990Z"
       },
       "settings": {
         "lang": "es",
@@ -5871,7 +5871,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-30T00:29:29.920Z"
+      "updated_at": "2026-12-30T01:01:57.990Z"
     }
   }
 }
