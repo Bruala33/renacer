@@ -4662,7 +4662,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2026-12-30T00:13:43.297Z"
+        "updated_at": "2026-12-30T00:29:29.919Z"
       },
       "settings": {
         "lang": "es",
@@ -4680,7 +4680,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2026-12-30T00:13:43.297Z"
+      "updated_at": "2026-12-30T00:29:29.919Z"
     },
     "Niggerman": {
       "player_name": "Niggerman",
@@ -4929,14 +4929,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-30T00:13:43.297Z"
+        "updated_at": "2026-12-30T00:29:29.919Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-30T00:13:43.297Z"
+      "updated_at": "2026-12-30T00:29:29.919Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -5540,8 +5540,8 @@
           "v2Clean": true
         },
         "2026_W53": {
-          "score": 4584124,
-          "songsPlayed": 45,
+          "score": 4604299,
+          "songsPlayed": 46,
           "maxCombo": 384,
           "stars": 4,
           "accuracyPct": 87.43173910479449,
@@ -5572,7 +5572,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-30T00:13:43.297Z"
+        "updated_at": "2026-12-30T00:29:29.920Z"
       },
       "settings": {
         "lang": "es",
@@ -5590,7 +5590,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-30T00:13:43.297Z"
+      "updated_at": "2026-12-30T00:29:29.920Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -5853,7 +5853,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-30T00:13:43.298Z"
+        "updated_at": "2026-12-30T00:29:29.920Z"
       },
       "settings": {
         "lang": "es",
@@ -5871,7 +5871,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-30T00:13:43.298Z"
+      "updated_at": "2026-12-30T00:29:29.920Z"
     }
   }
 }
