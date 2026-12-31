@@ -787,6 +787,16 @@
         "accuracy": 4.189573198462026,
         "date": "2026-12-30 23:14:27"
       }
+    ],
+    "osu_2653791": [
+      {
+        "name": "Jugador",
+        "score": 51101,
+        "stars": 3.5,
+        "combo": 13,
+        "accuracy": 9.671112894312513,
+        "date": "2026-12-31 01:19:10"
+      }
     ]
   },
   "global": [
@@ -855,7 +865,7 @@
     {
       "name": "Jugador",
       "player_name": "Jugador",
-      "total_score": 1605534,
+      "total_score": 1656635,
       "clefs": 11,
       "medals": {
         "silvers": 0,
@@ -886,7 +896,7 @@
       },
       {
         "name": "Jugador",
-        "score": 735356
+        "score": 786457
       }
     ]
   },
@@ -4717,7 +4727,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2026-12-30T23:19:06.931Z"
+        "updated_at": "2026-12-31T01:30:53.604Z"
       },
       "settings": {
         "lang": "es",
@@ -4735,7 +4745,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2026-12-30T23:19:06.931Z"
+      "updated_at": "2026-12-31T01:30:53.604Z"
     },
     "uwukawaiigatito": {
       "player_name": "uwukawaiigatito",
@@ -5378,7 +5388,7 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-30T23:19:06.931Z"
+        "updated_at": "2026-12-31T01:30:53.605Z"
       },
       "settings": {
         "lang": "es",
@@ -5396,7 +5406,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_f7i5iz"
       },
-      "updated_at": "2026-12-30T23:19:06.931Z"
+      "updated_at": "2026-12-31T01:30:53.605Z"
     },
     "Niggerman": {
       "player_name": "Niggerman",
@@ -5645,14 +5655,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-30T23:19:06.931Z"
+        "updated_at": "2026-12-31T01:30:53.604Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-30T23:19:06.931Z"
+      "updated_at": "2026-12-31T01:30:53.604Z"
     },
     "Hermes": {
       "player_name": "Hermes",
@@ -5915,7 +5925,7 @@
           "artist": "Harmless",
           "thumbnail": "./app_logo.png"
         },
-        "updated_at": "2026-12-30T23:19:06.931Z"
+        "updated_at": "2026-12-31T01:30:53.605Z"
       },
       "settings": {
         "lang": "es",
@@ -5933,7 +5943,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": ""
       },
-      "updated_at": "2026-12-30T23:19:06.931Z"
+      "updated_at": "2026-12-31T01:30:53.605Z"
     }
   }
 }
