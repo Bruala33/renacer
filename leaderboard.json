@@ -1009,6 +1009,26 @@
         "accuracy": 3.460406523705654,
         "date": "2026-12-31 18:24:49"
       }
+    ],
+    "bs_2436": [
+      {
+        "name": "Jugador",
+        "score": 20175,
+        "stars": 3.5,
+        "combo": 27,
+        "accuracy": 0.5573512348748549,
+        "date": "2026-12-31 21:48:15"
+      }
+    ],
+    "osu_865575": [
+      {
+        "name": "Jugador",
+        "score": 146745,
+        "stars": 3.5,
+        "combo": 87,
+        "accuracy": 11.926696472909832,
+        "date": "2026-12-31 21:50:26"
+      }
     ]
   },
   "global": [
@@ -1030,8 +1050,8 @@
     {
       "name": "Jugador",
       "player_name": "Jugador",
-      "total_score": 58872,
-      "clefs": 0,
+      "total_score": 253722,
+      "clefs": 1,
       "medals": {
         "silvers": 0,
         "golds": 0,
@@ -1049,7 +1069,7 @@
     "players": [
       {
         "name": "Jugador",
-        "score": 58872
+        "score": 253722
       }
     ]
   },
@@ -1809,14 +1829,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-31T18:37:40.110Z"
+        "updated_at": "2026-12-31T22:01:58.168Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-31T18:37:40.110Z"
+      "updated_at": "2026-12-31T22:01:58.168Z"
     }
   }
 }
