@@ -1034,7 +1034,7 @@
       {
         "name": "Chandler",
         "score": 108422,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 86,
         "accuracy": 7.028992600958057,
         "date": "2026-12-31T22:14:50.557Z"
@@ -1044,7 +1044,7 @@
       {
         "name": "Chandler",
         "score": 600,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 1,
         "accuracy": 0.03299985150066825,
         "date": "2026-12-31T22:14:50.557Z"
@@ -1064,7 +1064,7 @@
       {
         "name": "Chandler",
         "score": 133932,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 98,
         "accuracy": 8.58025296409263,
         "date": "2026-12-31T22:14:50.557Z"
@@ -1114,7 +1114,7 @@
       {
         "name": "Chandler",
         "score": 172800,
-        "stars": 0,
+        "stars": 3.5,
         "combo": 114,
         "accuracy": 16.576732139002807,
         "date": "2026-12-31T22:14:50.557Z"
@@ -1138,6 +1138,16 @@
         "combo": 558,
         "accuracy": 98.70710624275596,
         "date": "2026-12-31T22:14:50.557Z"
+      }
+    ],
+    "auto_dsp_snowman_sia": [
+      {
+        "name": "Jugador",
+        "score": 14250,
+        "stars": 3.5,
+        "combo": 26,
+        "accuracy": 1.2733605817604723,
+        "date": "2026-12-31 23:49:18"
       }
     ]
   },
@@ -1175,7 +1185,7 @@
     {
       "name": "Jugador",
       "player_name": "Jugador",
-      "total_score": 253722,
+      "total_score": 267972,
       "clefs": 1,
       "medals": {
         "silvers": 0,
@@ -1194,7 +1204,7 @@
     "players": [
       {
         "name": "Jugador",
-        "score": 253722
+        "score": 267972
       }
     ]
   },
@@ -1954,14 +1964,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-31T22:17:59.277Z"
+        "updated_at": "2026-12-31T23:49:47.419Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-31T22:17:59.277Z"
+      "updated_at": "2026-12-31T23:49:47.419Z"
     },
     "Chandler": {
       "player_name": "Chandler",
@@ -1997,14 +2007,14 @@
       "highscores": {
         "auto_dsp_mi_sueno_pacodf": {
           "score": 108422,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 86,
           "medalTier": null,
           "accuracyPct": 7.028992600958057
         },
         "top_chayanne_torero": {
           "score": 600,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 1,
           "medalTier": null,
           "accuracyPct": 0.03299985150066825
@@ -2018,7 +2028,7 @@
         },
         "auto_dsp_bajo_el_islam_ultimoscruzados": {
           "score": 133932,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 98,
           "medalTier": null,
           "accuracyPct": 8.58025296409263
@@ -2053,7 +2063,7 @@
         },
         "auto_dsp_super_max_f1_fans_max_verstappen_pitstop_boy_43HCYSXZ9GI": {
           "score": 172800,
-          "stars": 3,
+          "stars": 3.5,
           "maxCombo": 114,
           "medalTier": null,
           "accuracyPct": 16.576732139002807
@@ -5771,7 +5781,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2026-12-31T22:17:59.277Z"
+        "updated_at": "2026-12-31T23:49:47.419Z"
       },
       "settings": {
         "vegas_streak": 0,
@@ -5789,7 +5799,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2026-12-31T22:17:59.277Z"
+      "updated_at": "2026-12-31T23:49:47.419Z"
     }
   }
 }
