@@ -1149,6 +1149,16 @@
         "accuracy": 1.2733605817604723,
         "date": "2026-12-31 23:49:18"
       }
+    ],
+    "top_evanescence_bring_me_to_life": [
+      {
+        "name": "Jugador",
+        "score": 19500,
+        "stars": 3.5,
+        "combo": 27,
+        "accuracy": 1.299126121162498,
+        "date": "2027-01-01 00:05:15"
+      }
     ]
   },
   "global": [
@@ -1185,7 +1195,7 @@
     {
       "name": "Jugador",
       "player_name": "Jugador",
-      "total_score": 267972,
+      "total_score": 293097,
       "clefs": 1,
       "medals": {
         "silvers": 0,
@@ -1204,7 +1214,7 @@
     "players": [
       {
         "name": "Jugador",
-        "score": 267972
+        "score": 293097
       }
     ]
   },
@@ -1964,14 +1974,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2026-12-31T23:49:47.419Z"
+        "updated_at": "2027-01-01T00:05:31.011Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2026-12-31T23:49:47.419Z"
+      "updated_at": "2027-01-01T00:05:31.011Z"
     },
     "Chandler": {
       "player_name": "Chandler",
@@ -5781,7 +5791,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2026-12-31T23:49:47.419Z"
+        "updated_at": "2027-01-01T00:05:31.011Z"
       },
       "settings": {
         "vegas_streak": 0,
@@ -5799,7 +5809,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2026-12-31T23:49:47.419Z"
+      "updated_at": "2027-01-01T00:05:31.011Z"
     }
   }
 }
