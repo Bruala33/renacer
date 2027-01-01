@@ -1179,6 +1179,56 @@
         "accuracy": 2.672954437560632,
         "date": "2027-01-01 16:43:29"
       }
+    ],
+    "auto_dsp_cuatro_veinte_emilia_SG3dSWd5t6c": [
+      {
+        "name": "Jugador",
+        "score": 37567,
+        "stars": 3.5,
+        "combo": 44,
+        "accuracy": 3.827715607669085,
+        "date": "2027-01-01 16:50:03"
+      }
+    ],
+    "auto_dsp_24_hs_mp3_emilia_jM-UmaQeH_k": [
+      {
+        "name": "Jugador",
+        "score": 30029,
+        "stars": 3.5,
+        "combo": 45,
+        "accuracy": 2.769533562921139,
+        "date": "2027-01-01 16:52:32"
+      }
+    ],
+    "auto_dsp_exclusive_mp3_emilia_k-RoPmzJ0sw": [
+      {
+        "name": "Jugador",
+        "score": 31770,
+        "stars": 3.5,
+        "combo": 43,
+        "accuracy": 3.504139450852707,
+        "date": "2027-01-01 16:53:31"
+      }
+    ],
+    "auto_dsp_bodypainting_marinosaurio_7RfFDG-mnlc": [
+      {
+        "name": "Jugador",
+        "score": 41009,
+        "stars": 3.5,
+        "combo": 50,
+        "accuracy": 6.995210185520022,
+        "date": "2027-01-01 16:54:12"
+      }
+    ],
+    "osu_2351583": [
+      {
+        "name": "Jugador",
+        "score": 57976,
+        "stars": 3.5,
+        "combo": 65,
+        "accuracy": 4.807922756113358,
+        "date": "2027-01-01 16:56:32"
+      }
     ]
   },
   "global": [
@@ -1215,7 +1265,7 @@
     {
       "name": "Jugador",
       "player_name": "Jugador",
-      "total_score": 328652,
+      "total_score": 545453,
       "clefs": 1,
       "medals": {
         "silvers": 0,
@@ -1234,7 +1284,7 @@
     "players": [
       {
         "name": "Jugador",
-        "score": 328652
+        "score": 545453
       }
     ]
   },
@@ -1994,14 +2044,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2027-01-01T16:43:29.456Z"
+        "updated_at": "2027-01-01T16:59:12.092Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2027-01-01T16:43:29.456Z"
+      "updated_at": "2027-01-01T16:59:12.092Z"
     },
     "Chandler": {
       "player_name": "Chandler",
@@ -5811,7 +5861,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2027-01-01T16:43:29.457Z"
+        "updated_at": "2027-01-01T16:59:12.093Z"
       },
       "settings": {
         "vegas_streak": 0,
@@ -5829,7 +5879,7 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2027-01-01T16:43:29.457Z"
+      "updated_at": "2027-01-01T16:59:12.093Z"
     }
   }
 }
