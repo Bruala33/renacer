@@ -1229,6 +1229,16 @@
         "accuracy": 4.807922756113358,
         "date": "2027-01-01 16:56:32"
       }
+    ],
+    "auto_dsp_glued_melanie_martinez_90COzuYAKDo": [
+      {
+        "name": "Yuki",
+        "score": 8250,
+        "stars": 3.5,
+        "combo": 16,
+        "accuracy": 0.5710899719369849,
+        "date": "2027-01-02 04:25:35"
+      }
     ]
   },
   "global": [
@@ -1276,6 +1286,21 @@
       "unlocked_modes": [],
       "effects_count": 1,
       "has_password": false
+    },
+    {
+      "name": "Yuki",
+      "player_name": "Yuki",
+      "total_score": 12460,
+      "clefs": 96,
+      "medals": {
+        "silvers": 0,
+        "golds": 0,
+        "platinums": 0
+      },
+      "songs_count": 1,
+      "unlocked_modes": [],
+      "effects_count": 1,
+      "has_password": false
     }
   ],
   "weekly": {
@@ -1285,6 +1310,10 @@
       {
         "name": "Jugador",
         "score": 545453
+      },
+      {
+        "name": "Yuki",
+        "score": 12460
       }
     ]
   },
@@ -2044,14 +2073,14 @@
         "total_swipes": 0,
         "bandit_arms": {},
         "last_liked_track": null,
-        "updated_at": "2027-01-01T16:59:12.092Z"
+        "updated_at": "2027-01-02T04:37:19.647Z"
       },
       "settings": {
         "vegas_streak": 0,
         "gacha_pity": 0,
         "claimed_promo_friends": []
       },
-      "updated_at": "2027-01-01T16:59:12.092Z"
+      "updated_at": "2027-01-02T04:37:19.647Z"
     },
     "Chandler": {
       "player_name": "Chandler",
@@ -5861,7 +5890,7 @@
           "_normArtist": "tonypitony",
           "_canonSig": "mi piacciono le nere__tonypitony"
         },
-        "updated_at": "2027-01-01T16:59:12.093Z"
+        "updated_at": "2027-01-02T04:37:19.647Z"
       },
       "settings": {
         "vegas_streak": 0,
@@ -5879,7 +5908,165 @@
         "last_claimed_week": "2026_W53",
         "my_ref_code": "rnc_rehai2"
       },
-      "updated_at": "2027-01-01T16:59:12.093Z"
+      "updated_at": "2027-01-02T04:37:19.647Z"
+    },
+    "Yuki": {
+      "player_name": "Yuki",
+      "recovery_code": "RNC-261220",
+      "account_token": "tok_yuki_29KNUVZ4LCS5DUNP",
+      "has_password": false,
+      "pin_hash": "",
+      "password_hash": "",
+      "wallet": {
+        "clefs": 96,
+        "silvers": 0,
+        "golds": 0,
+        "platinums": 0
+      },
+      "unlocked_modes": {
+        "normal": true,
+        "osu_hybrid": true,
+        "locura": true
+      },
+      "unlocked_effects": [
+        "solar_inferno"
+      ],
+      "active_effect": "solar_inferno",
+      "highscores": {
+        "auto_dsp_glued_melanie_martinez_90COzuYAKDo": {
+          "score": 8250,
+          "stars": 3.5,
+          "maxCombo": 16,
+          "medalTier": "gold",
+          "accuracyPct": 0.5710899719369849
+        }
+      },
+      "favorites": [
+        "magic_yt_KVyUIgvAuUw"
+      ],
+      "favorite_records": [
+        {
+          "id": "magic_yt_KVyUIgvAuUw",
+          "title": "melanie martinez - glued (acoustic) | PRUDENTIAL CENTER",
+          "artist": "polar melanie",
+          "creator": "Catálogo",
+          "source": "magic_youtube",
+          "source_name": "Tecla Mágica",
+          "thumbnail": "https://i.ytimg.com/vi/KVyUIgvAuUw/hqdefault.jpg?sqp=-oaymwEcCOADEI4CSFXyq4qpAw4IARUAAIhCGAFwAcABBg==&rs=AOn4CLDbtsKjJ-rXIVJuDLJrPv8O3xMIoA",
+          "download_url": "",
+          "direct_download_url": "",
+          "fallback_download_url": "",
+          "difficulties": [
+            {
+              "id": "magic_yt_KVyUIgvAuUw_easy",
+              "name": "Fácil",
+              "stars": 1.6,
+              "label": "Fácil (1.6★)"
+            },
+            {
+              "id": "magic_yt_KVyUIgvAuUw_medium",
+              "name": "Media",
+              "stars": 2.7,
+              "label": "Media (2.7★)"
+            },
+            {
+              "id": "magic_yt_KVyUIgvAuUw_hard",
+              "name": "Difícil",
+              "stars": 4,
+              "label": "Difícil (4.0★)"
+            }
+          ],
+          "is_community": false,
+          "audio_url": "",
+          "addedAt": 1798863996850
+        }
+      ],
+      "playlists": [],
+      "weekly_history": {
+        "2026_W53": {
+          "score": 12460,
+          "songsPlayed": 3,
+          "maxCombo": 16,
+          "stars": 0,
+          "accuracyPct": 0.5710899719369849,
+          "medalTier": null,
+          "v2Clean": true
+        }
+      },
+      "music_dna": {
+        "vector": [
+          0.547,
+          0.5675,
+          0.6414,
+          0.6906,
+          0.433,
+          0.3752,
+          0.5793,
+          0.4834
+        ],
+        "dials": {
+          "discovery": 35,
+          "energy": 60,
+          "era": 55,
+          "vocal": 55
+        },
+        "likes": [
+          "magic_yt_KVyUIgvAuUw"
+        ],
+        "dislikes": [
+          "top_abel_pintos_bailando_con_tu_sombra_aleli"
+        ],
+        "session_bloom_ids": [
+          "top_abel_pintos_bailando_con_tu_sombra_aleli",
+          "top_don_omar__lucenzo_danza_kuduro"
+        ],
+        "total_swipes": 1,
+        "bandit_arms": {
+          "rock": {
+            "pulls": 2,
+            "rewardSum": 1.3
+          },
+          "electronic": {
+            "pulls": 2,
+            "rewardSum": 1.2
+          },
+          "pop_latin": {
+            "pulls": 5,
+            "rewardSum": 3.2
+          },
+          "classical_piano": {
+            "pulls": 2,
+            "rewardSum": 1.4
+          },
+          "retro_vegas": {
+            "pulls": 2,
+            "rewardSum": 1.35
+          },
+          "virtuoso_mania": {
+            "pulls": 2,
+            "rewardSum": 1.2
+          }
+        },
+        "last_liked_track": null,
+        "updated_at": "2027-01-02T04:37:19.647Z"
+      },
+      "settings": {
+        "lang": "en",
+        "note_speed": "1.0",
+        "offset": "0",
+        "audio_offset": "0",
+        "key_style": "beatstar_large",
+        "bg_mode": "black",
+        "bg_opacity": "0.40",
+        "judge_colors": null,
+        "vegas_streak": 0,
+        "vegas_last_spin": "",
+        "gacha_pity": 0,
+        "claimed_promo_friends": [],
+        "last_claimed_week": "2026_W53",
+        "my_ref_code": "rnc_yel1yy"
+      },
+      "updated_at": "2027-01-02T04:37:19.647Z"
     }
   }
 }
